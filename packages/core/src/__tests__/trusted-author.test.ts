@@ -72,6 +72,9 @@ describe('GitHub App allowlist (#1289)', () => {
     ]);
     expect(parseTrustedApps(['*', 'Bad', '-x', 'x-', 'a b', 'a[bot]', 3, null])).toEqual([]);
     expect(parseTrustedApps('imboard-agent')).toEqual([]);
+    expect(parseTrustedApps(['github-actions', 'dependabot', 'imboard-agent'])).toEqual([
+      'imboard-agent',
+    ]);
     expect(parseTrustedApps(undefined)).toEqual([]);
   });
 

@@ -696,7 +696,8 @@ deduplicated abort comment on the issue, so a run that stops mid-cycle is explai
 than merely absent. `verify` reports the owning generation as `generation=`.
 
 Both commands harden the read side, because a milestone is an issue comment and anyone who
-can comment can author one: only comments from an account with **write access** count as a
+can comment can author one: only comments from a repo owner / org member / collaborator (or an
+[allowlisted GitHub App](#trusting-a-github-app-runstatetrusted_apps)) count as a
 fence (a stranger must not be able to halt a run), a `takeover=` label that does not match
 the write-path grammar is dropped rather than echoed into an agent's instruction stream,
 and a generation past `1000` is treated as forged rather than honoured.
@@ -2195,6 +2196,34 @@ Place a `.dossierrc.json` in your project root for team-shared registry settings
 ```
 
 Project registries are merged with user registries. User-configured registries take precedence on name conflicts to prevent credential exfiltration.
+
+#### Trusting a GitHub App (`runstate.trusted_apps`)
+
+Readers of `runstate:v1` milestones and `plan:v1` artifacts (`runstate list/last/verify/check`,
+`plan get/validate`, `classify`, `batch compose`, `sched`) act only on comments from a repo
+owner, org member or collaborator. A GitHub App posts with `author_association: NONE`, so a
+fleet that posts as an App is invisible to them unless the repository allowlists the App
+(CLI >= 0.96.0, #1289):
+
+```json
+{
+  "runstate.trusted_apps": ["imboard-agent"]
+}
+```
+
+- The key is the literal top-level string `runstate.trusted_apps` (not a nested object); the
+  value is an array of App **slugs** (`imboard-agent`, not `imboard-agent[bot]`). Invalid
+  entries are dropped with a warning; `github-actions` and `dependabot` are never trusted.
+- It is read from the **default branch on GitHub** (`gh api repos/<repo>/contents/.dossierrc.json`),
+  not from your checkout, so changing it takes push access to the default branch.
+- A comment is trusted through the App only when the REST comment shows
+  `performed_via_github_app.slug` on the list **and** `user.type` is `Bot` **and** `user.login`
+  is `<slug>[bot]`. A matching login alone, an unlisted App, or a person acting through the App
+  is not trusted.
+- Cost: nothing extra unless an issue holds an untrusted-association artifact comment by a
+  listed App's login; then one contents read (cached per process) and one paginated REST
+  comment read. A failed read (no access, rate limit) makes the trail read fail (exit 1)
+  rather than return it with the App's milestones missing.
 
 ### Environment Variables
 

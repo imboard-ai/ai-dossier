@@ -127,7 +127,7 @@ interface FetchedPlan {
   createdAt: string;
   /** Author login, when gh reported one — part of the get --json output since 0.14.0. */
   author: string;
-  /** gh's authorAssociation for the comment (always OWNER/MEMBER/COLLABORATOR — only trusted authors are selected). */
+  /** gh's authorAssociation for the comment: OWNER/MEMBER/COLLABORATOR, or NONE when an allowlisted GitHub App posted it (#1289) — only trusted authors are selected. */
   authorAssociation: string;
   /**
    * Every comment gh returned for the issue — the same read `validate`'s discussion-drift

@@ -12,7 +12,7 @@
  * command layer (`commands/plan.ts`).
  */
 
-import { isTrustedComment } from '@ai-dossier/core';
+import { isTrustedComment, TRUSTED_APPS_HINT } from '@ai-dossier/core';
 import { MAX_BODY_LENGTH, type ParsedMilestone, parseMilestone, RUNSTATE_MARKER } from './runstate';
 
 /**
@@ -256,8 +256,14 @@ export interface AuthoredComment {
   trustedApp?: string;
 }
 
-/** Where a skipped-author warning tells the operator an App identity can be trusted (#1289). */
-const TRUSTED_APPS_HINT = "`runstate.trusted_apps` in the repo's default-branch .dossierrc.json";
+/** A gh comment as the trusted readers accept it — every field optional, remote data. */
+export interface RawComment {
+  body?: unknown;
+  authorAssociation?: unknown;
+  author?: { login?: unknown } | null;
+  /** Set only by the comment fetch after it verified an allowlisted GitHub App (#1289). */
+  trustedApp?: unknown;
+}
 
 /** A plan:v1 artifact skipped because its author is not owner/member/collaborator (#808). */
 export interface IgnoredPlan {
@@ -312,23 +318,14 @@ export function findLatestTrustedPlan(comments: readonly AuthoredComment[]): Tru
  * Bodies of only the comments a trusted author posted — the input for every milestone
  * (`runstate:v1`) read that ACTS on a comment. Fails closed like {@link findLatestTrustedPlan}.
  */
-export function trustedCommentBodies(
-  raw: ReadonlyArray<{ body?: unknown; authorAssociation?: unknown; trustedApp?: unknown }>
-): string[] {
+export function trustedCommentBodies(raw: ReadonlyArray<RawComment>): string[] {
   return raw
     .filter((c) => isTrustedComment(c))
     .map((c) => (typeof c?.body === 'string' ? c.body : ''));
 }
 
 /** Project gh comments (`GhComment`-shaped, every field optional) into {@link AuthoredComment}s. */
-export function toAuthoredComments(
-  raw: ReadonlyArray<{
-    body?: unknown;
-    authorAssociation?: unknown;
-    author?: { login?: unknown } | null;
-    trustedApp?: unknown;
-  }>
-): AuthoredComment[] {
+export function toAuthoredComments(raw: ReadonlyArray<RawComment>): AuthoredComment[] {
   return raw.map((c) => ({
     body: typeof c?.body === 'string' ? c.body : '',
     authorAssociation: typeof c?.authorAssociation === 'string' ? c.authorAssociation : undefined,
@@ -504,14 +501,10 @@ export interface IgnoredMilestone {
  * NEWER than the latest trusted one (older untrusted ones are noise). Fails closed: an
  * absent or non-string `authorAssociation` is untrusted.
  */
-export function readTrustedMilestones(
-  raw: ReadonlyArray<{
-    body?: unknown;
-    authorAssociation?: unknown;
-    author?: { login?: unknown } | null;
-    trustedApp?: unknown;
-  }>
-): { milestones: ParsedMilestone[]; ignored: IgnoredMilestone[] } {
+export function readTrustedMilestones(raw: ReadonlyArray<RawComment>): {
+  milestones: ParsedMilestone[];
+  ignored: IgnoredMilestone[];
+} {
   const milestones: ParsedMilestone[] = [];
   const untrusted: Array<IgnoredMilestone & { index: number }> = [];
   let floor = -1;

@@ -226,6 +226,9 @@ export {
   isTrustedAuthorAssociation,
   isTrustedComment,
   parseTrustedApps,
+  TRUSTED_APPS_CONFIG_FILE,
+  TRUSTED_APPS_HINT,
+  TRUSTED_APPS_KEY,
   TRUSTED_AUTHOR_ASSOCIATIONS,
   trustedAppFor,
 } from './trusted-author';

@@ -49,6 +49,7 @@ import {
   parseGhJson,
   repoArgs,
   requireRepoSlug,
+  stripTrustedApp,
   tryFetchIssueState,
   withAppAuthorship,
 } from '../gh';
@@ -124,18 +125,19 @@ function toInput(
   warnings: string[],
   repo: string | undefined
 ): ComposeIssueInput {
-  // #1289: an allowlisted GitHub App's artifacts count as trusted too.
-  const rawComments = withAppAuthorship(
-    Array.isArray(raw.comments) ? (raw.comments as GhComment[]) : [],
-    String(Number(raw.number)),
-    repo
-  );
+  const issue = Number(raw.number);
+  // #1289: an allowlisted GitHub App's artifacts count as trusted too. A failed App check is
+  // a warning here — compose is a read-only preview — and its comments stay untrusted.
+  const ghComments = Array.isArray(raw.comments) ? (raw.comments as GhComment[]) : [];
+  const enriched = withAppAuthorship(ghComments, String(issue), repo);
+  if (!enriched.ok) warnings.push(`#${issue}: ${enriched.error.split('\n')[0]}`);
+  const rawComments = enriched.ok ? enriched.comments : ghComments.map(stripTrustedApp);
   const comments = toAuthoredComments(rawComments);
   const { latest: plan, ignored } = findLatestTrustedPlan(comments);
-  if (ignored.length > 0) warnings.push(`#${Number(raw.number)}: ${ignoredPlanWarning(ignored)}`);
+  if (ignored.length > 0) warnings.push(`#${issue}: ${ignoredPlanWarning(ignored)}`);
   const milestones = parseMilestones(trustedCommentBodies(rawComments));
   return {
-    issue: Number(raw.number),
+    issue,
     source,
     title: asString(raw.title),
     body: asString(raw.body),

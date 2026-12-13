@@ -36,17 +36,39 @@ export function isTrustedAuthorAssociation(value: unknown): boolean {
 const APP_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/;
 
 /**
+ * The repo-level config file whose {@link TRUSTED_APPS_KEY} lists the GitHub Apps a reader
+ * trusts (#1289). Readers fetch it from the repository's DEFAULT branch on GitHub — never a
+ * local checkout or a PR branch — so changing it takes the same push access as the code.
+ */
+export const TRUSTED_APPS_CONFIG_FILE = '.dossierrc.json';
+
+/** The literal top-level key (dotted, not nested) holding the allowlisted App slugs. */
+export const TRUSTED_APPS_KEY = 'runstate.trusted_apps';
+
+/** Where a skipped-author warning tells the operator an App identity can be trusted. */
+export const TRUSTED_APPS_HINT = `\`${TRUSTED_APPS_KEY}\` in the repo's default-branch ${TRUSTED_APPS_CONFIG_FILE}`;
+
+/**
+ * Apps that can never be allowlisted: their identity is shared by every workflow or bot run
+ * on the repository, so a workflow that echoes attacker text into a comment (`issue_comment`,
+ * `pull_request_target`) would become a trusted milestone source.
+ */
+const UNTRUSTABLE_APPS: ReadonlySet<string> = new Set(['github-actions', 'dependabot']);
+
+/**
  * The allowlist of GitHub Apps whose comments count as trusted (#1289), from a config value.
  *
  * Since App identities post with `author_association: NONE`, a fleet whose agents post as
  * an App (not as the operator's user) needs a way to trust them. The trust is EXPLICIT and
  * per App: trusting every bot would let any App installed with `issues:write` forge
  * milestones. Anything that is not an array of valid slugs contributes nothing (fail
- * closed); duplicates are dropped.
+ * closed); `github-actions` and `dependabot` are always dropped; duplicates are dropped.
  */
 export function parseTrustedApps(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  const slugs = value.filter((v): v is string => typeof v === 'string' && APP_SLUG_RE.test(v));
+  const slugs = value.filter(
+    (v): v is string => typeof v === 'string' && APP_SLUG_RE.test(v) && !UNTRUSTABLE_APPS.has(v)
+  );
   return [...new Set(slugs)];
 }
 
@@ -89,6 +111,6 @@ export function isTrustedComment(comment: {
   authorAssociation?: unknown;
   trustedApp?: unknown;
 }): boolean {
-  if (isTrustedAuthorAssociation(comment?.authorAssociation)) return true;
-  return typeof comment?.trustedApp === 'string' && comment.trustedApp !== '';
+  if (isTrustedAuthorAssociation(comment.authorAssociation)) return true;
+  return typeof comment.trustedApp === 'string' && comment.trustedApp !== '';
 }

@@ -30,8 +30,10 @@ A plan artifact is an issue comment whose body OPENS with a marker line:
 ### Supersede semantics
 
 Posting is **append-only**: `plan post` never edits or deletes a prior comment. Readers
-(`plan get`, `plan validate`) always take the **LAST** comment that opens with a
-`plan:v1` marker. A new post therefore supersedes the old plan, exactly as `runstate:v1`
+(`plan get`, `plan validate`) take the **LAST TRUSTED** comment that opens with a
+`plan:v1` marker — posted by a repo owner / org member / collaborator (#808), or by a GitHub
+App allowlisted in the repo's default-branch `.dossierrc.json` `runstate.trusted_apps` (#1289).
+A newer artifact from anyone else is ignored with a warning. A new post therefore supersedes the old plan, exactly as `runstate:v1`
 milestones accumulate — the full history stays readable on the issue.
 
 ## Required sections
@@ -101,8 +103,8 @@ reported as a named failure rather than hanging the command.
 
 | `check` | severity | meaning |
 |---|---|---|
-| `artifact` | error | No `plan:v1` comment on the issue. |
-| `artifact` | warn | The latest plan was posted by an account without write access to the repository (association is not MEMBER/OWNER/COLLABORATOR/BOT) — verify authorship before trusting it. Selection stays last-plan-wins; this is a signal, not a gate. |
+| `artifact` | error | No trusted `plan:v1` comment on the issue. |
+| `artifact` | warn | A NEWER `plan:v1` comment from an untrusted author (not owner/member/collaborator, not an allowlisted GitHub App) was ignored; the latest trusted plan is used. |
 | `sections` | error | A required `## ` section is missing from the artifact. |
 | `sections` | warn | Predicted Files produced no paths (empty or no bullets). |
 | `missing-file` | error | A predicted path does not exist at current HEAD and its bullet is not marked `(new)`. |

@@ -507,7 +507,8 @@ export function createExecGroundTruth(
       const out = exec(
         runstateBin,
         // #932: every consumer of these reads ACTS on the result, so only milestones from
-        // a repo owner / org member / collaborator count. An older CLI without --trusted
+        // a repo owner / org member / collaborator — or, with CLI >= 0.96, an allowlisted
+        // GitHub App (#1289) — count. An older CLI without --trusted
         // errors out -> undefined (unreachable) -> fail closed.
         ['runstate', 'last', '--issue', String(issue), '--trusted', '--json'],
         opts.repoDir
@@ -603,8 +604,9 @@ export function createExecGroundTruth(
     setupInfo(issue: number): SetupInfo | null | undefined {
       // #1289: read through the CLI's trusted trail, not raw `gh` comments, so the one trust
       // rule (owner/member/collaborator OR an allowlisted GitHub App) applies here too — a
-      // fleet posting as an App would otherwise never free its slots. An older CLI without
-      // --trusted errors out -> undefined (unreachable) -> fail closed.
+      // fleet posting as an App would otherwise never free its slots. A CLI older than #932
+      // rejects --trusted -> undefined (unreachable). A CLI 0.81–0.95 accepts it but knows no
+      // App allowlist, so an App's setup milestone reads as absent: App fleets need CLI >= 0.96.
       const out = exec(
         runstateBin,
         ['runstate', 'list', '--issue', String(issue), '--trusted', '--json'],
@@ -1191,17 +1193,18 @@ export function parseSetupInfo(commentsJson: string | null): SetupInfo | null {
       continue; // untrusted author — never a teardown source
     }
 
-    const keys = parseMilestoneKeys(comment.body);
-    if (keys.phase !== 'setup' || keys.status !== 'done') continue;
-    const worktree = keys.worktree ?? null;
-    if (worktree === null || worktree.length === 0) continue;
-    return {
-      worktree,
-      poolClaimed: keys.pool_claimed === 'true',
-      branch: keys.branch ?? null,
-    };
+    const info = setupInfoFromKeys(parseMilestoneKeys(comment.body));
+    if (info !== null) return info;
   }
   return null;
+}
+
+/** Teardown inputs from one milestone's keys: a `setup done` carrying a worktree, else null. */
+function setupInfoFromKeys(keys: Record<string, string | undefined>): SetupInfo | null {
+  if (keys.phase !== 'setup' || keys.status !== 'done') return null;
+  const worktree = keys.worktree ?? null;
+  if (worktree === null || worktree.length === 0) return null;
+  return { worktree, poolClaimed: keys.pool_claimed === 'true', branch: keys.branch ?? null };
 }
 
 /**
@@ -1214,14 +1217,8 @@ export function setupInfoFromMilestones(
   milestones: readonly GroundTruthMilestone[]
 ): SetupInfo | null {
   for (const m of [...milestones].reverse()) {
-    if (m.phase !== 'setup' || m.status !== 'done') continue;
-    const worktree = m.keys.worktree ?? null;
-    if (worktree === null || worktree.length === 0) continue;
-    return {
-      worktree,
-      poolClaimed: m.keys.pool_claimed === 'true',
-      branch: m.keys.branch ?? null,
-    };
+    const info = setupInfoFromKeys({ ...m.keys, phase: m.phase, status: m.status });
+    if (info !== null) return info;
   }
   return null;
 }
