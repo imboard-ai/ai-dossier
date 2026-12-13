@@ -9,8 +9,10 @@
  * view --json comments` already returns.
  *
  * GitHub's `CommentAuthorAssociation` has no BOT value, and a comment posted with a GitHub
- * App / Actions token reports NONE or CONTRIBUTOR: such artifacts are NOT trusted. The
- * fleet posts as the operator's own user (OWNER/MEMBER), so no allowlist is needed.
+ * App / Actions token reports NONE or CONTRIBUTOR: such artifacts are NOT trusted by
+ * association. A fleet that posts as a GitHub App is trusted only through an explicit
+ * per-repo allowlist of App slugs (#1289) — see {@link trustedAppFor} and
+ * {@link isTrustedComment}.
  */
 export const TRUSTED_AUTHOR_ASSOCIATIONS: ReadonlySet<string> = new Set([
   'OWNER',
@@ -24,4 +26,69 @@ export const TRUSTED_AUTHOR_ASSOCIATIONS: ReadonlySet<string> = new Set([
  */
 export function isTrustedAuthorAssociation(value: unknown): boolean {
   return typeof value === 'string' && TRUSTED_AUTHOR_ASSOCIATIONS.has(value);
+}
+
+/**
+ * GitHub App slugs: lowercase letters, digits and hyphens, never a hyphen at either end. A
+ * value outside this grammar (a wildcard, an uppercase login) is dropped from an allowlist
+ * rather than matched loosely.
+ */
+const APP_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/;
+
+/**
+ * The allowlist of GitHub Apps whose comments count as trusted (#1289), from a config value.
+ *
+ * Since App identities post with `author_association: NONE`, a fleet whose agents post as
+ * an App (not as the operator's user) needs a way to trust them. The trust is EXPLICIT and
+ * per App: trusting every bot would let any App installed with `issues:write` forge
+ * milestones. Anything that is not an array of valid slugs contributes nothing (fail
+ * closed); duplicates are dropped.
+ */
+export function parseTrustedApps(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const slugs = value.filter((v): v is string => typeof v === 'string' && APP_SLUG_RE.test(v));
+  return [...new Set(slugs)];
+}
+
+/** The REST facts about who posted a comment — `GET /repos/{o}/{r}/issues/{n}/comments`. */
+export interface AppAuthorship {
+  /** `performed_via_github_app.slug` — absent when no App posted it. */
+  appSlug?: unknown;
+  /** `user.type` — `Bot` for an App's installation identity. */
+  userType?: unknown;
+  /** `user.login` — `<slug>[bot]` for an App's installation identity. */
+  userLogin?: unknown;
+}
+
+/**
+ * The allowlisted App that posted a comment as ITSELF, or null (#1289).
+ *
+ * All three facts must agree: `performed_via_github_app.slug` is on the allowlist, the
+ * author is a `Bot`, and its login is exactly `<slug>[bot]`. The login alone proves
+ * nothing (it is not the field GitHub sets for the App), and the App field alone is not
+ * enough either: GitHub also sets it when a USER acts through an App on their own behalf,
+ * which would let anyone who authorised the App post as a trusted identity.
+ */
+export function trustedAppFor(
+  authorship: AppAuthorship,
+  trustedApps: readonly string[]
+): string | null {
+  const slug = authorship.appSlug;
+  if (typeof slug !== 'string' || !trustedApps.includes(slug)) return null;
+  if (authorship.userType !== 'Bot') return null;
+  if (authorship.userLogin !== `${slug}[bot]`) return null;
+  return slug;
+}
+
+/**
+ * Whether a comment counts as trusted: a trusted author association, OR the reader
+ * verified it was posted by an allowlisted GitHub App (`trustedApp`, set only by the
+ * comment fetch after {@link trustedAppFor} agreed — gh's own JSON never carries it).
+ */
+export function isTrustedComment(comment: {
+  authorAssociation?: unknown;
+  trustedApp?: unknown;
+}): boolean {
+  if (isTrustedAuthorAssociation(comment?.authorAssociation)) return true;
+  return typeof comment?.trustedApp === 'string' && comment.trustedApp !== '';
 }

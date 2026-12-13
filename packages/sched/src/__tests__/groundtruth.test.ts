@@ -24,6 +24,7 @@ import {
   parseSetupInfo,
   REVIEW_PARTIAL_REASON,
   resolveSetupWorktree,
+  setupInfoFromMilestones,
   WRONG_PROCEDURE_MARKER,
   wrongProcedureDirective,
   wrongProcedureShippedPr,
@@ -1072,15 +1073,17 @@ describe('createExecGroundTruth prState/setupInfo (#468)', () => {
           labels: [],
         });
       }
-      if (file === 'gh' && args[0] === 'issue' && args.includes('comments')) {
-        return JSON.stringify({
-          comments: [
-            {
-              body: '<!-- runstate:v1 -->\nphase=setup status=done run=r-1 at=x\nworktree=/wt-9\npool_claimed=true',
-              authorAssociation: 'OWNER',
-            },
-          ],
-        });
+      if (file === 'ai-dossier' && args[0] === 'runstate' && args[1] === 'list') {
+        return JSON.stringify([
+          {
+            phase: 'setup',
+            status: 'done',
+            run: 'r-1',
+            at: 'x',
+            worktree: '/wt-9',
+            pool_claimed: 'true',
+          },
+        ]);
       }
       return null;
     };
@@ -1110,9 +1113,62 @@ describe('createExecGroundTruth prState/setupInfo (#468)', () => {
     const gt = createExecGroundTruth(failing);
     expect(gt.prState(55)).toBeUndefined();
     expect(gt.setupInfo(101)).toBeUndefined();
-    // a verifiably-empty comment list is known-absent, not unreachable
-    const empty: ExecFn = (_file, args) => (args.includes('comments') ? '{"comments":[]}' : null);
+    // a verifiably-empty trusted trail is known-absent, not unreachable
+    const empty: ExecFn = (_file, args) => (args[1] === 'list' ? '[]' : null);
     expect(createExecGroundTruth(empty).setupInfo(101)).toBeNull();
+  });
+
+  it('#1289: reads the setup milestone through the CLI trusted trail, never raw gh comments', () => {
+    const calls: Array<[string, string[]]> = [];
+    const exec: ExecFn = (file, args) => {
+      calls.push([file, args]);
+      if (args[1] === 'list') {
+        return JSON.stringify([
+          { phase: 'setup', status: 'done', run: 'r-1', at: 'a', worktree: '/wt-old' },
+          { phase: 'plan', status: 'done', run: 'r-1', at: 'b' },
+          {
+            phase: 'setup',
+            status: 'done',
+            run: 'r-2',
+            at: 'c',
+            worktree: '/wt-new',
+            branch: 'b/2',
+          },
+        ]);
+      }
+      return null;
+    };
+    expect(createExecGroundTruth(exec, { runstateBin: 'ad' }).setupInfo(7)).toEqual({
+      worktree: '/wt-new',
+      poolClaimed: false,
+      branch: 'b/2',
+    });
+    expect(calls).toEqual([['ad', ['runstate', 'list', '--issue', '7', '--trusted', '--json']]]);
+  });
+});
+
+describe('setupInfoFromMilestones (#1289)', () => {
+  const m = (phase: string, status: string, keys: Record<string, string> = {}) => ({
+    phase,
+    status,
+    run: 'r',
+    at: 'x',
+    keys: { phase, status, ...keys },
+  });
+
+  it('takes the newest setup done carrying a worktree', () => {
+    expect(
+      setupInfoFromMilestones([
+        m('setup', 'done', { worktree: '/a', pool_claimed: 'true' }),
+        m('setup', 'done', { worktree: '' }),
+        m('setup', 'blocked', { worktree: '/b' }),
+      ])
+    ).toEqual({ worktree: '/a', poolClaimed: true, branch: null });
+  });
+
+  it('null when the trail has no usable setup milestone', () => {
+    expect(setupInfoFromMilestones([m('plan', 'done')])).toBeNull();
+    expect(setupInfoFromMilestones([])).toBeNull();
   });
 });
 

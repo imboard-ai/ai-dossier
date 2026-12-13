@@ -5,6 +5,7 @@ import path from 'node:path';
 import { procStartTime } from '@ai-dossier/sched';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FENCED_EXIT_CODE, registerRunstateCommand } from '../../commands/runstate';
+import { resetTrustedAppsCache } from '../../gh';
 import { buildMilestone, FENCE_STATUS, RUNSTATE_MARKER } from '../../runstate';
 import {
   errored,
@@ -2654,5 +2655,157 @@ describe('runstate portable paths (#1085)', () => {
       expect(parsed.local_worktree).toBe('absent');
       expect(parsed.resolved_paths).toBeUndefined();
     });
+  });
+});
+
+describe('allowlisted GitHub App milestones (#1289)', () => {
+  const PLAN_DONE = milestoneBody('plan', 'done', 'r-440-ab56', '2026-09-29T10:10:00Z');
+  const CONFIG = Buffer.from(
+    JSON.stringify({ 'runstate.trusted_apps': ['imboard-agent'] })
+  ).toString('base64');
+
+  /** One gh comment as `gh issue view --json comments` reports it (GraphQL: no App field). */
+  const graphql = (id: number, body: string, login: string, assoc = 'NONE') => ({
+    body,
+    url: `https://github.com/o/r/issues/440#issuecomment-${id}`,
+    author: { login },
+    authorAssociation: assoc,
+  });
+
+  /** One REST row as the `--jq` projection prints it. */
+  const rest = (id: number, type: string, login: string, app: string | null) =>
+    JSON.stringify({ id: String(id), type, login, app });
+
+  interface World {
+    comments: object[];
+    restRows?: string[];
+    config?: string | 'missing';
+  }
+
+  const calls: string[][] = [];
+  function serve(w: World): void {
+    execHandles((file, args) => {
+      calls.push([file, ...args]);
+      if (file === 'gh' && args[0] === 'issue' && args[1] === 'view') {
+        return JSON.stringify({ comments: w.comments });
+      }
+      if (file === 'gh' && args[0] === 'api' && args.some((a) => a.endsWith('/.dossierrc.json'))) {
+        if ((w.config ?? CONFIG) === 'missing') {
+          throw Object.assign(new Error('gh failed'), {
+            status: 1,
+            stderr: 'gh: Not Found (HTTP 404)',
+          });
+        }
+        return w.config ?? CONFIG;
+      }
+      if (file === 'gh' && args[0] === 'api' && args.some((a) => a.endsWith('/comments'))) {
+        return (w.restRows ?? []).join('\n');
+      }
+      throw new Error(`unexpected ${file} ${args.join(' ')}`);
+    });
+  }
+
+  beforeEach(() => {
+    resetTrustedAppsCache();
+    calls.length = 0;
+  });
+
+  it('an allowlisted App is trusted by list, last and verify', async () => {
+    const world: World = {
+      comments: [
+        graphql(1, GATE_MILESTONE, 'imboard-agent'),
+        graphql(2, PLAN_DONE, 'imboard-agent'),
+      ],
+      restRows: [
+        rest(1, 'Bot', 'imboard-agent[bot]', 'imboard-agent'),
+        rest(2, 'Bot', 'imboard-agent[bot]', 'imboard-agent'),
+      ],
+    };
+    serve(world);
+    await run(['runstate', 'list', '--issue', '440', '--json']);
+    expect(JSON.parse(logged()[0]).map((m: { phase: string }) => m.phase)).toEqual([
+      'gate',
+      'plan',
+    ]);
+    expect(errored().some((l) => l.includes('Ignored'))).toBe(false);
+
+    serve(world);
+    await run(['runstate', 'last', '--issue', '440', '--json', '--trusted']);
+    expect(JSON.parse(logged()[1]).phase).toBe('plan');
+
+    // gate-issue's resume detection: a trusted gate milestone resumes at setup.
+    serve({ ...world, comments: [world.comments[0]] });
+    await run(['runstate', 'verify', '--issue', '440', '--json']);
+    expect(JSON.parse(logged()[2]).resume_from).toBe('setup');
+  });
+
+  it('reads the allowlist and REST facts from the --repo target', async () => {
+    serve({
+      comments: [graphql(1, GATE_MILESTONE, 'imboard-agent')],
+      restRows: [rest(1, 'Bot', 'imboard-agent[bot]', 'imboard-agent')],
+    });
+    await run(['runstate', 'last', '--issue', '440', '--json', '--repo', 'acme/widgets']);
+    expect(JSON.parse(logged()[0]).phase).toBe('gate');
+    expect(calls.some((c) => c.includes('repos/acme/widgets/contents/.dossierrc.json'))).toBe(true);
+    expect(calls.some((c) => c.includes('repos/acme/widgets/issues/440/comments'))).toBe(true);
+  });
+
+  it('a non-allowlisted App is rejected', async () => {
+    serve({
+      comments: [graphql(1, GATE_MILESTONE, 'other-app')],
+      restRows: [rest(1, 'Bot', 'other-app[bot]', 'other-app')],
+    });
+    await run(['runstate', 'last', '--issue', '440', '--json']);
+    expect(logged()[0]).toBe('null');
+    expect(errored().some((l) => l.includes('Ignored 1 newer runstate milestone'))).toBe(true);
+  });
+
+  it('a non-allowlisted App is rejected even when its GraphQL login looks allowlisted', async () => {
+    serve({
+      comments: [graphql(1, GATE_MILESTONE, 'imboard-agent')],
+      restRows: [rest(1, 'Bot', 'other-app[bot]', 'other-app')],
+    });
+    await run(['runstate', 'last', '--issue', '440', '--json']);
+    expect(logged()[0]).toBe('null');
+  });
+
+  it('a spoofed login with no performed_via_github_app is rejected', async () => {
+    serve({
+      comments: [graphql(1, GATE_MILESTONE, 'imboard-agent')],
+      restRows: [rest(1, 'User', 'imboard-agent', null)],
+    });
+    await run(['runstate', 'last', '--issue', '440', '--json']);
+    expect(logged()[0]).toBe('null');
+
+    // ...and verify does not resume past it.
+    serve({
+      comments: [graphql(1, GATE_MILESTONE, 'imboard-agent')],
+      restRows: [rest(1, 'Bot', 'imboard-agent[bot]', null)],
+    });
+    await run(['runstate', 'verify', '--issue', '440', '--json']);
+    expect(JSON.parse(logged()[1]).resume_from).toBe('none');
+  });
+
+  it('a gh payload carrying its own trustedApp field is not believed', async () => {
+    serve({
+      comments: [{ ...graphql(1, GATE_MILESTONE, 'mallory'), trustedApp: 'imboard-agent' }],
+    });
+    await run(['runstate', 'last', '--issue', '440', '--json']);
+    expect(logged()[0]).toBe('null');
+  });
+
+  it('no .dossierrc.json trusts no App, silently, and skips the REST read', async () => {
+    serve({ comments: [graphql(1, GATE_MILESTONE, 'imboard-agent')], config: 'missing' });
+    await run(['runstate', 'last', '--issue', '440', '--json']);
+    expect(logged()[0]).toBe('null');
+    expect(errored().some((l) => l.includes('Could not read .dossierrc.json'))).toBe(false);
+    expect(calls.some((c) => c.some((a) => a.endsWith('/issues/440/comments')))).toBe(false);
+  });
+
+  it('owner-only trails never read the allowlist (no extra gh calls)', async () => {
+    serve({ comments: [graphql(1, GATE_MILESTONE, 'yuval', 'OWNER')] });
+    await run(['runstate', 'last', '--issue', '440', '--json']);
+    expect(JSON.parse(logged()[0]).phase).toBe('gate');
+    expect(calls).toHaveLength(1);
   });
 });

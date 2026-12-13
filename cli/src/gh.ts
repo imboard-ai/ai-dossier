@@ -19,8 +19,11 @@ import path from 'node:path';
 import {
   anchorFromCommonDir,
   containsHomePath,
+  isTrustedAuthorAssociation,
+  parseTrustedApps,
   parseWorktreePorcelain,
   redactHomePaths,
+  trustedAppFor,
 } from '@ai-dossier/core';
 
 /**
@@ -325,6 +328,12 @@ export interface GhComment {
   createdAt?: unknown;
   author?: { login?: unknown } | null;
   authorAssociation?: unknown;
+  /**
+   * The allowlisted GitHub App that posted this comment as itself (#1289). Never from gh:
+   * set only by {@link withAppAuthorship} after the REST facts were checked, and stripped
+   * from anything gh returned.
+   */
+  trustedApp?: string;
 }
 
 /** A comment-read, or the one reason it could not be read. */
@@ -359,7 +368,162 @@ export function tryFetchComments(issue: string, repo?: string): CommentsResult {
     };
   }
 
-  return { ok: true, comments: parsed.comments as GhComment[] };
+  return { ok: true, comments: withAppAuthorship(parsed.comments as GhComment[], issue, repo) };
+}
+
+/**
+ * The repo-level config file whose `runstate.trusted_apps` key lists the GitHub Apps a
+ * reader trusts (#1289). It is read from the repository's DEFAULT branch on GitHub — never
+ * from a local checkout or a PR branch — so changing it takes the same push access as
+ * changing the code.
+ */
+export const PROJECT_CONFIG_FILE = '.dossierrc.json';
+
+/** The `.dossierrc.json` key holding the allowlisted App slugs, e.g. `["imboard-agent"]`. */
+export const TRUSTED_APPS_KEY = 'runstate.trusted_apps';
+
+/** `gh api` target args for a repository: `--hostname` for a GHE `host/owner/name` slug. */
+function apiRepo(repo?: string): { host: string[]; path: string } {
+  if (repo === undefined) return { host: [], path: '{owner}/{repo}' };
+  const parts = repo.split('/');
+  return parts.length === 3
+    ? { host: ['--hostname', parts[0]], path: `${parts[1]}/${parts[2]}` }
+    : { host: [], path: repo };
+}
+
+/** Per-process cache: one config read per repository, however many issues are read. */
+const trustedAppsCache = new Map<string, string[]>();
+
+/** Drop the per-process allowlist cache (tests). */
+export function resetTrustedAppsCache(): void {
+  trustedAppsCache.clear();
+}
+
+/**
+ * The repository's allowlisted GitHub App slugs (#1289), or `[]`.
+ *
+ * Fails closed: a missing file is the normal "no Apps trusted" case and is silent; any
+ * other failure (unreadable, not JSON, no access) warns on stderr and trusts no App — the
+ * association rule still applies, so the worst case is today's behaviour.
+ */
+export function fetchTrustedApps(repo?: string): string[] {
+  const key = repo ?? '';
+  const cached = trustedAppsCache.get(key);
+  if (cached !== undefined) return cached;
+  const target = apiRepo(repo);
+  const res = exec('gh', [
+    'api',
+    ...target.host,
+    `repos/${target.path}/contents/${PROJECT_CONFIG_FILE}`,
+    '--jq',
+    '.content',
+  ]);
+  let apps: string[] = [];
+  if (!res.ok) {
+    if (!/http 404|not found/i.test(res.error.stderr)) {
+      console.error(
+        `⚠ Could not read ${PROJECT_CONFIG_FILE} for the trusted-App allowlist (${snippet(res.error.stderr, 120)}) — trusting no GitHub App.`
+      );
+    }
+  } else {
+    const content = res.stdout.replace(/\s+/g, '');
+    const config = /^[A-Za-z0-9+/]*={0,2}$/.test(content)
+      ? parseGhJson<Record<string, unknown>>(Buffer.from(content, 'base64').toString('utf8'))
+      : null;
+    if (config === null || typeof config !== 'object') {
+      console.error(
+        `⚠ ${PROJECT_CONFIG_FILE} on the default branch is not a JSON object — trusting no GitHub App.`
+      );
+    } else {
+      apps = parseTrustedApps(config[TRUSTED_APPS_KEY]);
+    }
+  }
+  trustedAppsCache.set(key, apps);
+  return apps;
+}
+
+/** The numeric comment id at the end of a comment URL (`…#issuecomment-<id>`). */
+function commentIdFromUrl(url: unknown): string | null {
+  if (typeof url !== 'string') return null;
+  return /#issuecomment-(\d+)$/.exec(url)?.[1] ?? null;
+}
+
+/**
+ * Mark the comments an allowlisted GitHub App posted as itself (#1289).
+ *
+ * `gh issue view --json comments` (GraphQL) carries no App field, so a comment whose
+ * association is not trusted is re-checked against the REST comment list, which has
+ * `performed_via_github_app` and `user.type`. Only comments that could matter pay for it:
+ * an untrusted-association comment holding an HTML marker (every artifact starts with one),
+ * on a repo with a non-empty allowlist, by an author whose login names an allowlisted App.
+ * Every failure leaves the comment untrusted.
+ */
+export function withAppAuthorship(
+  comments: GhComment[],
+  issue: string,
+  repo?: string
+): GhComment[] {
+  // gh never emits `trustedApp`; strip it anyway so only this function can set it.
+  const out: GhComment[] = comments.map((c) => {
+    if (c === null || typeof c !== 'object' || !('trustedApp' in c)) return c;
+    const { trustedApp: _drop, ...rest } = c;
+    return rest;
+  });
+  const candidates = out.filter(
+    (c) =>
+      c !== null &&
+      typeof c === 'object' &&
+      !isTrustedAuthorAssociation(c.authorAssociation) &&
+      typeof c.body === 'string' &&
+      c.body.includes('<!--')
+  );
+  if (candidates.length === 0) return out;
+  const apps = fetchTrustedApps(repo);
+  if (apps.length === 0) return out;
+  // GraphQL reports an App bot's login without the `[bot]` suffix; accept either form here —
+  // this only decides whether to look, the REST facts decide trust.
+  const named = candidates.filter((c) => {
+    const login = typeof c.author?.login === 'string' ? c.author.login.replace(/\[bot\]$/, '') : '';
+    return apps.includes(login);
+  });
+  if (named.length === 0) return out;
+
+  const target = apiRepo(repo);
+  const res = exec(
+    'gh',
+    [
+      'api',
+      ...target.host,
+      '--paginate',
+      `repos/${target.path}/issues/${issue}/comments`,
+      '--jq',
+      '.[] | {id: (.id | tostring), type: .user.type, login: .user.login, app: .performed_via_github_app.slug}',
+    ],
+    { maxBuffer: 16 * 1024 * 1024 }
+  );
+  if (!res.ok) {
+    console.error(
+      `⚠ ${ghFailure(`Could not check which GitHub App posted comments on issue #${issue}`, res.error, repo).split('\n')[0]} — treating them as untrusted.`
+    );
+    return out;
+  }
+  const facts = new Map<string, { type?: unknown; login?: unknown; app?: unknown }>();
+  for (const line of res.stdout.split('\n')) {
+    const row = parseGhJson<{ id?: unknown; type?: unknown; login?: unknown; app?: unknown }>(line);
+    if (row !== null && typeof row === 'object' && typeof row.id === 'string')
+      facts.set(row.id, row);
+  }
+  for (const c of named) {
+    const id = commentIdFromUrl(c.url);
+    const fact = id === null ? undefined : facts.get(id);
+    if (fact === undefined) continue;
+    const slug = trustedAppFor(
+      { appSlug: fact.app, userType: fact.type, userLogin: fact.login },
+      apps
+    );
+    if (slug !== null) c.trustedApp = slug;
+  }
+  return out;
 }
 
 /**

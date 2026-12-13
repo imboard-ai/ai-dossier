@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   isPortablePath,
-  isTrustedAuthorAssociation,
+  isTrustedComment,
   LOCAL_PATH_TOKEN,
   resolvePortablePath,
   toPortablePath,
@@ -1905,10 +1905,7 @@ function alreadyAborted(issue: string, repo: string | undefined, marker: string)
   const comments = tryFetchComments(issue, repo);
   return (
     comments.ok &&
-    comments.comments.some(
-      (c) =>
-        isTrustedAuthorAssociation(c?.authorAssociation) && String(c?.body ?? '').includes(marker)
-    )
+    comments.comments.some((c) => isTrustedComment(c) && String(c?.body ?? '').includes(marker))
   );
 }
 

@@ -601,9 +601,18 @@ export function createExecGroundTruth(
       return parseOpenPrListJson(out, branch);
     },
     setupInfo(issue: number): SetupInfo | null | undefined {
-      const out = exec('gh', ['issue', 'view', String(issue), '--json', 'comments'], opts.repoDir);
-      if (out === null) return undefined; // poll failed — unreachable
-      const info = parseSetupInfo(out);
+      // #1289: read through the CLI's trusted trail, not raw `gh` comments, so the one trust
+      // rule (owner/member/collaborator OR an allowlisted GitHub App) applies here too — a
+      // fleet posting as an App would otherwise never free its slots. An older CLI without
+      // --trusted errors out -> undefined (unreachable) -> fail closed.
+      const out = exec(
+        runstateBin,
+        ['runstate', 'list', '--issue', String(issue), '--trusted', '--json'],
+        opts.repoDir
+      );
+      const list = parseMilestoneListJson(out);
+      if (list === undefined) return undefined; // poll failed — unreachable
+      const info = setupInfoFromMilestones(list);
       return info === null ? null : resolveSetupWorktree(exec, opts.repoDir, info);
     },
     issueLabels(issue: number): string[] | undefined {
@@ -1155,6 +1164,10 @@ export function parseMergedPrListJson(
  * `cli/src/gh.ts`'s `tryFetchComments` handles independently — keep both in
  * sync). A bare array is accepted too, defensively, in case a caller ever
  * passes the unwrapped form.
+ *
+ * #1289: ground truth no longer calls this — `setupInfo` reads the CLI's trusted trail
+ * through {@link setupInfoFromMilestones}, which also honours allowlisted GitHub Apps.
+ * Kept (exported) as the association-only parser for existing callers.
  */
 export function parseSetupInfo(commentsJson: string | null): SetupInfo | null {
   if (commentsJson === null || commentsJson.trim() === '') return null;
@@ -1186,6 +1199,28 @@ export function parseSetupInfo(commentsJson: string | null): SetupInfo | null {
       worktree,
       poolClaimed: keys.pool_claimed === 'true',
       branch: keys.branch ?? null,
+    };
+  }
+  return null;
+}
+
+/**
+ * The teardown inputs from the newest `setup done` milestone of an already-TRUSTED trail
+ * (`ai-dossier runstate list --trusted --json`, #1289) — the same selection as
+ * {@link parseSetupInfo}, minus its own author check, which the CLI's trusted read has
+ * already applied (association or allowlisted App). Null when no usable setup milestone.
+ */
+export function setupInfoFromMilestones(
+  milestones: readonly GroundTruthMilestone[]
+): SetupInfo | null {
+  for (const m of [...milestones].reverse()) {
+    if (m.phase !== 'setup' || m.status !== 'done') continue;
+    const worktree = m.keys.worktree ?? null;
+    if (worktree === null || worktree.length === 0) continue;
+    return {
+      worktree,
+      poolClaimed: m.keys.pool_claimed === 'true',
+      branch: m.keys.branch ?? null,
     };
   }
   return null;

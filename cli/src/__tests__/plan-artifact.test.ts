@@ -235,6 +235,23 @@ describe('findLatestTrustedPlan (#808)', () => {
     expect(r.ignored).toEqual([]);
   });
 
+  it('#1289: trusts an artifact the fetch verified as an allowlisted App, carried by toAuthoredComments', () => {
+    const r = findLatestTrustedPlan(
+      toAuthoredComments([
+        { body: trusted, authorAssociation: 'MEMBER' },
+        { body: forged, authorAssociation: 'NONE', trustedApp: 'imboard-agent' },
+      ])
+    );
+    expect(r.latest?.artifact.head).toBe('bbb2222');
+    expect(r.ignored).toEqual([]);
+    expect(
+      trustedCommentBodies([
+        { body: 'a', authorAssociation: 'NONE', trustedApp: 'imboard-agent' },
+        { body: 'b', authorAssociation: 'NONE' },
+      ])
+    ).toEqual(['a']);
+  });
+
   it('ignores a NEWER artifact from a non-collaborator and reports it', () => {
     const r = findLatestTrustedPlan([
       { body: trusted, authorAssociation: 'MEMBER' },

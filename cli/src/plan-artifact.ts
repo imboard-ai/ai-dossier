@@ -12,7 +12,7 @@
  * command layer (`commands/plan.ts`).
  */
 
-import { isTrustedAuthorAssociation } from '@ai-dossier/core';
+import { isTrustedComment } from '@ai-dossier/core';
 import { MAX_BODY_LENGTH, type ParsedMilestone, parseMilestone, RUNSTATE_MARKER } from './runstate';
 
 /**
@@ -252,7 +252,12 @@ export interface AuthoredComment {
   authorAssociation?: string;
   /** The author's login, for naming an ignored artifact. */
   author?: string;
+  /** The allowlisted GitHub App that posted it, when the fetch verified one (#1289). */
+  trustedApp?: string;
 }
+
+/** Where a skipped-author warning tells the operator an App identity can be trusted (#1289). */
+const TRUSTED_APPS_HINT = "`runstate.trusted_apps` in the repo's default-branch .dossierrc.json";
 
 /** A plan:v1 artifact skipped because its author is not owner/member/collaborator (#808). */
 export interface IgnoredPlan {
@@ -289,7 +294,7 @@ export function findLatestTrustedPlan(comments: readonly AuthoredComment[]): Tru
   comments.forEach((c, index) => {
     const parsed = parsePlanArtifact(c.body);
     if (parsed === null) return;
-    if (isTrustedAuthorAssociation(c.authorAssociation)) {
+    if (isTrustedComment(c)) {
       latest = { artifact: parsed, index };
     } else {
       untrusted.push({
@@ -308,10 +313,10 @@ export function findLatestTrustedPlan(comments: readonly AuthoredComment[]): Tru
  * (`runstate:v1`) read that ACTS on a comment. Fails closed like {@link findLatestTrustedPlan}.
  */
 export function trustedCommentBodies(
-  raw: ReadonlyArray<{ body?: unknown; authorAssociation?: unknown }>
+  raw: ReadonlyArray<{ body?: unknown; authorAssociation?: unknown; trustedApp?: unknown }>
 ): string[] {
   return raw
-    .filter((c) => isTrustedAuthorAssociation(c?.authorAssociation))
+    .filter((c) => isTrustedComment(c))
     .map((c) => (typeof c?.body === 'string' ? c.body : ''));
 }
 
@@ -321,12 +326,14 @@ export function toAuthoredComments(
     body?: unknown;
     authorAssociation?: unknown;
     author?: { login?: unknown } | null;
+    trustedApp?: unknown;
   }>
 ): AuthoredComment[] {
   return raw.map((c) => ({
     body: typeof c?.body === 'string' ? c.body : '',
     authorAssociation: typeof c?.authorAssociation === 'string' ? c.authorAssociation : undefined,
     author: typeof c?.author?.login === 'string' ? c.author.login : undefined,
+    ...(typeof c?.trustedApp === 'string' ? { trustedApp: c.trustedApp } : {}),
   }));
 }
 
@@ -335,7 +342,7 @@ export function ignoredPlanWarning(ignored: readonly IgnoredPlan[]): string {
   const who = ignored
     .map((u) => `${JSON.stringify(u.author.slice(0, 40))} (${u.association})`)
     .join(', ');
-  return `Ignored ${ignored.length} newer plan:v1 artifact(s) from author(s) who are not repo owner / org member / collaborator: ${who} — only their artifacts feed predicted files.`;
+  return `Ignored ${ignored.length} newer plan:v1 artifact(s) from author(s) who are not repo owner / org member / collaborator or an allowlisted GitHub App (${TRUSTED_APPS_HINT}): ${who} — only their artifacts feed predicted files.`;
 }
 
 /**
@@ -502,6 +509,7 @@ export function readTrustedMilestones(
     body?: unknown;
     authorAssociation?: unknown;
     author?: { login?: unknown } | null;
+    trustedApp?: unknown;
   }>
 ): { milestones: ParsedMilestone[]; ignored: IgnoredMilestone[] } {
   const milestones: ParsedMilestone[] = [];
@@ -510,7 +518,7 @@ export function readTrustedMilestones(
   raw.forEach((c, index) => {
     const parsed = parseMilestone(typeof c?.body === 'string' ? c.body : '');
     if (parsed === null) return;
-    if (isTrustedAuthorAssociation(c?.authorAssociation)) {
+    if (isTrustedComment(c)) {
       milestones.push(parsed);
       floor = index;
     } else {
@@ -534,5 +542,5 @@ export function ignoredMilestoneWarning(ignored: readonly IgnoredMilestone[]): s
         `${JSON.stringify(u.author.slice(0, 40))} (${u.association}) phase=${JSON.stringify(u.phase.slice(0, 40))} status=${JSON.stringify(u.status.slice(0, 40))}`
     )
     .join(', ');
-  return `Ignored ${ignored.length} newer runstate milestone(s) from author(s) who are not repo owner / org member / collaborator: ${who} — only trusted milestones drive the scheduler.`;
+  return `Ignored ${ignored.length} newer runstate milestone(s) from author(s) who are not repo owner / org member / collaborator or an allowlisted GitHub App (${TRUSTED_APPS_HINT}): ${who} — only trusted milestones drive the scheduler.`;
 }
