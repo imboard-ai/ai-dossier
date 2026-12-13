@@ -507,7 +507,8 @@ export function createExecGroundTruth(
       const out = exec(
         runstateBin,
         // #932: every consumer of these reads ACTS on the result, so only milestones from
-        // a repo owner / org member / collaborator count. An older CLI without --trusted
+        // a repo owner / org member / collaborator — or, with CLI >= 0.96, an allowlisted
+        // GitHub App (#1289) — count. An older CLI without --trusted
         // errors out -> undefined (unreachable) -> fail closed.
         ['runstate', 'last', '--issue', String(issue), '--trusted', '--json'],
         opts.repoDir
@@ -601,9 +602,19 @@ export function createExecGroundTruth(
       return parseOpenPrListJson(out, branch);
     },
     setupInfo(issue: number): SetupInfo | null | undefined {
-      const out = exec('gh', ['issue', 'view', String(issue), '--json', 'comments'], opts.repoDir);
-      if (out === null) return undefined; // poll failed — unreachable
-      const info = parseSetupInfo(out);
+      // #1289: read through the CLI's trusted trail, not raw `gh` comments, so the one trust
+      // rule (owner/member/collaborator OR an allowlisted GitHub App) applies here too — a
+      // fleet posting as an App would otherwise never free its slots. A CLI older than #932
+      // rejects --trusted -> undefined (unreachable). A CLI 0.81–0.95 accepts it but knows no
+      // App allowlist, so an App's setup milestone reads as absent: App fleets need CLI >= 0.96.
+      const out = exec(
+        runstateBin,
+        ['runstate', 'list', '--issue', String(issue), '--trusted', '--json'],
+        opts.repoDir
+      );
+      const list = parseMilestoneListJson(out);
+      if (list === undefined) return undefined; // poll failed — unreachable
+      const info = setupInfoFromMilestones(list);
       return info === null ? null : resolveSetupWorktree(exec, opts.repoDir, info);
     },
     issueLabels(issue: number): string[] | undefined {
@@ -1155,6 +1166,10 @@ export function parseMergedPrListJson(
  * `cli/src/gh.ts`'s `tryFetchComments` handles independently — keep both in
  * sync). A bare array is accepted too, defensively, in case a caller ever
  * passes the unwrapped form.
+ *
+ * #1289: ground truth no longer calls this — `setupInfo` reads the CLI's trusted trail
+ * through {@link setupInfoFromMilestones}, which also honours allowlisted GitHub Apps.
+ * Kept (exported) as the association-only parser for existing callers.
  */
 export function parseSetupInfo(commentsJson: string | null): SetupInfo | null {
   if (commentsJson === null || commentsJson.trim() === '') return null;
@@ -1178,15 +1193,32 @@ export function parseSetupInfo(commentsJson: string | null): SetupInfo | null {
       continue; // untrusted author — never a teardown source
     }
 
-    const keys = parseMilestoneKeys(comment.body);
-    if (keys.phase !== 'setup' || keys.status !== 'done') continue;
-    const worktree = keys.worktree ?? null;
-    if (worktree === null || worktree.length === 0) continue;
-    return {
-      worktree,
-      poolClaimed: keys.pool_claimed === 'true',
-      branch: keys.branch ?? null,
-    };
+    const info = setupInfoFromKeys(parseMilestoneKeys(comment.body));
+    if (info !== null) return info;
+  }
+  return null;
+}
+
+/** Teardown inputs from one milestone's keys: a `setup done` carrying a worktree, else null. */
+function setupInfoFromKeys(keys: Record<string, string | undefined>): SetupInfo | null {
+  if (keys.phase !== 'setup' || keys.status !== 'done') return null;
+  const worktree = keys.worktree ?? null;
+  if (worktree === null || worktree.length === 0) return null;
+  return { worktree, poolClaimed: keys.pool_claimed === 'true', branch: keys.branch ?? null };
+}
+
+/**
+ * The teardown inputs from the newest `setup done` milestone of an already-TRUSTED trail
+ * (`ai-dossier runstate list --trusted --json`, #1289) — the same selection as
+ * {@link parseSetupInfo}, minus its own author check, which the CLI's trusted read has
+ * already applied (association or allowlisted App). Null when no usable setup milestone.
+ */
+export function setupInfoFromMilestones(
+  milestones: readonly GroundTruthMilestone[]
+): SetupInfo | null {
+  for (const m of [...milestones].reverse()) {
+    const info = setupInfoFromKeys({ ...m.keys, phase: m.phase, status: m.status });
+    if (info !== null) return info;
   }
   return null;
 }

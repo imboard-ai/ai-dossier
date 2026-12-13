@@ -225,6 +225,7 @@ export {
   REVIEW_PARTIAL_REASON,
   resolveSetupWorktree,
   type SetupInfo,
+  setupInfoFromMilestones,
   wrongProcedureShippedPr,
 } from './groundtruth';
 export {

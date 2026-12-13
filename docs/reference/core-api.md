@@ -593,5 +593,10 @@ interface FormatResult {
 | `usageParserFor(cmd0)` | Pick the parser for a spawned binary (`opencode` basename → `parseOpenCodeUsage`, else `parseAgentUsage`) |
 | `runsLogPath(home?)` | `~/.dossier/runs.jsonl` — the run log both `cli` and `sched` append to |
 | `SCHED_DISPATCH_EVENT` | The `type` of the scheduler's dispatch-log preamble line; every parser above skips it |
+| `isTrustedAuthorAssociation(value)` | True for a comment `author_association` of `OWNER`, `MEMBER` or `COLLABORATOR` (#808); fails closed on anything else |
+| `isTrustedComment(comment)` | Trusted association, OR `trustedApp` set by a reader that verified an allowlisted GitHub App (#1289) |
+| `trustedAppFor(authorship, trustedApps)` | The allowlisted App slug when REST `performed_via_github_app.slug` is listed AND `user.type` is `Bot` AND `user.login` is `<slug>[bot]`; else `null` |
+| `parseTrustedApps(value)` | The valid App slugs from a `runstate.trusted_apps` value; drops invalid entries, `github-actions` and `dependabot` |
+| `TRUSTED_APPS_CONFIG_FILE` / `TRUSTED_APPS_KEY` | `.dossierrc.json` / `runstate.trusted_apps` — where readers find the allowlist (default branch on GitHub) |
 
 Types: `AgentRunUsage` (values are nullable/optional when unavailable — never fabricated; OpenCode exposes separate reasoning, step, provider, and cost-availability fields) and `RunLogEntry` (one `runs.jsonl` line).

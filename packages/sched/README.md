@@ -649,7 +649,7 @@ A **generation** now fences the trail:
   its `report done` milestone would be refused and it would recover to the cap on a PR
   that already merged.
 - The read side is hardened, because a milestone is an issue comment: only comments from
-  an account with **write access** count as a fence, a forged `takeover=` label is dropped
+  a repo owner / org member / collaborator (or an allowlisted GitHub App, #1289) count as a fence, a forged `takeover=` label is dropped
   rather than echoed into an agent's prompt, and the engine refuses to fence a run id that
   does not belong to the issue it is working on (that would journal success while the real
   zombie stayed free to write).
@@ -1464,7 +1464,8 @@ import {
   type AttachPrDeps,     // { store, journal, groundTruth (repo-verified), repo? }
   type AttachPrResult,   // { outcome: 'attached', pr, mergedAt, clearedAmbiguousTicks } |
                          //   { outcome: 'already-attached', pr }
-  parseSetupInfo,        // gh issue view --json comments → teardown inputs
+  setupInfoFromMilestones, // trusted `runstate list --json` trail → teardown inputs (#1289)
+  parseSetupInfo,        // gh issue view --json comments → teardown inputs (association-only; unused by ground truth)
   resolveSetupWorktree,  // portable worktree= (<repo>/…, <local>/…, #1085) → local path
   runTeardown,           // #468 script teardown for a merged unit (pool return / worktree remove)
   isSafeWorktree,        // worktree-path containment check (CWE-22)
@@ -2095,7 +2096,8 @@ watch has the same backstop (#921): the batch blocks `no-merge-mechanism`, and t
 4. **Gating on MERGE, not park (AC4)** — `parked` is not a satisfied status:
    dependents stay blocked until the merge lands (`parked → shipped`).
 5. **Teardown as a script (AC2)** — on merge, the run's setup milestone
-   (recovered once from the issue's comments — collaborator-authored only, and
+   (read once through `ai-dossier runstate list --trusted --json` — owner / member /
+   collaborator or an allowlisted GitHub App only (#1289; App fleets need CLI >= 0.96), and
    the worktree path must pass a containment check before any destructive
    subprocess) chooses the script: pool-claimed worktrees run
    `worktree-pool return --path <wt> --json` (the pool's own self-check is the

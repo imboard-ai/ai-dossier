@@ -44,11 +44,14 @@ import {
   asString,
   exec,
   fail,
+  type GhComment,
   ghFailure,
   parseGhJson,
   repoArgs,
   requireRepoSlug,
+  stripTrustedApp,
   tryFetchIssueState,
+  withAppAuthorship,
 } from '../gh';
 import { collectRepeatable } from '../helpers';
 import { MAX_ISSUE_SELECTION, parseIssueSelection } from '../issue-selection';
@@ -119,16 +122,22 @@ function names(value: unknown, key: 'name' | 'login'): string[] {
 function toInput(
   raw: RawIssue,
   source: ComposeIssueInput['source'],
-  warnings: string[]
+  warnings: string[],
+  repo: string | undefined
 ): ComposeIssueInput {
-  const comments = toAuthoredComments(Array.isArray(raw.comments) ? raw.comments : []);
+  const issue = Number(raw.number);
+  // #1289: an allowlisted GitHub App's artifacts count as trusted too. A failed App check is
+  // a warning here — compose is a read-only preview — and its comments stay untrusted.
+  const ghComments = Array.isArray(raw.comments) ? (raw.comments as GhComment[]) : [];
+  const enriched = withAppAuthorship(ghComments, String(issue), repo);
+  if (!enriched.ok) warnings.push(`#${issue}: ${enriched.error.split('\n')[0]}`);
+  const rawComments = enriched.ok ? enriched.comments : ghComments.map(stripTrustedApp);
+  const comments = toAuthoredComments(rawComments);
   const { latest: plan, ignored } = findLatestTrustedPlan(comments);
-  if (ignored.length > 0) warnings.push(`#${Number(raw.number)}: ${ignoredPlanWarning(ignored)}`);
-  const milestones = parseMilestones(
-    trustedCommentBodies(Array.isArray(raw.comments) ? raw.comments : [])
-  );
+  if (ignored.length > 0) warnings.push(`#${issue}: ${ignoredPlanWarning(ignored)}`);
+  const milestones = parseMilestones(trustedCommentBodies(rawComments));
   return {
-    issue: Number(raw.number),
+    issue,
     source,
     title: asString(raw.title),
     body: asString(raw.body),
@@ -162,7 +171,7 @@ function fetchPick(issue: number, repo: string | undefined, warnings: string[]):
   if (!res.ok) return unreadable(ghFailure(`Could not read issue #${issue}`, res.error, repo));
   const parsed = parseGhJson<RawIssue>(res.stdout);
   if (parsed === null) return unreadable(`Could not read issue #${issue}: gh did not print JSON.`);
-  return toInput({ ...parsed, number: issue }, 'pick', warnings);
+  return toInput({ ...parsed, number: issue }, 'pick', warnings, repo);
 }
 
 function fetchBacklog(
@@ -188,7 +197,7 @@ function fetchBacklog(
   }
   return parsed
     .filter((r) => Number.isSafeInteger(Number(r.number)) && Number(r.number) > 0)
-    .map((r) => toInput(r, 'backlog', warnings));
+    .map((r) => toInput(r, 'backlog', warnings, repo));
 }
 
 /** Workspace-config reader over `gh api repos/<r>/contents/…` — the target repo need not be local. */

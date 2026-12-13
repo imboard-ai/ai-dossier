@@ -221,7 +221,17 @@ export type {
 } from './trace-recorder';
 export { createTraceRecorder, VALID_TRACE_STATUSES } from './trace-recorder';
 // Trusted comment-author check shared by every issue-artifact reader (#808)
-export { isTrustedAuthorAssociation, TRUSTED_AUTHOR_ASSOCIATIONS } from './trusted-author';
+export {
+  type AppAuthorship,
+  isTrustedAuthorAssociation,
+  isTrustedComment,
+  parseTrustedApps,
+  TRUSTED_APPS_CONFIG_FILE,
+  TRUSTED_APPS_HINT,
+  TRUSTED_APPS_KEY,
+  TRUSTED_AUTHOR_ASSOCIATIONS,
+  trustedAppFor,
+} from './trusted-author';
 // Type exports
 export * from './types';
 // Crypto utilities

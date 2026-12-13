@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   isPortablePath,
-  isTrustedAuthorAssociation,
+  isTrustedComment,
   LOCAL_PATH_TOKEN,
   resolvePortablePath,
   toPortablePath,
@@ -638,14 +638,15 @@ function requirePostableBody(body: string, pairs: Array<[string, string]>): void
 export const FENCED_EXIT_CODE = 3;
 
 /**
- * The trail read the FENCE decisions use: only comments from a repo owner / org member / collaborator.
+ * The trail read the FENCE decisions use: only comments from a repo owner / org member / collaborator,
+ * or from an allowlisted GitHub App (`runstate.trusted_apps`, #1289).
  *
  * A milestone is an issue comment, and on a public repository anyone can leave one.
  * Without this filter a single forged `status=superseded` comment from a stranger fences
  * a live run out of its own trail — every `post` refused, every `check` telling the agent
  * to stop — which is a one-comment denial of service on any run whose id is visible on
- * the issue. `groundtruth.ts`'s `parseSetupInfo` already applies exactly this rule for
- * the same reason, and `gh issue view --json comments` already returns the field.
+ * the issue. sched's teardown read (`groundtruth.ts` `setupInfo`) goes through this same
+ * trusted trail (`runstate list --trusted`) since #1289.
  *
  * `verify` is filtered too (#932): its `resume_from` decides which phases a resumed run
  * skips. Reporting reads that opt out with `--all` (`last`/`list`/`stats`) stay unfiltered — they
@@ -1041,7 +1042,7 @@ function registerReadSubcommands(cmd: Command): void {
     .option('--json', 'Output the parsed milestones as a JSON array')
     .option(
       '--trusted',
-      'Only count milestones from a repo owner / org member / collaborator (#932) — the default; accepted so a supervisor can state it (an older CLI rejects it, failing closed)'
+      'Only count milestones from a repo owner / org member / collaborator (#932) or an allowlisted GitHub App (runstate.trusted_apps, #1289) — the default; accepted so a supervisor can state it (an older CLI rejects it, failing closed)'
     )
     .option(
       '--all',
@@ -1107,7 +1108,7 @@ function registerReadSubcommands(cmd: Command): void {
     .option('--json', 'Output the parsed milestone as JSON')
     .option(
       '--trusted',
-      'Only count milestones from a repo owner / org member / collaborator (#932) — the default; accepted so a supervisor can state it (an older CLI rejects it, failing closed)'
+      'Only count milestones from a repo owner / org member / collaborator (#932) or an allowlisted GitHub App (runstate.trusted_apps, #1289) — the default; accepted so a supervisor can state it (an older CLI rejects it, failing closed)'
     )
     .option(
       '--all',
@@ -1545,7 +1546,7 @@ function registerStatsSubcommand(cmd: Command): void {
     .option('--json', 'Output the report as JSON')
     .option(
       '--all',
-      'Include milestones from ANY author (default: repo owner / org member / collaborator only)'
+      'Include milestones from ANY author (default: repo owner / org member / collaborator or an allowlisted GitHub App only)'
     )
     .action((options: StatsOptions) => {
       const issues = resolveStatsIssues(options);
@@ -1905,10 +1906,7 @@ function alreadyAborted(issue: string, repo: string | undefined, marker: string)
   const comments = tryFetchComments(issue, repo);
   return (
     comments.ok &&
-    comments.comments.some(
-      (c) =>
-        isTrustedAuthorAssociation(c?.authorAssociation) && String(c?.body ?? '').includes(marker)
-    )
+    comments.comments.some((c) => isTrustedComment(c) && String(c?.body ?? '').includes(marker))
   );
 }
 
