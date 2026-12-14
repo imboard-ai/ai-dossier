@@ -4,18 +4,18 @@ description: 'Reference guide for the issue workflow family — explains when to
 metadata:
   dossier.dossier_schema_version: '1.0.0'
   dossier.title: 'Issue Workflows Guide'
-  dossier.version: '1.6.3'
+  dossier.version: '1.7.0'
   dossier.protocol_version: '"1.0"'
   dossier.status: 'Stable'
-  dossier.last_updated: '2026-10-15'
+  dossier.last_updated: '2026-12-11'
   dossier.objective: 'Reference guide for the issue workflow family — explains when to use each workflow, how they compose from shared sub-dossiers, and available flags'
   dossier.category: '["documentation"]'
   dossier.tags: '["issue","workflow","git","github","guide","reference"]'
   dossier.risk_level: 'low'
   dossier.requires_approval: 'false'
   dossier.authors: '[{"name":"Yuval Dimnik"}]'
-  dossier.checksum: '{"algorithm":"sha256","hash":"ab9eaa57caf7c4f9c6c4d515c14a6c4081868beb44e5247de468520607783765"}'
-  dossier.signature: '{"algorithm":"ed25519","covers":"spec-frontmatter+body","key_id":"imboard-ai","public_key":"m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=","signature":"X7/vBgjXWy7roRffHAYqR/XPkusPIyGF7+rakB16VfpN7Y4h6MJz7bgsP5BXs4yH7T9NbTJJ+Ruiy1gsAL7tCw==","signed_at":"2026-10-15T07:05:57.358Z","signed_by":"Yuval Dimnik <yuval.dimnik@gmail.com>"}'
+  dossier.checksum: '{"algorithm":"sha256","hash":"3ece493afca82f9196d849a49cb414d13786281381c835e798d88929fbd6cb4a"}'
+  dossier.signature: '{"algorithm":"ed25519","covers":"spec-frontmatter+body","public_key":"m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=","signature":"8mNou5ETuCsFXZq22KtPogRGoOwxR+zZLW47ybgbRh2Fq+XGZyj2Rb6GwLkeK94LVKRqGO7Qb/AxFc2IyWn7Bg==","signed_at":"2026-12-11T06:39:58.192Z","signed_by":"Yuval Dimnik <yuval.dimnik@gmail.com>"}'
 ---
 
 # Issue Workflows Guide
@@ -147,4 +147,5 @@ The dossiers carry the rules; the reasons live here.
 - **Merged is not shipped.** Where a bot token merges, GitHub does not fire `on: push`, so the deploy never runs on its own — four PRs merged green, zero deploys, 2026-07-17 (imboard#2714). That release gap is why ship-issue has Step 6c and the report's `Shipped` line is mandatory.
 - **Review is report-then-apply because parallel writers collide.** Two agents each "fixing" one problem add their own helper; the loser's ships uncalled as dead code (ai-dossier#447). One serial applier is the fix.
 - **Cleanup and duration must be verified, not claimed.** A 63-second "full review" and an untrue `cleanup=pool_returned` both looked fine in the trail (imboard#3692) — hence review's duration floor and ship's confirm-before-claiming rule.
-- **Detached ship economics.** A parked PR costs nothing to hold; an agent waiting ~20 min on CI costs a concurrency slot. So the run ends at `awaiting-merge` and a cheap tail run does teardown + report — why fleet dispatches detached, and why a quiet fleet agent is normal.
+- **Detached ship economics.** A parked PR costs nothing to hold; an agent waiting ~20 min on CI costs a concurrency slot. So the run ends at `awaiting-merge` and a cheap tail run does teardown + report — why fleet dispatches detached, and why a quiet fleet agent is normal. Since #5499 the run waits one CI cycle on its draft before parking (next bullet): the slot cost is paid once, the merge wait is still not.
+- **Why PRs open as drafts and are marked ready only when done** (imboard-ai/imboard-monorepo#5499). Paid per-run reviewers (an LLM security reviewer, Claude Approvals) skip drafts and re-run on every `synchronize`/`edited` event of a ready PR. A PR that opened ready paid for the enable-CI commit, the verdict body rewrite and each CI-fix push, an estimated ~785 runs/month against ~300 for draft-until-done, and each verdict judged a diff about to change. CI still runs on drafts, and auto-merge watchers skip a labeled draft until `ready_for_review`. So ship-issue's Step 3b.5 marks ready only after CI is green and every fix is pushed, never marks a review-policy PR ready (the owner's call), and ends every run with the PR ready or a `blocked` milestone saying why it is still a draft.

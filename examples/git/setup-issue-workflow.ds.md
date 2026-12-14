@@ -4,10 +4,10 @@ description: 'Create a workflow for GitHub issues: fetch issue details, create a
 metadata:
   dossier.dossier_schema_version: '1.0.0'
   dossier.title: 'Setup Issue Workflow'
-  dossier.version: '1.14.8'
+  dossier.version: '1.14.13'
   dossier.protocol_version: '"1.0"'
   dossier.status: 'Stable'
-  dossier.last_updated: '2026-10-15'
+  dossier.last_updated: '2026-12-11'
   dossier.objective: 'Create a workflow for GitHub issues: fetch issue details, create appropriately named branches, set up git worktrees with environment warmup (or claim from a pre-warmed pool), and generate planning files; in batch mode (batch_id) it creates the shared batch branch for the batch anchor instead'
   dossier.category: '["development"]'
   dossier.risk_level: 'low'
@@ -17,8 +17,8 @@ metadata:
   dossier.external_references: '[{"description":"GitHub CLI documentation","required":false,"trust_level":"trusted","type":"documentation","url":"https://cli.github.com/"},{"description":"Official git documentation","required":false,"trust_level":"trusted","type":"documentation","url":"https://git-scm.com/docs/git-worktree"},{"description":"GitHub CLI documentation","required":false,"trust_level":"trusted","type":"documentation","url":"https://cli.github.com/manual/"},{"description":"External reference: conventionalcommits.org","required":false,"trust_level":"trusted","type":"documentation","url":"https://www.conventionalcommits.org/"}]'
   dossier.inputs: '{"optional":[{"default":"imboard-ai/git/warm-worktree","description":"Which warm-worktree dossier to run for worktree warmup. Override this to use a project-specific warmup (e.g., imboard-ai/imboard/warm-worktree-pnpm-ssm for pnpm+SSM projects).","name":"warmup_dossier","type":"string"},{"default":"auto","description":"Target branch to branch from and merge into. Overrides issue body parsing (''merges into `<branch>`''). Use for epic sub-issues or when the target is not main.","name":"base_branch","type":"string"},{"description":"Runstate run id minted by gate-issue; pass through unchanged. In batch mode this is the batch''s run id (minted against the anchor issue).","name":"run_id","type":"string"},{"description":"Batch id slug (e.g. b-2026-08-29-01). When set, run in BATCH MODE: one run per batch against the batch ANCHOR issue — creates the shared branch batch/<batch_id>-<date> from base, skips per-issue branch naming and the planning scaffold, and posts phase=batch-setup on the anchor. Unset = ordinary per-issue mode.","name":"batch_id","type":"string"}]}'
   dossier.authors: '[{"name":"Yuval Dimnik"}]'
-  dossier.checksum: '{"algorithm":"sha256","hash":"8646f02203a885d2179d0ae1d56ac1c68a4fe61fa31302315d38d25406a436e4"}'
-  dossier.signature: '{"algorithm":"ed25519","covers":"spec-frontmatter+body","key_id":"imboard-ai","public_key":"m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=","signature":"d8EBWZl4pSM++MQ/ExAv3yNGcgrTbSKZg8sqDxae4t+kpaC4cAv7CSr/KxIcQpdM8EmtLiwaM0e1eY3hw+OrDA==","signed_at":"2026-10-15T07:07:41.010Z","signed_by":"Yuval Dimnik <yuval.dimnik@gmail.com>"}'
+  dossier.checksum: '{"algorithm":"sha256","hash":"e5dff660fbf9e9c3e01e66b956af113040fb99b6b7c3a9a86e1c21ea17b59ee1"}'
+  dossier.signature: '{"algorithm":"ed25519","covers":"spec-frontmatter+body","public_key":"m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=","signature":"gAT1HSWEm7mkZCMKOOaam6OQgnwSy/ZVM9mW2m0o5BvjIv5FlACOtuLDJaMrR7MSOmBRCqJ9YUVFAptrFmHFAA==","signed_at":"2026-12-11T07:10:42.928Z","signed_by":"Yuval Dimnik <yuval.dimnik@gmail.com>"}'
 ---
 
 # Setup Issue Workflow
@@ -300,8 +300,16 @@ Next steps:
 
 3. Start working on the issue!
 
-4. When done, create a PR:
-   gh pr create --base <BASE_BRANCH> --title "<title>" --body "Closes #<NUMBER>"
+4. When done, create a draft PR:
+   gh pr create --draft --base <BASE_BRANCH> --title "<title>" --body "Closes #<NUMBER>"
+
+5. Later, once CI is green and every fix is pushed (not right after creating it):
+   gh pr ready <PR_NUMBER>
+   Never mark it ready yourself if it changes (or renames) a review- or
+   merge-policy file: leave it a draft for the owner. The policy-file list
+   is POLICY_RE in imboard-ai/git/ship-issue Step 3b.5 item 5 (the single
+   source; do not copy it here), plus any path the repo's agent
+   instructions name as review policy.
 ```
 
 ### Step 11: Runstate Milestone
