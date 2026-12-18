@@ -66,6 +66,17 @@ describe('#1308 syncIntegrationWorktree (real git)', () => {
     expect(sync()).toEqual({ head, action: 'none', untracked: [] });
   });
 
+  it("refreshes origin's base, so a merged newer base is not read as batch commits", () => {
+    git(other, 'checkout', '-b', 'main');
+    git(other, 'push', 'origin', 'main');
+    git(worktree, 'fetch', 'origin');
+    const newer = commit(other, 'newer-base');
+    git(other, 'push', 'origin', 'main');
+    expect(git(worktree, 'rev-parse', 'origin/main')).not.toBe(newer);
+    sync();
+    expect(git(worktree, 'rev-parse', 'origin/main')).toBe(newer);
+  });
+
   it('pushes an unpushed fix, so a member cut from origin later contains it', () => {
     const fix = commit(worktree, 'local-fix');
     expect(sync()).toEqual({ head: fix, action: 'pushed', untracked: [] });

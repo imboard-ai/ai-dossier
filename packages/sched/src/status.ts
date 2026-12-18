@@ -192,6 +192,10 @@ function landedBlockNote(state: SchedState, batch: BatchEntry): string {
   if (!resumable) return '';
   const validated = validatedMembersOf(state, batch);
   if (validated.length === 0) return nothingLanded;
+  // `resumeLandedBatch` refuses a batch that already has a PR.
+  if (batch.pr !== null) {
+    return `; its PR #${batch.pr} is already open, so it cannot be resumed — merge that PR and the engine finishes the batch`;
+  }
   const branch = batch.branch ?? '<integration branch>';
   const list = validated.length > 0 ? validated.map((m) => `#${m}`).join(',') : 'none';
   const evidence = landedBlockEvidence(batch, reason);

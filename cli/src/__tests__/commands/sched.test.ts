@@ -2224,6 +2224,27 @@ describe('#810: parked batch members (sched status + sched requeue)', () => {
     errors.mockRestore();
   });
 
+  it('#1308: a resume names the members that have not run yet', async () => {
+    await parkedFixture();
+    blockOverLanded('suite-unreadable');
+    const state = readState() as { batches: Array<{ members: number[] }> };
+    const ran = state.batches[0].members;
+    fs.writeFileSync(
+      statePath(),
+      JSON.stringify({
+        ...state,
+        batches: [{ ...state.batches[0], members: [...ran, 3], executing_member: ran.length }],
+      })
+    );
+    gitAnswers({ head: 'a'.repeat(40) });
+    logs.length = 0;
+    await runSched(['sched', 'resume', '--batch', 'bp', '--project', 'test-proj', '--json']);
+    expect(JSON.parse(logs.join(''))).toMatchObject({ landed: [2], pending: [3] });
+    expect(journalEvents().find((e) => e.event === 'batch-resumed')?.detail).toContain(
+      'member(s) #3 have not run yet'
+    );
+  });
+
   it('#1308: an uncommitted fix refuses the resume and leaves the batch blocked', async () => {
     await parkedFixture();
     blockOverLanded('suite-unreadable');
