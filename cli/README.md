@@ -1671,7 +1671,12 @@ per running parallel member) and stops unfinished members atomically. `abandon` 
   thread, so a 25–55 min batch gate never freezes the main thread: the lease is
   heartbeated every 30 s while a tick runs (up to 4 h — a tick older than that is treated
   as wedged and goes stale), and SIGTERM/SIGINT are handled and journaled at once
-  (`DOSSIER_SCHED_INLINE_TICK=1` restores the old inline tick). Each `cap run` gate runs
+  (`DOSSIER_SCHED_INLINE_TICK=1` restores the old inline tick). **Stopping (#1301):** a
+  SIGTERM/SIGINT stops new dispatch, batch passes and gate launches; a tick waiting on a
+  recorded gate makes the engine exit within seconds, journaling `engine-exit signal:<SIG>`
+  `gate <cap> pid N left for adoption`, and the next engine adopts the gate. A stop still busy
+  after 45 s is forced as `stop-timeout`, naming any gate in flight; the `sched service
+  install` unit allows 60 s (`TimeoutStopSec`). Each `cap run` gate runs
   in its own process group and is recorded under `~/.dossier/sched/<project>/in-flight/`
   before the engine waits on it; when the engine dies mid-gate the gate keeps running,
   `status` lists it as `Gate in flight: … (STILL RUNNING)`, and the next engine (or

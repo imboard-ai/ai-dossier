@@ -135,7 +135,7 @@ describe('installEngineExitLogging (#945)', () => {
     expect(timeout?.detail).not.toContain('wedged tick?');
   });
 
-  it('#1301 with no gate in flight the stop-timeout says so (and a throwing probe never blocks the exit)', () => {
+  it('#1301 an unreadable in-flight registry is reported as unreadable, and never blocks the exit', () => {
     const { proc, emitter, exit } = fakeProc();
     let fire: () => void = () => undefined;
     installEngineExitLogging({
@@ -153,9 +153,36 @@ describe('installEngineExitLogging (#945)', () => {
     emitter.emit('SIGTERM');
     fire();
     expect(exits().find((e) => e.reason === 'stop-timeout')?.detail).toContain(
-      '(wedged tick? no gate in flight)'
+      '(in-flight gate records unreadable: unreadable)'
     );
     expect(exit).toHaveBeenCalledWith(143);
+  });
+
+  it('#1301 with no gate in flight the stop-timeout says the tick is in a non-gate step', () => {
+    const { proc, emitter } = fakeProc();
+    let fire: () => void = () => undefined;
+    installEngineExitLogging({
+      journal,
+      proc,
+      requestStop: vi.fn(),
+      inFlightDetail: () => null,
+      setTimer: (fn) => {
+        fire = fn;
+        return { unref: vi.fn() };
+      },
+    });
+    emitter.emit('SIGTERM');
+    fire();
+    const detail = exits().find((e) => e.reason === 'stop-timeout')?.detail;
+    expect(detail).toContain('with no gate in flight (the tick is in a non-gate step');
+    expect(detail).not.toContain('wedged tick?');
+  });
+
+  it('#1301 logStopExit without a prior stop signal journals its own reason, not an invented signal', () => {
+    const { proc } = fakeProc();
+    const log = installEngineExitLogging({ journal, requestStop: vi.fn(), proc });
+    log.logStopExit('gate x pid 1 left for adoption');
+    expect(exits().map((e) => e.reason)).toEqual(['stop-exit-without-signal']);
   });
 
   it('#1301 logStopExit appends a signal line naming the gate left for adoption', () => {

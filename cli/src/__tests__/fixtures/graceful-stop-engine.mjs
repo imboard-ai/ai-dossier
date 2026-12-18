@@ -1,8 +1,8 @@
 // Child-process engine for the #1301 graceful-stop tests: the REAL lease,
-// exit logging, runLoop, worker tick runner, shared stop control and
-// park-exit from the BUILT packages, wired the way `sched start` wires them.
-// The tick worker is `graceful-stop-worker.cjs` (a real worker thread running
-// the real tracked launcher). argv: <stateDir> <worktree> <cliDistDir>
+// exit logging, runLoop, worker tick runner and `GracefulStop` (the object
+// `sched start` builds its stop wiring from) from the BUILT packages. The tick
+// worker is `graceful-stop-worker.cjs` (a real worker thread running the real
+// tracked launcher). argv: <stateDir> <worktree> <cliDistDir>
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -12,8 +12,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const [stateDir, worktree, distDir] = process.argv.slice(2);
 const require = createRequire(path.join(distDir, 'cli.js'));
 const sched = require('@ai-dossier/sched');
-const stopControl = require('./engine-stop-control.js');
 const tickRunner = require('./sched-tick-runner.js');
+
+/** Tick cadence of the fixture engine (fast, so a test never waits on it). */
+const RECONCILE_INTERVAL_MS = 100;
 
 const store = new sched.SchedStore(stateDir, path.join(stateDir, 'user-config.json'));
 const acquisition = store.acquireEngineLease();
@@ -27,16 +29,18 @@ let logger;
 process.once('exit', () => {
   if (logger?.shouldReleaseLease() ?? true) store.releaseEngineLease(acquisition.lease);
 });
-const control = stopControl.createStopControl();
+const graceful = new tickRunner.GracefulStop(stateDir);
 logger = sched.installEngineExitLogging({
   journal,
   requestStop: () => {
     stopping = true;
-    stopControl.raiseStop(control);
+    graceful.request();
   },
+  inFlightDetail: graceful.inFlightDetail,
   markStopping: (signal) =>
     sched.writeStoppingMarker(stateDir, { pid: process.pid, signal, at: new Date().toISOString() }),
 });
+graceful.attach(logger);
 journal.append({ event: 'engine-started', pid: process.pid, detail: 'fixture' }, new Date());
 
 const runner = tickRunner.createWorkerTickRunner(
@@ -47,17 +51,17 @@ const runner = tickRunner.createWorkerTickRunner(
     worktree,
     distDir,
     inFlightDir: sched.inFlightDir(stateDir),
-    stopControl: control,
+    ...graceful.workerData(),
   },
   undefined,
-  (info) => tickRunner.exitAfterPark(info, { logStopExit: (d) => logger.logStopExit(d), stateDir })
+  graceful.handlers()
 );
 
 console.log('ready');
 let ticks = 0;
 await sched.runLoop(
   { store, journal, now: () => new Date() },
-  { reconcile_interval_ms: 100 },
+  { reconcile_interval_ms: RECONCILE_INTERVAL_MS },
   () => stopping,
   (result) => {
     ticks += 1;

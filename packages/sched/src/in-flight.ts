@@ -4,7 +4,9 @@
  *
  * The batch gate (`cap run gate.batch`, 25–55 min) and the per-member gate
  * (`cap run test.focused`) outlive the engine that launched them whenever the
- * engine is killed mid-gate (a host reaper's SIGKILL, OOM, a stop-timeout).
+ * engine is killed mid-gate (a host reaper's SIGKILL, OOM, a stop-timeout) or,
+ * since #1301, stops gracefully mid-gate and deliberately leaves the gate for
+ * the next engine to adopt.
  * Before this record existed a restarted engine had no way to know a gate was
  * still running in the worktree, so it launched a duplicate, which collided on
  * the gate's isolated resources (2026-09-29: a false `suite-unreadable` block).
@@ -288,12 +290,20 @@ export function waitingOnLiveGate(
   pid: number = process.pid,
   now: Date = new Date()
 ): boolean {
-  return listInFlight(dir).some(
+  return listOwnInFlight(dir, pid).some(
     ({ record, alive, finished }) =>
-      alive &&
-      !finished &&
-      (record.launcher_pid === pid || record.waiter_pid === pid) &&
-      now.getTime() < Date.parse(record.started_at) + record.timeout_ms
+      alive && !finished && now.getTime() < Date.parse(record.started_at) + record.timeout_ms
+  );
+}
+
+/**
+ * The runs process `pid` launched or is waiting on (`launcher_pid` /
+ * `waiter_pid`) — the one definition of "this engine's gates" (#1233 heartbeat,
+ * #1301 stop-timeout detail).
+ */
+export function listOwnInFlight(dir: string, pid: number = process.pid): InFlightListing[] {
+  return listInFlight(dir).filter(
+    ({ record }) => record.launcher_pid === pid || record.waiter_pid === pid
   );
 }
 

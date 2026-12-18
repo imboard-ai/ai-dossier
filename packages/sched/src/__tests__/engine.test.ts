@@ -5231,6 +5231,10 @@ describe('graceful stop (#1301): a stopping tick starts no new dispatch or batch
     expect(batchExecCalls).toBe(0);
     expect(suiteCalls).toBe(0);
     expect(batchPasses).toBe(0);
+    // The deferral is journaled once per tick, so it is not mistaken for an idle tick.
+    const deferred = h.journal.read().filter((e) => e.event === 'engine-stop-deferred');
+    expect(deferred).toHaveLength(1);
+    expect(deferred[0].detail).toContain('stop requested: skipped report-agent dispatch');
     expect(h.state().entries.find((e) => e.issue === 101)?.status).toBe('queued');
     expect(h.state().batches.find((b) => b.id === 'b1')?.status).toBe('ready');
 
@@ -5239,5 +5243,6 @@ describe('graceful stop (#1301): a stopping tick starts no new dispatch or batch
     h.tick();
     expect(h.state().entries.find((e) => e.issue === 101)?.status).toBe('dispatched');
     expect(batchPasses).toBe(1);
+    expect(h.journal.read().filter((e) => e.event === 'engine-stop-deferred')).toHaveLength(1);
   });
 });

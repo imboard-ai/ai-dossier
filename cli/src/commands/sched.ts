@@ -130,7 +130,6 @@ import { type CapabilityManifest, loadCapabilityManifest, timeoutReasonSpent } f
 import { formatCost, formatCount } from '../cost-format';
 import { detectDispatchProfile, type ProfileCandidate } from '../dispatch-detect';
 import { formatAge, formatDurationMs } from '../duration';
-import { createStopControl, type ParkInfo, raiseStop } from '../engine-stop-control';
 import {
   checkCliStaleness,
   checkEngineStaleness,
@@ -172,8 +171,9 @@ import {
 import { serviceStatus, unsupervisedWarning } from '../sched-service';
 import {
   createWorkerTickRunner,
-  exitAfterPark,
+  GracefulStop,
   INLINE_TICK_ENV,
+  type StopHandlers,
   type TickRunner,
   tickWorkerFile,
 } from '../sched-tick-runner';
@@ -2754,31 +2754,18 @@ export function reexecUpdatedCli(execveOverride?: ExecveFn | null): boolean {
   }
 }
 
+/** #1301: the journal detail when a stop arrives while an auto-upgrade install runs. */
+const UPGRADE_STOP_DETAIL =
+  'stop requested during the auto-upgrade install: the new version is installed but not re-executed — the next start runs it';
+
 /**
  * #1233: the off-thread tick runner for the continuous loop, or null for the
  * inline tick (`DOSSIER_SCHED_INLINE_TICK=1`, or no compiled worker entry —
  * running from sources). The inline fallback is announced: it is the mode in
- * which a long gate freezes the heartbeat and defers signals.
+ * which a long gate freezes the heartbeat and defers signals. `stop` (#1301)
+ * receives the worker's park / stop-blocked messages.
  */
-/**
- * #1301: the gates THIS engine launched or is waiting on, one line each — the
- * `stop-timeout` detail, so a forced stop names what it orphaned.
- */
-export function describeOwnInFlight(stateDir: string, pid: number = process.pid): string | null {
-  try {
-    const own = listInFlight(inFlightDir(stateDir)).filter(
-      ({ record }) => record.launcher_pid === pid || record.waiter_pid === pid
-    );
-    return own.length > 0 ? own.map(describeInFlight).join('; ') : null;
-  } catch {
-    return null;
-  }
-}
-
-function resolveTickRunner(
-  data: TickWorkerData,
-  onParked?: (info: ParkInfo) => void
-): TickRunner | null {
+function resolveTickRunner(data: TickWorkerData, stop: StopHandlers = {}): TickRunner | null {
   if (process.env[INLINE_TICK_ENV] === '1') {
     console.error(
       `⚠ sched: ${INLINE_TICK_ENV}=1 — ticks run on the main thread; a long gate freezes the lease heartbeat and defers SIGTERM/SIGINT`
@@ -2792,7 +2779,7 @@ function resolveTickRunner(
     );
     return null;
   }
-  return createWorkerTickRunner(file, data, undefined, onParked);
+  return createWorkerTickRunner(file, data, undefined, stop);
 }
 
 /**
@@ -2959,17 +2946,17 @@ function registerStartSubcommand(cmd: Command): void {
       // startup step can exit unlogged. SIGTERM/SIGINT request a graceful stop
       // (bounded by a hard deadline); SIGHUP is journaled and ignored.
       let stopping = false;
-      // #1301: shared with the tick worker so a stop reaches the tick in flight.
-      const stopControl = createStopControl();
+      // #1301: the stop flag is shared with the tick worker so a stop reaches
+      // the tick in flight; a stop-timeout names the gates still in flight.
+      const graceful = new GracefulStop(store.dir);
       exitLogger = installEngineExitLogging({
         journal: journalAtStart,
         requestStop: () => {
           stopping = true;
-          raiseStop(stopControl);
+          graceful.request();
           if (!opts.once) console.log('\n⏹ Stopping engine (spawned agents keep running)…');
         },
-        // #1301: a stop-timeout names the gates still in flight, not "wedged tick?".
-        inFlightDetail: () => describeOwnInFlight(store.dir),
+        inFlightDetail: graceful.inFlightDetail,
         markStopping: (signal) =>
           writeStoppingMarker(store.dir, {
             pid: process.pid,
@@ -2977,6 +2964,7 @@ function registerStartSubcommand(cmd: Command): void {
             at: new Date().toISOString(),
           }),
       });
+      graceful.attach(exitLogger);
       const previousStop = readStoppingMarker(store.dir);
       clearStoppingMarker(store.dir);
       // `--once` runs from a timer: an engine-started line per run is spam.
@@ -3201,12 +3189,15 @@ function registerStartSubcommand(cmd: Command): void {
             process.exitCode = UPGRADE_RESTART_EXIT_CODE;
             return;
           }
-          const upgradeHandoff = await checkAndHandleEngineStaleness(
+          const upgradeInstalled = await checkAndHandleEngineStaleness(
             deps.journal,
             autoUpgradeEnabled && !stopping,
             upgradeExec,
             boundary.detail
           );
+          // #1301: a stop that landed during the install wins over the re-exec.
+          const upgradeHandoff = upgradeInstalled && !graceful.requested();
+          if (upgradeInstalled && !upgradeHandoff) exitLogger.logStopExit(UPGRADE_STOP_DETAIL);
           if (upgradeHandoff) {
             exitLogger.logNormalExit('auto-upgrade handoff');
             releaseLease();
@@ -3238,24 +3229,18 @@ function registerStartSubcommand(cmd: Command): void {
         // during a long gate — the lease keeps its heartbeat and SIGTERM/SIGINT
         // are handled (and journaled) instead of piling up behind a spawnSync.
         // #1301: the worker parks (never answers the tick) when a stop lands
-        // while it waits on a recorded gate, or before it would launch one.
-        // Exit at once: the gate keeps running in its own process group and
-        // the next engine adopts it (#1233) — never a forced stop-timeout.
-        const onParked = (info: ParkInfo): void => {
-          // The 'exit' listener releases the lease; `finally` never runs.
-          exitAfterPark(info, {
-            logStopExit: (detail) => exitLogger?.logStopExit(detail),
-            stateDir: store.dir,
-          });
-        };
+        // while it waits on a recorded gate, or before it would launch one;
+        // `graceful` then exits at once (the 'exit' listener releases the
+        // lease; `finally` never runs). The gate keeps running in its own
+        // process group and the next engine adopts it (#1233).
         const tickRunner = resolveTickRunner(
           {
             stateDir: store.dir,
             repoDir: process.cwd(),
             ...(anchorRepo !== undefined ? { anchorRepo } : {}),
-            stopControl,
+            ...graceful.workerData(),
           },
-          onParked
+          graceful.handlers()
         );
         let upgradeHandoff = false;
         let reaperRestart = false;
@@ -3293,7 +3278,12 @@ function registerStartSubcommand(cmd: Command): void {
               upgradeExec,
               boundary.detail
             );
-            if (requested) {
+            if (requested && graceful.requested()) {
+              // #1301: SIGTERM/SIGINT arrived during the install — honour the
+              // stop instead of re-executing a fresh engine (journaled with
+              // append semantics: the signal's own line was already written).
+              exitLogger?.logStopExit(UPGRADE_STOP_DETAIL);
+            } else if (requested) {
               upgradeHandoff = true;
               stopping = true;
             }

@@ -251,6 +251,12 @@ export { tailMembersRefusal };
 
 /** Everything batch dispatch needs from the outside world. */
 export interface BatchDispatchDeps {
+  /**
+   * #1301: the engine was asked to stop. The pass then claims no further
+   * batch and starts no further batch arm (each arm can claim, warm, verify or
+   * spawn); what it already started finishes or parks at its gate.
+   */
+  stopRequested?: () => boolean;
   store: SchedStore;
   journal: Journal;
   groundTruth: GroundTruth;
@@ -7372,6 +7378,7 @@ export function runBatchTick(
         .sort((a, b) => compareByPriority(batchRank(a), batchRank(b)))
         .map((b) => b.id);
   for (const batchId of readyOrder) {
+    if (deps.stopRequested?.()) break; // #1301: no new claim once stopping
     const state = deps.store.load();
     const batch = findBatch(state, batchId);
     if (batch && batch.status === 'ready' && slotFor(state, batchId) === undefined) {
@@ -7435,6 +7442,8 @@ export function runBatchTick(
       }
       continue;
     }
+    // #1301: no further batch arm once stopping — the next engine resumes here.
+    if (deps.stopRequested?.()) break;
     try {
       // #707: resolve this batch's profile once per pass — or dissolve/fall
       // back loudly when it no longer resolves (see `dispatchFor` above).

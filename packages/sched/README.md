@@ -422,7 +422,9 @@ ai-dossier sched service uninstall
   a graceful stop, comes back too) with **crash-loop bounds**: exponential `RestartSec` backoff
   (10 s up to 300 s, systemd >= 254; older versions keep 10 s) and `StartLimitBurst=10` per
   `StartLimitIntervalSec=600` — past that the unit is left `failed` for an operator
-  (`systemctl --user reset-failed <unit>`); `KillMode=process`, `WorkingDirectory` = the project's
+  (`systemctl --user reset-failed <unit>`); `KillMode=process`, `TimeoutStopSec=60`
+  (`ENGINE_SERVICE_STOP_TIMEOUT_SEC`: the engine's own 45 s stop deadline plus a 15 s margin, so its
+  `stop-timeout` line is journaled before systemd's SIGKILL, #1301), `WorkingDirectory` = the project's
   **main checkout** (never a linked worktree; validated against `--project`, override with
   `--repo-dir`), and the node/nvm `PATH` at install time (absolute entries only). Install refuses
   node / entry-point / repo paths that are missing, relative, or under a temp or `worktrees/`
@@ -519,10 +521,10 @@ adds a second line with its stack):
 
 | reason | cause | lease |
 |---|---|---|
-| `signal:SIGTERM` / `SIGINT` | graceful stop: finish the tick, agents keep running. A `engine-stopping.json` marker is written first; a second signal exits at once (`signal-repeat`); a hard deadline (`DEFAULT_STOP_TIMEOUT_MS`, 60 s) forces `stop-timeout` if the stop never completes. Since #1301 a stop that finds the tick waiting on a recorded gate (or about to launch one) appends a second `signal:<SIG>` line naming it — `gate <cap> pid N left for adoption` — and exits at once | released |
+| `signal:SIGTERM` / `SIGINT` | graceful stop: finish the tick (or, since #1301, park it), agents keep running. A `engine-stopping.json` marker is written first; a second signal exits at once (`signal-repeat`); a hard deadline (`DEFAULT_STOP_TIMEOUT_MS`, 45 s) forces `stop-timeout` if the stop never completes. Since #1301 a stop that finds the tick waiting on a recorded gate appends a second `signal:<SIG>` line `gate <cap> pid N left for adoption (started … in …; logs …)` — or, when the tick was about to launch a gate, `stop requested before launching gate <cap> in <cwd>; …` — clears the stopping marker and exits 0 at once. A stop that lands during an `--auto-upgrade` install appends one naming the install it did not re-execute | released |
 | `signal-ignored:SIGHUP` | SIGHUP never stops the engine (nohup / a closing terminal must not kill an unattended engine); journaled, engine keeps running | kept |
 | `normal` | the loop returned after a stop request (or `--once` finished its tick) | released |
-| `stop-timeout` | a requested stop was still running at the deadline; forced exit. The detail names the gates this engine launched or waits on (#1301), or says `wedged tick? no gate in flight` | released |
+| `stop-timeout` | a requested stop was still running at the deadline; forced exit. The detail names the gates this engine launched or waits on, and an unrecorded gate holding the stop (#1301) — or says there was no gate in flight (a non-gate step: teardown, warm-up, git/gh call), or that the in-flight records were unreadable | released |
 | `uncaught-exception` / `unhandled-rejection` | crash, stack in `detail`, exit code 70 | **kept** as the crash marker |
 | `process-exit` | a bare `process.exit()` nothing else logged | released |
 | *(no line)* | SIGKILL — the OOM killer, or a host process reaper (cron jobs killing long-lived TTY-less `node` processes); check `journalctl -k`, allowlist `ai-dossier sched` / `ai-dossier cap run` in reapers (#1233) — unobservable | left stale |
@@ -537,11 +539,13 @@ SIGTERM/SIGINT are handled and journaled at once even during a 25–55 min batch
 graceful stop reaches the tick too (#1301): the main thread shares its stop flag with the
 worker, so a stopping tick starts no new dispatch, batch pass or gate, and a tick waiting on a
 recorded gate parks — the engine journals the gate left for adoption, releases the state lock
-and lease and exits within seconds. The gate runs in its own process group, keeps running,
-and the next engine adopts it from `<state>/in-flight/` instead of launching a duplicate. The
-service unit's `TimeoutStopSec` (`ENGINE_SERVICE_STOP_TIMEOUT_SEC`, 75 s) outlasts the
-engine's own 60 s deadline, so a stop busy elsewhere still journals its `stop-timeout`
-before systemd's SIGKILL.
+and lease and exits within seconds. A stopping tick's first skipped step is journaled once
+(`engine-stop-deferred`). The gate runs in its own process group, keeps running, and the next
+engine adopts it from `<state>/in-flight/` instead of launching a duplicate. An UNRECORDED gate
+(its in-flight record could not be written) is never left behind — the stop waits for it and a
+`stop-timeout` names it. The service unit's `TimeoutStopSec` (`ENGINE_SERVICE_STOP_TIMEOUT_SEC`,
+60 s) outlasts the engine's own 45 s deadline, so a stop busy elsewhere still journals its
+`stop-timeout` before systemd's SIGKILL.
 
 The lease's `updated_at` is a heartbeat rewritten (compare-and-swap on the lease id) every
 tick and, since #1233, every 30 s while an off-thread tick is waiting on a live gate this
@@ -967,7 +971,8 @@ identically either way (`ok` / red-and-attributable / `suite-unreadable` block).
 ## Batch dispatch (#523)
 
 `batch-dispatch.ts`'s `runBatchTick` — called from `tick()` after the issue-level pass,
-only when `batchExec`/`runBatchSuite` are both configured on `EngineDeps` — drives every
+only when `batchExec`/`runBatchSuite` are both configured on `EngineDeps`, and not while a stop is
+requested (`EngineDeps.stopRequested`, #1301; the pass also re-checks between batches) — drives every
 `batch:<id>` unit through:
 
 ```
@@ -1398,8 +1403,12 @@ import {
   tick,                  // one engine cycle: reconcile + verify + refill + spawn,
                          //   and since #468: park-watch, teardown, report dispatch
   runLoop,               // the sched start loop (tick, sleep, repeat)
+  installEngineExitLogging, type EngineExitLogger, // #945: engine-exit journal lines; #1301: logStopExit, inFlightDetail
+  DEFAULT_STOP_TIMEOUT_MS,          // #945/#1301: the engine's own stop deadline (45 s)
+  ENGINE_SERVICE_STOP_TIMEOUT_SEC,  // #1301: TimeoutStopSec the service installer writes (60 s)
   type RunLoopOptions,   // #1233: runTick (off-thread tick) / heartbeatMs / maxTickHeartbeatMs / shouldHeartbeat
   writeInFlight, readInFlight, removeInFlight, listInFlight, // #1233: <state>/in-flight/ gate registry
+  listOwnInFlight,       // #1301: the gates one engine pid launched or waits on
   inFlightAlive, inFlightFinished, inFlightDir, ensureInFlightDir, describeInFlight,
   waitingOnLiveGate, pidExists, IN_FLIGHT_RUN_FILES, IN_FLIGHT_RUN_DIR_PREFIX,
   type InFlightCapRun, type InFlightListing,

@@ -51,6 +51,7 @@ import {
 import { readPoolFileConfig, resolveProjectDir } from '@ai-dossier/worktree-pool';
 import { envelopeFields, spawnCapRun } from './cap-envelope';
 import { type CapabilityManifest, loadCapabilityManifest, timeoutReasonSpent } from './capability';
+import { canPark, parkForStop, stopRequested } from './engine-stop-control';
 
 /** The repo-declared batch gate (#777) — preferred over `test.full` when active. */
 export const BATCH_GATE_CAPABILITY = 'gate.batch';
@@ -185,6 +186,16 @@ function runCommand(
       readable: false,
       detail: `${source}: empty command — nothing to run`,
     };
+  }
+  // #1301: this untracked suite run (tiers 2/3) cannot be left for adoption,
+  // so a stopping engine never starts one — the tick worker parks instead.
+  if (stopRequested() && canPark()) {
+    parkForStop({
+      kind: 'launch-refused',
+      capability: source,
+      cwd: worktree,
+      ...(env?.DOSSIER_BATCH_ID ? { batchId: env.DOSSIER_BATCH_ID } : {}),
+    });
   }
   const [cmd, ...args] = argv;
   const spawned = spawnSync(cmd, args, {

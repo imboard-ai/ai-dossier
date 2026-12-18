@@ -1966,6 +1966,9 @@ export type JournalEventName =
   // `stale-engine-lease-alert` once per stale episode with unfinished work.
   | 'engine-started'
   | 'engine-exit'
+  // #1301: a stopping tick skipped work it would have STARTED (dispatch, the
+  // batch pass) — once per tick, so a deferred step is told apart from an idle one.
+  | 'engine-stop-deferred'
   | 'engine-restarted-after-crash'
   | 'stale-engine-lease-alert'
   // #537: `--auto-upgrade`'s `npm i -g @ai-dossier/cli@latest` outcome —

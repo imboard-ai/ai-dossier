@@ -240,6 +240,7 @@ export {
   inFlightDir,
   inFlightFinished,
   listInFlight,
+  listOwnInFlight,
   pidExists,
   readInFlight,
   removeInFlight,
