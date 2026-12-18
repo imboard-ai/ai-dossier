@@ -159,6 +159,7 @@ export {
 export {
   clearStoppingMarker,
   DEFAULT_STOP_TIMEOUT_MS,
+  ENGINE_SERVICE_STOP_TIMEOUT_SEC,
   type EngineExitLogger,
   type ExitProcess,
   installEngineExitLogging,
@@ -239,6 +240,7 @@ export {
   inFlightDir,
   inFlightFinished,
   listInFlight,
+  listOwnInFlight,
   pidExists,
   readInFlight,
   removeInFlight,

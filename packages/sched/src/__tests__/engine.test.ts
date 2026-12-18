@@ -5195,3 +5195,54 @@ describe('#638: advanceStreak is the one streak step', () => {
     expect(atWindow.since).toBe(prior.since);
   });
 });
+
+describe('graceful stop (#1301): a stopping tick starts no new dispatch or batch pass', () => {
+  it('dispatches nothing and skips the batch pass while stopRequested() is true; the next engine does it', () => {
+    const h = harness({ maxSlots: 2 });
+    REGISTRIES.push(h.dir);
+    let batchExecCalls = 0;
+    let suiteCalls = 0;
+    h.deps.batchExec = () => {
+      batchExecCalls++;
+      return null;
+    };
+    h.deps.runBatchSuite = () => {
+      suiteCalls++;
+      return { ok: true, failing: [] };
+    };
+    // `runBatchCapability` is read only when the batch pass builds its deps.
+    let batchPasses = 0;
+    Object.defineProperty(h.deps, 'runBatchCapability', {
+      configurable: true,
+      get: () => {
+        batchPasses++;
+        return undefined;
+      },
+    });
+    let stopping = true;
+    h.deps.stopRequested = () => stopping;
+    h.enqueue([{ issue: 101, mode: 'full', tier: 'mid' }]);
+    h.enqueue([{ issue: 102, mode: 'slot', batch: 'b1', tier: 'mid' }]);
+
+    const stopped = h.tick();
+
+    expect(stopped.spawned).toEqual([]);
+    expect(h.spawnCalls).toHaveLength(0);
+    expect(batchExecCalls).toBe(0);
+    expect(suiteCalls).toBe(0);
+    expect(batchPasses).toBe(0);
+    // The deferral is journaled once per tick, so it is not mistaken for an idle tick.
+    const deferred = h.journal.read().filter((e) => e.event === 'engine-stop-deferred');
+    expect(deferred).toHaveLength(1);
+    expect(deferred[0].detail).toContain('stop requested: skipped report-agent dispatch');
+    expect(h.state().entries.find((e) => e.issue === 101)?.status).toBe('queued');
+    expect(h.state().batches.find((b) => b.id === 'b1')?.status).toBe('ready');
+
+    // A fresh (not stopping) engine picks the same work up.
+    stopping = false;
+    h.tick();
+    expect(h.state().entries.find((e) => e.issue === 101)?.status).toBe('dispatched');
+    expect(batchPasses).toBe(1);
+    expect(h.journal.read().filter((e) => e.event === 'engine-stop-deferred')).toHaveLength(1);
+  });
+});

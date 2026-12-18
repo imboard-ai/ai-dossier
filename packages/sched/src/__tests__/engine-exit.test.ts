@@ -5,6 +5,8 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearStoppingMarker,
+  DEFAULT_STOP_TIMEOUT_MS,
+  ENGINE_SERVICE_STOP_TIMEOUT_SEC,
   type ExitProcess,
   installEngineExitLogging,
   Journal,
@@ -111,6 +113,94 @@ describe('installEngineExitLogging (#945)', () => {
     expect(exits().map((e) => e.reason)).toEqual(['signal:SIGTERM', 'stop-timeout']);
     expect(exit).toHaveBeenCalledWith(143);
     expect(log.shouldReleaseLease()).toBe(true);
+  });
+
+  it('#1301 a stop-timeout names the gates still in flight instead of "wedged tick?"', () => {
+    const { proc, emitter } = fakeProc();
+    let fire: () => void = () => undefined;
+    installEngineExitLogging({
+      journal,
+      proc,
+      requestStop: vi.fn(),
+      inFlightDetail: () => 'test.focused pid 777 (STILL RUNNING) started 2026-12-18T07:38:32Z',
+      setTimer: (fn) => {
+        fire = fn;
+        return { unref: vi.fn() };
+      },
+    });
+    emitter.emit('SIGTERM');
+    fire();
+    const timeout = exits().find((e) => e.reason === 'stop-timeout');
+    expect(timeout?.detail).toContain('with gate(s) in flight: test.focused pid 777');
+    expect(timeout?.detail).not.toContain('wedged tick?');
+  });
+
+  it('#1301 an unreadable in-flight registry is reported as unreadable, and never blocks the exit', () => {
+    const { proc, emitter, exit } = fakeProc();
+    let fire: () => void = () => undefined;
+    installEngineExitLogging({
+      journal,
+      proc,
+      requestStop: vi.fn(),
+      inFlightDetail: () => {
+        throw new Error('unreadable');
+      },
+      setTimer: (fn) => {
+        fire = fn;
+        return { unref: vi.fn() };
+      },
+    });
+    emitter.emit('SIGTERM');
+    fire();
+    expect(exits().find((e) => e.reason === 'stop-timeout')?.detail).toContain(
+      '(in-flight gate records unreadable: unreadable)'
+    );
+    expect(exit).toHaveBeenCalledWith(143);
+  });
+
+  it('#1301 with no gate in flight the stop-timeout says the tick is in a non-gate step', () => {
+    const { proc, emitter } = fakeProc();
+    let fire: () => void = () => undefined;
+    installEngineExitLogging({
+      journal,
+      proc,
+      requestStop: vi.fn(),
+      inFlightDetail: () => null,
+      setTimer: (fn) => {
+        fire = fn;
+        return { unref: vi.fn() };
+      },
+    });
+    emitter.emit('SIGTERM');
+    fire();
+    const detail = exits().find((e) => e.reason === 'stop-timeout')?.detail;
+    expect(detail).toContain('with no gate in flight (the tick is in a non-gate step');
+    expect(detail).not.toContain('wedged tick?');
+  });
+
+  it('#1301 logStopExit without a prior stop signal journals its own reason, not an invented signal', () => {
+    const { proc } = fakeProc();
+    const log = installEngineExitLogging({ journal, requestStop: vi.fn(), proc });
+    log.logStopExit('gate x pid 1 left for adoption');
+    expect(exits().map((e) => e.reason)).toEqual(['stop-exit-without-signal']);
+  });
+
+  it('#1301 logStopExit appends a signal line naming the gate left for adoption', () => {
+    const { proc, emitter, exit } = fakeProc();
+    const log = installEngineExitLogging({ journal, requestStop: vi.fn(), proc });
+    emitter.emit('SIGTERM');
+    log.logStopExit('gate test.focused pid 777 left for adoption');
+    expect(exits().map((e) => [e.reason, e.detail])).toEqual([
+      ['signal:SIGTERM', 'graceful stop requested; spawned agents keep running'],
+      ['signal:SIGTERM', 'gate test.focused pid 777 left for adoption'],
+    ]);
+    expect(log.reason()).toBe('signal:SIGTERM');
+    expect(log.shouldReleaseLease()).toBe(true);
+    expect(exit).not.toHaveBeenCalled();
+  });
+
+  it('#1301 the default stop deadline expires before the service unit SIGKILLs', () => {
+    expect(ENGINE_SERVICE_STOP_TIMEOUT_SEC * 1000).toBeGreaterThan(DEFAULT_STOP_TIMEOUT_MS);
   });
 
   it('a crash after a signal is still journaled with its stack (every cause is kept)', () => {

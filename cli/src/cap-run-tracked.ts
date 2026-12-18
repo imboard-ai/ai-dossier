@@ -16,7 +16,14 @@
  *     and on its timeout kills the whole process group;
  *   - on entry, ADOPTS a recorded run for the same worktree + capability: a
  *     live one is waited for (never duplicated), a finished one is consumed
- *     when it ran against the same HEAD; anything else is discarded.
+ *     when it ran against the same HEAD; anything else is discarded;
+ *   - #1301: inside the engine's tick worker it honours the engine's stop
+ *     (`engine-stop-control.ts`, installed per thread by the worker): once a
+ *     stop is raised no new gate launches (the worker parks `launch-refused`),
+ *     and the poll wait wakes at once and parks `gate-in-flight` while the gate
+ *     is recorded and still running, so the engine can exit and the next one
+ *     adopt it. An unrecorded gate keeps the wait (leaving it would make the
+ *     next engine launch a duplicate) and is reported as holding the stop.
  *
  * It returns the same `SpawnSyncReturns`-shaped result the legacy path does, so
  * verdict resolution (`resolveVerdict` in cap-envelope.ts) is shared. Two
@@ -43,6 +50,14 @@ import {
   writeInFlight,
 } from '@ai-dossier/sched';
 import { CAP_ENVELOPE_FILE_ENV } from './capability';
+import {
+  canPark,
+  noteStopBlocked,
+  parkForStop,
+  sleepSync,
+  stopRequested,
+  waitOrStop,
+} from './engine-stop-control';
 
 /** Poll cadence while waiting for a gate. */
 export const TRACKED_POLL_MS = 500;
@@ -92,10 +107,6 @@ interface TrackedOpts {
   env?: NodeJS.ProcessEnv;
   inFlightDir: string;
   maxBuffer: number;
-}
-
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function gitHead(cwd: string): string | null {
@@ -153,14 +164,45 @@ function errno(message: string, code: string): Error {
  * `deadlineMs` the whole process group is killed — but only while
  * `inFlightAlive` still confirms it is OUR gate (identity-checked: a recycled
  * pid never gets a group signal). Returns whether it timed out.
+ *
+ * #1301: a stop wakes this wait at once. A `parkable` (recorded) gate that is
+ * still running is left for the next engine to adopt — the worker parks here
+ * instead of holding the stop until the gate's whole budget (or the
+ * stop-timeout) runs out. A gate that is not parkable keeps the wait, and the
+ * main thread is told once which gate holds the stop.
  */
-function waitForRun(record: InFlightCapRun, deadlineMs: number): { timedOut: boolean } {
+function waitForRun(
+  record: InFlightCapRun,
+  deadlineMs: number,
+  opts: { parkable: boolean }
+): { timedOut: boolean } {
   const statusFile = path.join(record.run_dir, IN_FLIGHT_RUN_FILES.status);
+  let blockedNoted = false;
   for (;;) {
     if (fs.existsSync(statusFile)) return { timedOut: false };
     if (!inFlightAlive(record)) return { timedOut: false };
     if (Date.now() >= deadlineMs) break;
-    sleepSync(Math.min(TRACKED_POLL_MS, Math.max(1, deadlineMs - Date.now())));
+    const stop = waitOrStop(Math.min(TRACKED_POLL_MS, Math.max(1, deadlineMs - Date.now())));
+    if (!stop || fs.existsSync(statusFile) || !inFlightAlive(record)) continue;
+    if (opts.parkable && canPark()) {
+      parkForStop({
+        kind: 'gate-in-flight',
+        capability: record.capability,
+        pid: record.pid,
+        startedAt: record.started_at,
+        cwd: record.cwd,
+        runDir: record.run_dir,
+      });
+    }
+    if (!blockedNoted) {
+      blockedNoted = true;
+      noteStopBlocked({
+        kind: 'gate-unrecorded',
+        capability: record.capability,
+        pid: record.pid,
+        cwd: record.cwd,
+      });
+    }
   }
   if (inFlightAlive(record)) signalGroup(record.pid, 'SIGTERM');
   const graceEnd = Date.now() + TRACKED_KILL_GRACE_MS;
@@ -291,7 +333,8 @@ function adoptExisting(
     }
     const { timedOut } = waitForRun(
       existing,
-      Date.parse(existing.started_at) + existing.timeout_ms
+      Date.parse(existing.started_at) + existing.timeout_ms,
+      { parkable: true }
     );
     if (head !== null && existing.head === head) {
       return trackedResult(existing, timedOut, opts, notes, () => releaseAdopted(dir, existing));
@@ -323,7 +366,9 @@ function adoptExisting(
 /**
  * Run (or adopt) `ai-dossier cap run <capabilityId>` in `cwd`, tracked under
  * `inFlightDir`. Synchronous; returns once the gate has a verdict, died, or
- * timed out (process group killed).
+ * timed out (process group killed). Inside the engine's tick worker it also
+ * consults the thread's installed stop control (`engine-stop-control.ts`):
+ * after a stop it never returns — it parks instead of launching or waiting.
  */
 export function runTrackedCapRun(
   capabilityId: string,
@@ -339,6 +384,18 @@ export function runTrackedCapRun(
   if (existing !== null) {
     const adopted = adoptExisting(existing, capabilityId, worktree, head, opts, notes);
     if (adopted !== null) return adopted;
+  }
+
+  // #1301: once the engine is stopping, no NEW gate starts — the stopping tick
+  // parks here and the next engine reaches this point again and launches it.
+  if (stopRequested() && canPark()) {
+    const batchId = opts.env?.DOSSIER_BATCH_ID;
+    parkForStop({
+      kind: 'launch-refused',
+      capability: capabilityId,
+      cwd: worktree,
+      ...(batchId ? { batchId } : {}),
+    });
   }
 
   const launched = launchTrackedCapRun(capabilityId, worktree, {
@@ -365,7 +422,9 @@ export function runTrackedCapRun(
   }
   const { record } = launched;
   if (launched.note !== undefined) notes.push(launched.note);
-  const { timedOut } = waitForRun(record, Date.now() + opts.timeoutMs);
+  const { timedOut } = waitForRun(record, Date.now() + opts.timeoutMs, {
+    parkable: launched.recorded,
+  });
   return trackedResult(record, timedOut, opts, notes, () => removeInFlight(dir, record));
 }
 
@@ -379,7 +438,14 @@ export function launchTrackedCapRun(
   capabilityId: string,
   worktree: string,
   opts: { timeoutMs: number; env?: NodeJS.ProcessEnv; inFlightDir: string; head: string | null }
-): { record: InFlightCapRun; note?: string } | { error: Error } {
+):
+  | {
+      record: InFlightCapRun;
+      /** The in-flight record is on disk (adoptable). False exactly when `note` is set. */
+      recorded: boolean;
+      note?: string;
+    }
+  | { error: Error } {
   const dir = opts.inFlightDir;
   ensureInFlightDir(dir);
   const runDir = fs.mkdtempSync(path.join(dir, IN_FLIGHT_RUN_DIR_PREFIX));
@@ -445,5 +511,5 @@ export function launchTrackedCapRun(
   }
   // Record on disk (or loudly not) — let the wrapper start `cap run`.
   fs.writeFileSync(path.join(runDir, GO_FILE), '', { mode: 0o600 });
-  return note !== undefined ? { record, note } : { record };
+  return { record, recorded: note === undefined, ...(note !== undefined ? { note } : {}) };
 }

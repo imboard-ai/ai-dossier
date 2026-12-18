@@ -177,6 +177,14 @@ import {
 } from './types';
 
 export interface EngineDeps {
+  /**
+   * #1301: the engine was asked to stop while this tick runs (the off-thread
+   * tick's view of the main thread's stop flag). A stopping tick still
+   * reconciles what it already owns, but starts no NEW work: no issue or
+   * report-agent dispatch, no batch pass (claims, warm-ups, verification
+   * gates). Absent → never stopping (the inline tick, tests).
+   */
+  stopRequested?: () => boolean;
   store: SchedStore;
   journal: Journal;
   groundTruth: GroundTruth;
@@ -3535,17 +3543,41 @@ export function tick(deps: EngineDeps, config: SchedConfig): TickResult {
   const rescued = rescueBeforeTakeover(deps, state0);
   pruneRescueRefsDaily(deps);
 
+  // #1301: a stopping tick (the engine got SIGTERM/SIGINT while this tick ran
+  // off-thread) still reconciles what it owns but STARTS nothing: no report
+  // or issue dispatch, no batch pass (claims, warm-ups, verification gates,
+  // member spawns — `runBatchTick` also re-checks between batches). Any new
+  // step that starts work must check `stopping()`. The first skip in a tick is
+  // journaled (`engine-stop-deferred`) so a deferral is not mistaken for idle.
+  let deferralJournaled = false;
+  const stopping = (step: string): boolean => {
+    if (!(deps.stopRequested?.() ?? false)) return false;
+    if (!deferralJournaled) {
+      deferralJournaled = true;
+      deps.journal.append(
+        {
+          event: 'engine-stop-deferred',
+          detail: `stop requested: skipped ${step} (and anything later this tick) — the next engine does it`,
+        },
+        deps.now()
+      );
+    }
+    return true;
+  };
+
   const pass1 = deps.store.withLock((state) => {
     const ctx: TickCtx = { deps, config, dispatch, result: emptyResult(), mechanism, rescued };
     let next = reconcileSlots(ctx, state, polled);
     next = reconcileParked(ctx, next, prPoll);
     next = reconcileStaleFailedParks(ctx, next, prPoll);
     next = requeueOrphanedDispatches(ctx, next);
-    next = dispatchReportAgents(ctx, next, config);
+    if (!stopping('report-agent dispatch')) next = dispatchReportAgents(ctx, next, config);
     // #544: immediately before the dispatch pass, so a cleared label can be
     // dispatched this same tick and a fresh one can never be dispatched over.
     next = reconcileLabelBlocks(ctx, next, labelPoll);
-    next = dispatchAssignments(ctx, next, config, labelVerifiedIssues, closedPoll);
+    if (!stopping('issue dispatch')) {
+      next = dispatchAssignments(ctx, next, config, labelVerifiedIssues, closedPoll);
+    }
     return {
       state: next,
       result: { tick: ctx.result, teardownPending: teardownPendingIssues(next) },
@@ -3584,7 +3616,9 @@ export function tick(deps: EngineDeps, config: SchedConfig): TickResult {
           );
         }
         next = recordTeardowns(ctx, next, results);
-        const withReport = dispatchReportAgents(ctx, next, config);
+        const withReport = stopping('report-agent dispatch')
+          ? next
+          : dispatchReportAgents(ctx, next, config);
         return { state: withReport, result: ctx.result };
       });
     }
@@ -3607,8 +3641,13 @@ export function tick(deps: EngineDeps, config: SchedConfig): TickResult {
   // Only runs when the operator configured batch exec deps; without them a
   // `ready` batch stays queued (visible in `sched status`) rather than
   // crashing.
-  if (deps.batchExec !== undefined && deps.runBatchSuite !== undefined) {
+  if (
+    deps.batchExec !== undefined &&
+    deps.runBatchSuite !== undefined &&
+    !stopping('the batch pass')
+  ) {
     const batchDeps: BatchDispatchDeps = {
+      ...(deps.stopRequested !== undefined ? { stopRequested: deps.stopRequested } : {}),
       store: deps.store,
       journal: deps.journal,
       groundTruth: deps.groundTruth,
@@ -3742,7 +3781,9 @@ async function withTickHeartbeat<T>(
  * stderr, and the loop continues — one bad tick (e.g. a transient gh
  * failure) never stops the scheduler. The post-tick callback may be async; it
  * runs after the tick has fully persisted and can return `true` to stop before
- * the next tick (used for a supervised CLI upgrade handoff).
+ * the next tick (used for a supervised CLI upgrade handoff). #1301: the CLI may
+ * also exit the process from a parked tick worker without this promise ever
+ * settling (`exitAfterPark` in the CLI's `sched-tick-runner.ts`).
  */
 export function runLoop(
   deps: EngineDeps,
