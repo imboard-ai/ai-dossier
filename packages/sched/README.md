@@ -563,6 +563,8 @@ journaled, printed to stderr, and posted as a comment when a tracking issue is g
   hung (`reason=engine-hung`) while work is unfinished. Once per episode (an `O_EXCL` marker
   file, so racing watchers cannot double-alert); raised by a watcher — `sched status --alert`
   (cron-able). An unwritable store never makes the watcher throw.
+- `engine-blind-alert`: the engine is alive but cannot read GitHub — see
+  [Blind engine detection](#blind-engine-detection-1300).
 - Since #1233 these alerts name the SIGKILL suspects (`SIGKILL_SUSPECTS_HINT`: oom-kill,
   host process reapers) and list the gates recorded in `<state>/in-flight/`
   (`describeInFlight`), which the next engine adopts instead of relaunching.
@@ -588,8 +590,26 @@ stale line. A new engine that starts still blind journals `engine-blind` once mo
 (15 s timeout, SIGKILL), so it never blocks the event loop; a `gh` killed by an outside
 signal (e.g. `systemctl stop`) is inconclusive, not blind. The engine keeps running:
 dispatch-only work still has value. The `--alert-issue` comment usually cannot be posted —
-the engine's `gh` is the thing that is broken — so the stderr line, the journal and the
-status line are the dependable signals.
+the engine's `gh` is the thing that is broken — so a watcher outside the
+engine raises it instead:
+
+**`sched status --alert` (#1306)** reads `engine-blind.json` and, once the running engine has
+been blind for 30 min (`$DOSSIER_SCHED_BLIND_ALERT_AFTER_MS`), raises the alert with the
+**caller's** `gh` and journals `engine-blind-alert`. One comment per blind episode, however
+often it runs: the episode is the onset (`since`), so rechecks and engine restarts do not
+repeat it. A comment that could not be posted is retried on the next run; `engine-sighted`
+ends the episode, and the next one opens a new comment.
+
+Nothing schedules this for you. Neither `sched service install` mode runs it (the cron
+watchdog `sched ensure-running` only looks for a dead engine), so add it to the host:
+
+```cron
+*/5 * * * * cd <project checkout> && PATH=<dir of an authenticated gh>:<dir of node and ai-dossier>:/usr/bin:/bin ai-dossier sched status --alert --alert-issue <n> >/dev/null
+```
+
+The `cd` is required: the comment is posted only when the current directory is the project's
+repository. Use a `gh` login that does not share the engine's failure.
+
 `engine-started` carries `tick_mode` (`worker`/`inline`), `supervised`
 (`systemd`/`cron`/`none`) and `gh_path`.
 

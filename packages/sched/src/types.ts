@@ -1973,6 +1973,10 @@ export type JournalEventName =
   // again), never per tick. `reason`, `gh_path`, `detail` (stderr tail).
   | 'engine-blind'
   | 'engine-sighted'
+  // #1306: a watcher outside the engine (`sched status --alert`) raised the
+  // alert for a blind engine with its own `gh` — once per blind episode.
+  // `pid` (the engine), `reason` (why it is blind), `detail` (the message).
+  | 'engine-blind-alert'
   | 'engine-exit'
   // #1301: a stopping tick skipped work it would have STARTED (dispatch, the
   // batch pass) — once per tick, so a deferred step is told apart from an idle one.

@@ -151,6 +151,8 @@ export {
 export {
   type AlertNotifier,
   checkStaleLeaseAlert,
+  claimAlertEpisode,
+  clearAlertEpisodes,
   type EngineAlert,
   reportCrashRestart,
   SIGKILL_SUSPECTS_HINT,

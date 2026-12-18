@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { redactHomePaths } from '@ai-dossier/core';
-import type { AlertNotifier } from '@ai-dossier/sched';
+import type { EngineAlert } from '@ai-dossier/sched';
 
 export const ALERT_ISSUE_ENV = 'DOSSIER_SCHED_ALERT_ISSUE';
 
@@ -68,14 +68,36 @@ function writeEpisodes(dir: string, episodes: Record<string, EpisodeRecord>): vo
   }
 }
 
+/**
+ * True when a comment for `kind` was CREATED at or after `sinceIso` — by any
+ * process sharing this state dir. An older comment that was only edited since
+ * does not count: GitHub notifies nobody of an edit.
+ */
+export function alertCommentedSince(
+  stateDir: string,
+  kind: EngineAlert['kind'],
+  sinceIso: string
+): boolean {
+  const first = readEpisodes(stateDir)[kind]?.first_at;
+  return first !== undefined && Date.parse(first) >= Date.parse(sinceIso);
+}
+
+/** An `AlertNotifier` that also says whether the alert got out. */
+export type ReportingAlertNotifier = (alert: EngineAlert) => boolean;
+
 export interface AlertNotifierOptions {
   /** Where the per-kind episode record lives (the sched store dir). Without it every alert is its own comment. */
   stateDir?: string;
   api?: AlertCommentApi;
   now?: () => Date;
+  /** Defaults to `ALERT_EPISODE_GAP_MS`; 0 = always a new comment (the caller dedupes episodes itself). */
+  episodeGapMs?: number;
 }
 
 /**
+ * The notifier returns false only when a comment was requested and could not be
+ * posted; with no alert issue the stderr line is the delivery.
+ *
  * `repo` may be a thunk: resolving it shells out to `gh repo view`, which a
  * per-minute watchdog must not pay unless an alert is actually raised.
  */
@@ -84,18 +106,19 @@ export function createAlertNotifier(
   repo: string | undefined | (() => string | undefined),
   alertIssue: number | undefined,
   opts: AlertNotifierOptions = {}
-): AlertNotifier {
+): ReportingAlertNotifier {
+  const episodeGapMs = opts.episodeGapMs ?? ALERT_EPISODE_GAP_MS;
   const api = opts.api ?? ghCommentApi;
   const now = opts.now ?? (() => new Date());
   return (alert) => {
     process.stderr.write(`⚠ sched alert [${project}] ${alert.kind}: ${alert.message}\n`);
-    if (alertIssue === undefined) return;
+    if (alertIssue === undefined) return true;
     const resolvedRepo = typeof repo === 'function' ? repo() : repo;
     if (resolvedRepo === undefined) {
       process.stderr.write(
         `⚠ sched alert: not commenting on #${alertIssue} — the current directory is not ${project}'s GitHub repository\n`
       );
-      return;
+      return false;
     }
     const at = now();
     // The tracking issue may be public: no home-directory path reaches it (#1085).
@@ -108,12 +131,12 @@ export function createAlertNotifier(
       const prev = episodes[alert.kind];
       if (
         prev &&
-        at.getTime() - Date.parse(prev.last_at) < ALERT_EPISODE_GAP_MS &&
+        at.getTime() - Date.parse(prev.last_at) < episodeGapMs &&
         api.update(resolvedRepo, prev.comment_id, body(prev.count + 1, prev.first_at))
       ) {
         episodes[alert.kind] = { ...prev, count: prev.count + 1, last_at: at.toISOString() };
         if (opts.stateDir) writeEpisodes(opts.stateDir, episodes);
-        return;
+        return true;
       }
       const id = api.create(resolvedRepo, alertIssue, body(1, at.toISOString()));
       if (id !== null && opts.stateDir) {
@@ -125,10 +148,12 @@ export function createAlertNotifier(
         };
         writeEpisodes(opts.stateDir, episodes);
       }
+      return true;
     } catch (err) {
       process.stderr.write(
         `⚠ sched alert: could not comment on #${alertIssue}: ${(err as Error).message}\n`
       );
+      return false;
     }
   };
 }

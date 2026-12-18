@@ -168,6 +168,7 @@ import {
   readBlindState,
   resolveGhPath,
 } from '../sched-blind';
+import { checkBlindAlert } from '../sched-blind-alert';
 import {
   aggregateRunLogEntries,
   type BatchAmortizationSummary,
@@ -1619,7 +1620,7 @@ function registerStatusSubcommand(cmd: Command): void {
     .option('--json', 'Output the report as JSON')
     .option(
       '--alert',
-      'Also raise the engine-down alert (once per stale episode) when the lease is stale with unfinished work — cron-able (#945); comments on --alert-issue / $DOSSIER_SCHED_ALERT_ISSUE if set'
+      "Also raise the engine-down alert (stale lease with unfinished work, #945) and the engine-blind alert (the engine cannot read GitHub for 30+ min, #1306), once per episode — cron-able; comments on --alert-issue / $DOSSIER_SCHED_ALERT_ISSUE if set, with the gh on this command's PATH"
     )
     .option('--alert-issue <n>', 'Tracking issue for --alert comments')
     .option(
@@ -1661,6 +1662,26 @@ function registerStatusSubcommand(cmd: Command): void {
             } catch (err) {
               process.stderr.write(
                 `⚠ sched status --alert: alert check failed: ${(err as Error).message}\n`
+              );
+            }
+            // #1306: the engine's own `gh` is what is broken while it is blind,
+            // so this process raises that alert with its own.
+            try {
+              checkBlindAlert({
+                stateDir: store.dir,
+                journal: new Journal(store.dir),
+                lease: store.engineLeaseStatus(),
+                commenting: alertIssue !== undefined,
+                notify: createAlertNotifier(
+                  project,
+                  () => resolveProjectRepo(project, defaultExec) ?? undefined,
+                  alertIssue,
+                  { stateDir: store.dir, episodeGapMs: 0 }
+                ),
+              });
+            } catch (err) {
+              process.stderr.write(
+                `⚠ sched status --alert: engine-blind check failed: ${(err as Error).message}\n`
               );
             }
           }

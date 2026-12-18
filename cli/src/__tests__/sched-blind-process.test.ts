@@ -97,4 +97,85 @@ exit 4
     expect(status(['status'])).not.toContain('ENGINE BLIND');
     expect(engine.exitCode).toBeNull(); // same engine, no restart
   }, 30_000);
+
+  it('#1306: `sched status --alert` with a working gh comments once per episode while the engine stays blind', async () => {
+    if (process.platform === 'win32' || !fs.existsSync(CLI)) return;
+    // The watcher's own `gh`: authenticated, and records each comment it posts.
+    const watcherBin = path.join(dir, 'watcher-bin');
+    const posted = path.join(dir, 'posted.log');
+    fs.mkdirSync(watcherBin);
+    fs.writeFileSync(
+      path.join(watcherBin, 'gh'),
+      `#!/bin/sh
+case "$*" in
+  "repo view"*) echo '{"owner":{"login":"acme"},"name":"widget"}' ;;
+  *"--method POST"*) echo "$4" >> "${posted}"; echo 77 ;;
+  *"--method PATCH"*) echo "PATCH" >> "${posted}" ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    const alert = () =>
+      spawnSync(
+        process.execPath,
+        [
+          CLI,
+          'sched',
+          'status',
+          '--alert',
+          '--alert-issue',
+          '945',
+          '--json',
+          '--project',
+          'acme-widget',
+        ],
+        {
+          env: {
+            ...env,
+            PATH: `${watcherBin}${path.delimiter}${env.PATH}`,
+            DOSSIER_SCHED_BLIND_ALERT_AFTER_MS: '300',
+          },
+          cwd: dir,
+          encoding: 'utf8',
+        }
+      );
+    const comments = () =>
+      fs.existsSync(posted) ? fs.readFileSync(posted, 'utf8').split('\n').filter(Boolean) : [];
+    const waitForCount = async (event: string, count: number) => {
+      for (let n = 0; n < 200 && events().filter((e) => e.event === event).length < count; n++)
+        await delay(50);
+      expect(events().filter((e) => e.event === event)).toHaveLength(count);
+    };
+
+    engine = spawn(
+      process.execPath,
+      [CLI, 'sched', 'start', '--project', 'acme-widget', '--interval', '1', '--unsupervised'],
+      { env, cwd: dir, stdio: 'ignore' }
+    );
+    await waitForCount('engine-blind', 1);
+    await delay(400);
+    const first = alert();
+    expect(first.stderr).toContain('engine-blind: ENGINE BLIND');
+    expect(JSON.parse(first.stdout).engine_blind.status).toBe('blind'); // stdout stays JSON
+    expect(comments()).toEqual(['repos/acme/widget/issues/945/comments']);
+    alert();
+    alert();
+    expect(comments()).toHaveLength(1);
+
+    fs.writeFileSync(path.join(dir, 'authed'), '');
+    await waitForCount('engine-sighted', 1);
+    alert();
+    expect(comments()).toHaveLength(1);
+
+    fs.rmSync(path.join(dir, 'authed'));
+    await waitForCount('engine-blind', 2);
+    await delay(400);
+    alert();
+    alert();
+    expect(comments()).toEqual([
+      'repos/acme/widget/issues/945/comments',
+      'repos/acme/widget/issues/945/comments',
+    ]);
+    expect(events().filter((e) => e.event === 'engine-blind-alert')).toHaveLength(2);
+  }, 30_000);
 });
