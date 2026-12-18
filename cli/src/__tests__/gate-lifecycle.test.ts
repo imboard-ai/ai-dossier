@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { CapabilityGateContext } from '@ai-dossier/sched';
 import { inFlightDir, Journal, listInFlight, SchedStore, writeInFlight } from '@ai-dossier/sched';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createBatchSuiteRunner, gateContextHash } from '../batch-suite-runner';
+import { batchGateVars, createBatchSuiteRunner, gateContextHash } from '../batch-suite-runner';
 import { launchTrackedCapRun } from '../cap-run-tracked';
 import { buildEngineDeps, createBatchCapabilityRunner } from '../commands/sched';
 import { readGateIdentity } from '../gate-identity';
@@ -274,7 +274,7 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
   });
 
   /** Stand in for an engine that launched the gate and died. */
-  const orphan = (wait: boolean, context_hash: string | null = null) => {
+  const orphan = (wait: boolean, context_hash = gateContextHash(batchGateVars(CTX))) => {
     const launched = launchTrackedCapRun(CAP, worktree, {
       timeoutMs: 30_000,
       inFlightDir: inFlight,
@@ -314,7 +314,7 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     [
       'the worktree state became unknowable',
       () => git('update-index', '--assume-unchanged', 'a.txt'),
-      'tree-changed',
+      'tree-unknown',
     ],
     ['HEAD moved', () => git('commit', '-q', '--allow-empty', '-m', 'y'), 'head-changed'],
   ])('discards a finished, unconsumed gate when %s, keeping its verdict on record', (_l, change, reason) => {
@@ -327,6 +327,22 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     expect(events()).toEqual(['gate-discarded', 'gate-launched', 'gate-finished']);
     expect(last('gate-discarded')).toMatchObject({ reason, outcome: 'task-failed' });
     expect(last('gate-discarded')?.detail).toContain('launched against HEAD');
+  });
+
+  it('discards a finished gate whose worktree state was already unknown at launch', () => {
+    git('update-index', '--assume-unchanged', 'a.txt');
+    orphan(true);
+    run();
+    expect(launches()).toBe(2);
+    expect(last('gate-discarded')?.reason).toBe('tree-unknown');
+  });
+
+  it('still adopts a record from an older engine, which carries only HEAD', () => {
+    const { tree: _t, capability_hash: _c, context_hash: _x, ...older } = orphan(true);
+    writeInFlight(inFlight, older);
+    run();
+    expect(launches()).toBe(1);
+    expect(last('gate-adopted')?.reason).toBe('finished');
   });
 
   it('discards a finished gate that ran with other batch variables', () => {

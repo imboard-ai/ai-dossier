@@ -579,7 +579,7 @@ life to `events.jsonl`:
 | `gate-launched` | started and recorded in `<state>/in-flight/`; `detail` says why a recorded result was not reused, if there was one |
 | `gate-untracked` | started, but the in-flight record could not be written |
 | `gate-adopted` | a gate another engine launched was taken over; `reason` is `live` or `finished` |
-| `gate-discarded` | such a gate was not used; `reason` is `dead`, `expired`, `head-unknown`, or `head-`, `tree-`, `capability-` or `context-changed` |
+| `gate-discarded` | such a gate was not used; `reason` is `dead`, `expired`, or `head-`, `tree-`, `capability-` or `context-` followed by `changed` or `unknown` |
 | `gate-finished` | the verdict, in `outcome`: one of `cap run`'s four, or `no-verdict` when the gate died, could not be started (`reason: launch-failed`) or its envelope was not trusted. `detail` says why it did not pass |
 | `gate-timeout` | killed by the scheduler at its own deadline. A capability that hits its manifest `timeout_ms` is a `gate-finished` with `automation-broken` |
 | `gate-reused` | a member verification step was not run, because the same step already passed on the same state |
@@ -606,9 +606,10 @@ worktree, and a rewrite git itself treats as no change (line endings under `text
 clean filter).
 
 The batch gate and `sched resume --batch` never reuse a journaled result. They can still adopt a
-gate recorded in `<state>/in-flight/`. Adoption needs the same HEAD and no known change of the other
-three parts since the launch, so after a restart a gate that writes non-ignored files into its own
-worktree is waited for and then run again.
+gate recorded in `<state>/in-flight/`. Adoption also needs all four parts known and unchanged
+since the launch, so after a restart a gate that writes non-ignored files into its own worktree is
+waited for and then run again. A record left by an engine before 0.78.0 carries only HEAD, so only
+HEAD is compared.
 
 ### Blind engine detection (#1300)
 

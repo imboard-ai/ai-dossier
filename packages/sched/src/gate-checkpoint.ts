@@ -52,10 +52,9 @@ const IDENTITY_PARTS: Record<keyof GateIdentity, GateIdentityPart> = {
 /**
  * The first part on which `current` does not match what was `recorded`, or null.
  *
- * `strict` (reuse) also rejects a part the record does not know. Otherwise
- * (adoption) only HEAD must be known on both sides: an in-flight record from an
- * older engine carries nothing else. A part that was known and no longer can be
- * established counts as changed.
+ * A part that could not be established, then (`null`) or now, never matches.
+ * Without `strict` (adoption), a part the record does not carry at all is not
+ * compared: an in-flight record from an engine before #1303 has only HEAD.
  */
 export function gateIdentityMismatch(
   recorded: Partial<GateIdentity>,
@@ -65,12 +64,8 @@ export function gateIdentityMismatch(
   for (const key of Object.keys(IDENTITY_PARTS) as Array<keyof GateIdentity>) {
     const part = IDENTITY_PARTS[key];
     const [was, is] = [recorded[key], current[key]];
-    const required = opts.strict || key === 'head';
-    if (typeof was !== 'string') {
-      if (required) return `${part}-unknown`;
-      continue;
-    }
-    if (typeof is !== 'string' && required) return `${part}-unknown`;
+    if (was === undefined && key !== 'head' && !opts.strict) continue;
+    if (typeof was !== 'string' || typeof is !== 'string') return `${part}-unknown`;
     if (was !== is) return `${part}-changed`;
   }
   return null;

@@ -81,6 +81,24 @@ function initRepo(dir: string): void {
   );
 }
 
+/** Declare the two member gates, as a repo the scheduler verifies does. */
+function declareGates(worktree: string): void {
+  const manifest = path.join(worktree, '.dossier', 'automation', 'manifest.yaml');
+  fs.mkdirSync(path.dirname(manifest), { recursive: true });
+  fs.writeFileSync(
+    manifest,
+    [
+      'version: 1',
+      'capabilities:',
+      '  typecheck.run:',
+      '    command: make typecheck',
+      '  test.focused:',
+      '    command: make test',
+      '',
+    ].join('\n')
+  );
+}
+
 const readLines = (file: string): string[] =>
   fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : [];
 
@@ -118,6 +136,7 @@ describe.skipIf(process.platform === 'win32')('graceful stop (#1301, real proces
     fs.mkdirSync(stateDir);
     fs.mkdirSync(worktree);
     fs.mkdirSync(binDir);
+    declareGates(worktree);
     initRepo(worktree);
     writeFakeCli(binDir, launches, release);
   });
@@ -242,20 +261,6 @@ describe.skipIf(process.platform === 'win32')('graceful stop (#1301, real proces
   /** #1303: one engine stopped between the two verification steps, then a second one. */
   async function restartBetweenSteps(whileDown: () => void) {
     writeFakeCli(binDir, launches); // gates finish at once
-    const manifest = path.join(worktree, '.dossier', 'automation', 'manifest.yaml');
-    fs.mkdirSync(path.dirname(manifest), { recursive: true });
-    fs.writeFileSync(
-      manifest,
-      [
-        'version: 1',
-        'capabilities:',
-        '  typecheck.run:',
-        '    command: make typecheck',
-        '  test.focused:',
-        '    command: make test',
-        '',
-      ].join('\n')
-    );
     const GATE_CTX = JSON.stringify({
       batchId: 'b1',
       integrationRef: 'batch/b1',

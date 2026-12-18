@@ -149,7 +149,7 @@ describe('gate checkpoints (#1303)', () => {
     expect(missReason()).toBe('journal-unreadable');
   });
 
-  it('the lenient comparison (adoption) tolerates only what the RECORD does not know, HEAD excepted', () => {
+  it('the lenient comparison (adoption) tolerates only what an older record does not carry, HEAD excepted', () => {
     const lenient = (was: Partial<GateIdentity>, is: Partial<GateIdentity>) =>
       gateIdentityMismatch(was, { ...WANT, ...is }, { strict: false });
     expect(lenient(WANT, {})).toBeNull();
@@ -158,8 +158,10 @@ describe('gate checkpoints (#1303)', () => {
     expect(lenient(WANT, { head: null })).toBe('head-unknown');
     expect(lenient(WANT, { head: 'x' })).toBe('head-changed');
     expect(lenient(WANT, { tree: 'x' })).toBe('tree-changed');
-    expect(lenient(WANT, { tree: null })).toBe('tree-changed');
-    expect(lenient(WANT, { capability_hash: null })).toBe('capability-changed');
+    expect(lenient(WANT, { tree: null })).toBe('tree-unknown');
+    expect(lenient({ ...WANT, tree: null }, {})).toBe('tree-unknown');
+    expect(lenient({ ...WANT, tree: null }, { tree: null })).toBe('tree-unknown');
+    expect(lenient(WANT, { capability_hash: null })).toBe('capability-unknown');
     expect(lenient(WANT, { context_hash: 'x' })).toBe('context-changed');
   });
 

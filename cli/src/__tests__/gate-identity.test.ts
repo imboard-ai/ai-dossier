@@ -202,7 +202,23 @@ describe('gate identity (#1303)', () => {
       fs.renameSync(path.join(dir, 'plain'), target);
       at(dir, 'add', '-A');
       at(dir, 'commit', '-qm', 'embedded');
-      expect(read()).toMatchObject({ tree: null, treeUnknown: 'dirty-submodule' });
+      expect(read()).toMatchObject({ tree: null, treeUnknown: 'undecodable-path' });
+    });
+
+    it('a nested submodule that is not checked out is a known state', () => {
+      const outer = makeRepo('outer');
+      at(outer, 'submodule', '--quiet', 'add', makeRepo('inner'), 'nested');
+      at(outer, 'commit', '-qm', 'nested');
+      at(dir, 'submodule', '--quiet', 'add', outer, 'sub');
+      at(dir, 'commit', '-qm', 'sub');
+      const without = read().tree;
+      expect(without).toMatch(/^[0-9a-f]{64}$/);
+      expect(read().tree).toBe(without);
+      write('a.txt', 'two\n');
+      expect(read().tree).not.toBe(without);
+      write('a.txt', 'one\n');
+      at(dir, 'submodule', '--quiet', 'update', '--init', '--recursive');
+      expect(read().tree).toBe(CLEAN_TREE);
     });
 
     it('checking a submodule out, or removing its checkout, changes the state', () => {

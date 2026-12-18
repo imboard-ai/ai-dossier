@@ -163,6 +163,9 @@ function journalGate(
   });
 }
 
+/** `context_hash` of a gate that is given no batch variables: known, not unknown. */
+const NO_CONTEXT = 'none';
+
 /** The worktree's identity now, as a gate run for `gate` would be recorded. */
 function currentIdentity(
   capabilityId: string,
@@ -171,7 +174,7 @@ function currentIdentity(
 ): WorktreeIdentity & GateIdentity {
   return {
     ...readGateIdentity(capabilityId, worktree),
-    context_hash: gate?.contextHash ?? null,
+    context_hash: gate?.contextHash ?? NO_CONTEXT,
   };
 }
 
@@ -357,12 +360,10 @@ function trackedResult(
       }
       const context_hash = record.context_hash ?? null;
       const change = gateIdentityMismatch(record, { ...after, context_hash }, { strict: false });
+      const cause = after.treeUnknown !== undefined ? ` (${after.treeUnknown})` : '';
       const details = [
         verdict.detail,
-        change !== null ? `${change} while the gate ran — not reusable` : undefined,
-        after.treeUnknown !== undefined
-          ? `worktree state unknown (${after.treeUnknown}) — not reusable`
-          : undefined,
+        change !== null ? `${change}${cause} while the gate ran — not reusable` : undefined,
       ].filter((d) => d !== undefined);
       journalGate(opts.gate, 'gate-finished', record, {
         head: stable(record.head, after.head),
@@ -448,7 +449,7 @@ function adoptLive(
   const after = currentIdentity(capability, worktree, opts.gate);
   const mismatch = gateIdentityMismatch(existing, after, { strict: false });
   // A killed gate may leave a half-written tree behind; its timeout vouches for nothing anyway.
-  if (mismatch === null || (timedOut && mismatch === 'tree-changed')) {
+  if (mismatch === null || (timedOut && mismatch.startsWith('tree-'))) {
     return trackedResult(existing, opts, {
       timedOut,
       notes,
@@ -674,9 +675,9 @@ export function launchTrackedCapRun(
     launcher_pid: process.pid,
     run_dir: runDir,
     head: opts.head,
-    tree: opts.tree ?? null,
-    capability_hash: opts.capability_hash ?? null,
-    context_hash: opts.context_hash ?? null,
+    tree: opts.tree,
+    capability_hash: opts.capability_hash,
+    context_hash: opts.context_hash,
   };
   let note: string | undefined;
   try {

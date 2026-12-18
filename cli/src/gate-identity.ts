@@ -36,6 +36,8 @@ class TreeUnknown extends Error {}
 function probe(cwd: string, args: string[], deadline: number): string {
   const r = git(cwd, args, deadline);
   if (!r.ok) throw new TreeUnknown(r.kind === 'timeout' ? 'git-timeout' : 'git-failed');
+  // A name that is not valid UTF-8 was decoded lossily: it would be looked up as another file.
+  if (r.stdout.includes('\uFFFD')) throw new TreeUnknown('undecodable-path');
   return r.stdout;
 }
 
@@ -85,32 +87,47 @@ function hashFiles(root: string, files: ReturnType<typeof changedPaths>, hash: H
   }
 }
 
+interface RepoState {
+  /** `git status --porcelain=v2 -z`; empty when nothing is uncommitted. */
+  status: string;
+  /** Submodules at any depth that are not checked out — `git status` does not say. */
+  absent: string[];
+}
+
 /**
- * Throw unless every checked-out submodule is clean, to any depth. Each is probed
- * on its own: the flags given to the outer `git status` do not reach the one git
- * runs inside a submodule, so its settings could hide a change. Returns the
- * submodules that are not checked out, which `git status` does not report.
+ * The uncommitted state of the repository at `root`. Throws unless every
+ * checked-out submodule is clean, to any depth. Each is probed on its own: the
+ * flags given to the outer `git status` do not reach the one git runs inside a
+ * submodule, so its settings could hide a change.
  */
-function requireCleanSubmodules(root: string, index: string, deadline: number): string[] {
+function repoState(root: string, deadline: number): RepoState {
+  const index = probe(root, ['ls-files', '-v', '-s', '-z'], deadline);
+  if (hasHiddenIndexFlags(index)) throw new TreeUnknown('hidden-index-flags');
   const absent: string[] = [];
   for (const entry of index.split('\0')) {
-    const gitlink = /^\S 160000 [^\t]*\t(.+)$/s.exec(entry);
-    if (gitlink === null) continue;
-    const dir = path.join(root, gitlink[1]);
+    const name = /^\S 160000 [^\t]*\t(.+)$/s.exec(entry)?.[1];
+    if (name === undefined) continue;
+    const dir = path.join(root, name);
     if (!fs.existsSync(path.join(dir, '.git'))) {
-      // Git leaves an empty directory for one that is not checked out. No directory
-      // at all: deleted, or a name that is not valid UTF-8 and cannot be probed.
+      // Git leaves an empty directory for a submodule that is not checked out.
       if (!fs.existsSync(dir) || fs.readdirSync(dir).length > 0) {
         throw new TreeUnknown('dirty-submodule');
       }
-      absent.push(gitlink[1]);
+      absent.push(name);
       continue;
     }
     // A broken `.git` makes git answer for the enclosing repository instead.
     if (topLevel(dir, deadline) !== fs.realpathSync(dir)) throw new TreeUnknown('git-failed');
-    if (treeFingerprint(dir, deadline) !== CLEAN_TREE) throw new TreeUnknown('dirty-submodule');
+    const inner = repoState(dir, deadline);
+    if (inner.status !== '') throw new TreeUnknown('dirty-submodule');
+    absent.push(...inner.absent.map((nested) => `${name}/${nested}`));
   }
-  return absent;
+  const status = probe(
+    root,
+    ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none'],
+    deadline
+  );
+  return { status, absent };
 }
 
 function topLevel(cwd: string, deadline: number): string {
@@ -120,14 +137,7 @@ function topLevel(cwd: string, deadline: number): string {
 /** Fingerprint of everything uncommitted in the worktree. */
 function treeFingerprint(cwd: string, deadline: number): string {
   const root = topLevel(cwd, deadline);
-  const index = probe(root, ['ls-files', '-v', '-s', '-z'], deadline);
-  if (hasHiddenIndexFlags(index)) throw new TreeUnknown('hidden-index-flags');
-  const absent = requireCleanSubmodules(root, index, deadline);
-  const status = probe(
-    root,
-    ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none'],
-    deadline
-  );
+  const { status, absent } = repoState(root, deadline);
   if (status === '' && absent.length === 0) return CLEAN_TREE;
   const hash = createHash('sha256').update(JSON.stringify([absent, status]));
   hashFiles(root, changedPaths(status), hash);
