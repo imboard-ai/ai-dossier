@@ -173,6 +173,30 @@ export interface CapabilityGateContext {
    * Set only alongside `integrationRef`, and omitted when neither ref resolves.
    */
   forkPoint?: string;
+  /** The member being verified (#1303), for the gate's lifecycle records. */
+  issue?: number;
+  /**
+   * #1303: this is the live member gate, so a recorded pass of the same step
+   * on the same state may stand in for a run. Needs `issue` and `forkPoint`
+   * (without the latter the diff the capability checks is unknown). Never set
+   * on an operator's `sched resume --batch` recheck.
+   */
+  resumable?: boolean;
+}
+
+/**
+ * What a gate run judged (#1303). A `null` part could not be established and
+ * never matches anything.
+ */
+export interface GateIdentity {
+  /** `git rev-parse HEAD`. */
+  head: string | null;
+  /** Fingerprint of the uncommitted state (`clean` when there is none). */
+  tree: string | null;
+  /** Hash of the capability's whole manifest entry (not `caps.jsonl`'s `command_hash`). */
+  capability_hash: string | null;
+  /** Hash of the batch variables the gate is run with; they can change what it checks. */
+  context_hash: string | null;
 }
 
 // --- F.2/F.8/F.9 batch failure recovery records (#472) ---
@@ -1860,6 +1884,18 @@ export type JournalEventName =
   // Journalled per member because a gate that silently does not run is its
   // own trap — silence must never read as a pass.
   | 'gate-skipped'
+  // #1303: the life of one tracked gate run, written by the CLI's launcher.
+  // `gate-finished ok` is also the checkpoint a restarted engine resumes
+  // member verification from; `gate-reused` records that it did.
+  // `gate-timeout` is the launcher's own deadline only: a capability that hits
+  // its manifest `timeout_ms` is a `gate-finished automation-broken`.
+  | 'gate-launched'
+  | 'gate-untracked'
+  | 'gate-adopted'
+  | 'gate-discarded'
+  | 'gate-finished'
+  | 'gate-timeout'
+  | 'gate-reused'
   | 'milestone-post-failed'
   // #504 zombie-run fencing: the takeover record written before a redispatch
   // respawns, and the degraded path where it could not be written.
@@ -2093,7 +2129,7 @@ export type SlotReleaseReason =
   | 'stopped';
 
 /** One journaled event. `ts` is stamped by the journal, never by callers. */
-export interface JournalEvent {
+export interface JournalEvent extends Partial<GateIdentity> {
   ts: string;
   event: JournalEventName;
   /** Unit the event concerns (`issue:<n>` / `batch:<id>`; parallel member events use `batch:<id>` plus `issue`), when applicable. */
@@ -2106,6 +2142,22 @@ export interface JournalEvent {
   review?: ReviewLevel;
   /** The worktree a member dispatch spawned into (#677) — the per-member evidence trail. */
   worktree?: string;
+  /**
+   * Gate lifecycle events (#1303), together with `pid` (the gate's process
+   * group) and the {@link GateIdentity} fields: which capability ran where,
+   * launched by whom and when. On `gate-finished` the identity is what the
+   * result speaks for, so a part that changed while the gate ran is `null`.
+   */
+  capability?: string;
+  cwd?: string;
+  launcher_pid?: number;
+  started_at?: string;
+  /**
+   * The gate's verdict: `null` while there is none yet, `no-verdict` when it
+   * died, was killed, never started, or its envelope was not trusted.
+   */
+  outcome?: CapOutcome | 'no-verdict' | null;
+  duration_ms?: number | null;
   detail?: string;
   /**
    * Free-form cause, matching `QueueEntry.reason`'s vocabulary for a
@@ -2115,7 +2167,8 @@ export interface JournalEvent {
    * `Record<string, unknown>` the way `engine.ts`'s local `journal()`
    * wrapper already does for every pre-#507 use of this field. Since #525
    * `slot-released` also uses this field, for the closed `SlotReleaseReason`
-   * vocabulary above rather than `QueueEntry.reason`'s.
+   * vocabulary above rather than `QueueEntry.reason`'s. `gate-adopted` uses
+   * `live` / `finished`, and `gate-discarded` uses `GateDiscardReason` (#1303).
    */
   reason?: string;
   /**

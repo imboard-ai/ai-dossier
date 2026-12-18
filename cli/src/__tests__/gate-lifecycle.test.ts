@@ -1,0 +1,420 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { CapabilityGateContext } from '@ai-dossier/sched';
+import { inFlightDir, Journal, listInFlight, SchedStore, writeInFlight } from '@ai-dossier/sched';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { batchGateVars, createBatchSuiteRunner, gateContextHash } from '../batch-suite-runner';
+import { launchTrackedCapRun } from '../cap-run-tracked';
+import { buildEngineDeps, createBatchCapabilityRunner } from '../commands/sched';
+import { readGateIdentity } from '../gate-identity';
+
+/**
+ * #1303: the batch capability runner as `sched start` wires it (in-flight
+ * registry + journal), against a real git worktree and a fake `ai-dossier` on
+ * PATH that logs each launch, optionally runs `$root/during`, and reports
+ * `$root/outcome` (default `ok`).
+ */
+describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#1303)', () => {
+  const CAP = 'typecheck.run';
+  let root: string;
+  let worktree: string;
+  let inFlight: string;
+  let journal: Journal;
+  let originalPath: string | undefined;
+
+  const CTX: CapabilityGateContext = {
+    batchId: 'b1',
+    integrationRef: 'batch/b1',
+    forkPoint: 'f'.repeat(40),
+    issue: 42,
+    resumable: true,
+  };
+
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], {
+      cwd: worktree,
+      encoding: 'utf8',
+    }).trim();
+  const launches = () => {
+    const file = path.join(root, 'launches');
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').length : 0;
+  };
+  const manifest = (command: string) => {
+    const dir = path.join(worktree, '.dossier', 'automation');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.yaml'),
+      [
+        'version: 1',
+        'capabilities:',
+        ...[CAP, 'gate.batch'].flatMap((id) => [
+          `  ${id}:`,
+          `    command: ${command}`,
+          '    lifecycle: active',
+        ]),
+        '',
+      ].join('\n')
+    );
+  };
+  /** A fresh runner per call: nothing carries over in memory, as after a restart. */
+  const run = (ctx: CapabilityGateContext = CTX, timeoutMs = 30_000) =>
+    createBatchCapabilityRunner({ timeoutMs, inFlightDir: inFlight, journal })(worktree, CAP, ctx);
+  const events = () => journal.read().map((e) => e.event);
+  const last = (event: string) =>
+    journal
+      .read()
+      .filter((e) => e.event === event)
+      .at(-1);
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-lifecycle-'));
+    worktree = path.join(root, 'wt');
+    const stateDir = path.join(root, 'state');
+    inFlight = inFlightDir(stateDir);
+    journal = new Journal(stateDir);
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(worktree);
+    fs.mkdirSync(bin);
+    git('init', '-q');
+    manifest('make typecheck');
+    fs.writeFileSync(path.join(worktree, 'a.txt'), 'one\n');
+    git('add', '-A');
+    git('commit', '-qm', 'x');
+    fs.writeFileSync(
+      path.join(bin, 'ai-dossier'),
+      [
+        '#!/bin/sh',
+        `echo "$3" >> "${root}/launches"`,
+        `[ -e "${root}/during" ] && . "${root}/during"`,
+        `outcome=$(cat "${root}/outcome" 2>/dev/null || echo ok)`,
+        'code=0; [ "$outcome" = ok ] || code=1',
+        `printf '{"cap_envelope":1,"capability":"%s","outcome":"%s","exit_code":%s,"duration_ms":7}\\n' "$3" "$outcome" "$code" > "$DOSSIER_CAP_ENVELOPE_FILE"`,
+        'exit $code',
+        '',
+      ].join('\n'),
+      { mode: 0o755 }
+    );
+    originalPath = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${originalPath ?? ''}`;
+  });
+  afterEach(() => {
+    process.env.PATH = originalPath;
+    for (const { record } of listInFlight(inFlight)) {
+      try {
+        process.kill(-record.pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('journals launch and finish with the full record, then reuses the pass on the same state', () => {
+    expect(run().outcome).toBe('ok');
+    const common = {
+      unit: 'batch:b1',
+      issue: 42,
+      capability: CAP,
+      cwd: worktree,
+      launcher_pid: process.pid,
+      head: git('rev-parse', 'HEAD'),
+    };
+    expect(events()).toEqual(['gate-launched', 'gate-finished']);
+    expect(last('gate-launched')).toMatchObject({ ...common, outcome: null });
+    expect(last('gate-finished')).toMatchObject({
+      ...common,
+      outcome: 'ok',
+      tree: 'clean',
+      duration_ms: 7,
+      pid: last('gate-launched')?.pid,
+      started_at: last('gate-launched')?.started_at,
+    });
+    expect(typeof last('gate-finished')?.pid).toBe('number');
+
+    expect(run()).toMatchObject({ outcome: 'ok', durationMs: 7 });
+    expect(run().outcome).toBe('ok'); // a third engine, too
+    expect(launches()).toBe(1);
+    expect(events()).toEqual(['gate-launched', 'gate-finished', 'gate-reused', 'gate-reused']);
+    expect(last('gate-reused')).toMatchObject({ ...common, outcome: 'ok' });
+  });
+
+  it.each<[string, () => void, string]>([
+    ['a new HEAD', () => git('commit', '-q', '--allow-empty', '-m', 'y'), 'head-changed'],
+    [
+      'an uncommitted edit',
+      () => fs.writeFileSync(path.join(worktree, 'a.txt'), 'two\n'),
+      'tree-changed',
+    ],
+    ['an untracked file', () => fs.writeFileSync(path.join(worktree, 'b.txt'), ''), 'tree-changed'],
+  ])('%s re-runs the step', (_label, change, reason) => {
+    run();
+    change();
+    expect(run().outcome).toBe('ok');
+    expect(launches()).toBe(2);
+    expect(last('gate-launched')?.detail).toContain(`recorded result not reusable: ${reason}`);
+  });
+
+  it('a changed command re-runs the step even when git does not see the manifest change', () => {
+    // An ignored manifest: HEAD and the tree fingerprint stay the same, only the command differs.
+    git('rm', '-rq', '--cached', '.dossier');
+    fs.writeFileSync(path.join(worktree, '.gitignore'), '.dossier/\n');
+    git('add', '-A');
+    git('commit', '-qm', 'untrack the manifest');
+    run();
+    manifest('make typecheck-everything');
+    run();
+    expect(launches()).toBe(2);
+    expect(last('gate-launched')?.detail).toContain('capability-changed');
+  });
+
+  it('another member, another fork point, or an operator recheck never reuses the result', () => {
+    run();
+    run({ ...CTX, issue: 43 });
+    run({ ...CTX, issue: 43, forkPoint: 'e'.repeat(40) });
+    run({ batchId: 'b1', issue: 42 });
+    expect(launches()).toBe(4);
+    // Without a fork point the checked diff is unknown, whatever the caller claims.
+    const { forkPoint: _, ...noFork } = CTX;
+    run(noFork);
+    run(noFork);
+    expect(launches()).toBe(6);
+  });
+
+  it('only a pass is reused: a failure re-runs and supersedes the earlier pass', () => {
+    run();
+    fs.writeFileSync(path.join(root, 'outcome'), 'task-failed');
+    expect(run({ ...CTX, resumable: false }).outcome).toBe('task-failed');
+    expect(last('gate-finished')).toMatchObject({
+      outcome: 'task-failed',
+      detail: expect.stringContaining('exit 1, signal none'),
+    });
+    fs.rmSync(path.join(root, 'outcome'));
+    expect(run().outcome).toBe('ok');
+    expect(launches()).toBe(3);
+  });
+
+  it.each([
+    ['the worktree', `echo edited > a.txt`, 'tree-changed', 'tree'],
+    [
+      'HEAD',
+      `git -c user.email=t@t -c user.name=t commit -q --allow-empty -m moved`,
+      'head-changed',
+      'head',
+    ],
+  ])('a pass during which %s changed vouches for neither state', (_l, script, reason, field) => {
+    fs.writeFileSync(path.join(root, 'during'), `${script}\n`);
+    run();
+    expect(last('gate-finished')).toMatchObject({ outcome: 'ok', [field]: null });
+    expect(last('gate-finished')?.detail).toContain(reason);
+    fs.rmSync(path.join(root, 'during'));
+    run();
+    expect(launches()).toBe(2);
+  });
+
+  it('journals a timeout, and does not reuse anything after it', { timeout: 30_000 }, () => {
+    run();
+    fs.writeFileSync(path.join(root, 'during'), 'sleep 60\n');
+    expect(run({ ...CTX, resumable: false }, 800).outcome).toBe('automation-broken');
+    expect(events().slice(-2)).toEqual(['gate-launched', 'gate-timeout']);
+    fs.rmSync(path.join(root, 'during'));
+    run();
+    expect(launches()).toBe(3);
+  });
+
+  it('journals an untracked gate when the in-flight record cannot be written', () => {
+    const real = fs.renameSync;
+    // The record is written tmp + rename; break only that rename.
+    fs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to).startsWith(inFlight)) throw new Error('disk full');
+      return real(from, to);
+    }) as typeof fs.renameSync;
+    try {
+      expect(run().outcome).toBe('ok');
+    } finally {
+      fs.renameSync = real;
+    }
+    expect(events()).toEqual(['gate-untracked', 'gate-finished']);
+    expect(last('gate-untracked')?.detail).toContain('untracked');
+  });
+
+  it('a gate that dies without a verdict says how, before its logs are deleted', () => {
+    fs.writeFileSync(path.join(root, 'during'), 'kill -KILL $$\n');
+    expect(run().outcome).toBe('automation-broken');
+    expect(last('gate-finished')).toMatchObject({
+      outcome: 'no-verdict',
+      detail: expect.stringContaining('signal SIGKILL'),
+    });
+  });
+
+  it('a gate that cannot be started is journaled', () => {
+    const missing = path.join(root, 'gone');
+    const runner = createBatchCapabilityRunner({ inFlightDir: inFlight, journal });
+    expect(runner(missing, CAP, CTX).outcome).toBe('automation-broken');
+    expect(events()).toEqual(['gate-finished']);
+    expect(last('gate-finished')).toMatchObject({
+      reason: 'launch-failed',
+      outcome: 'no-verdict',
+      capability: CAP,
+      cwd: missing,
+    });
+  });
+
+  it('names the cause when the uncommitted state cannot be established, and never reuses it', () => {
+    git('update-index', '--skip-worktree', 'a.txt');
+    run();
+    expect(last('gate-finished')).toMatchObject({
+      tree: null,
+      detail: expect.stringContaining('hidden-index-flags'),
+    });
+    run();
+    expect(launches()).toBe(2);
+    expect(last('gate-launched')?.detail).toContain('tree-unknown');
+  });
+
+  /** Stand in for an engine that launched the gate and died. */
+  const orphan = (wait: boolean, context_hash = gateContextHash(batchGateVars(CTX))) => {
+    const launched = launchTrackedCapRun(CAP, worktree, {
+      timeoutMs: 30_000,
+      inFlightDir: inFlight,
+      ...readGateIdentity(CAP, worktree),
+      context_hash,
+    });
+    if ('error' in launched) throw launched.error;
+    const status = path.join(launched.record.run_dir, 'status');
+    for (let i = 0; wait && i < 100 && !fs.existsSync(status); i++) execFileSync('sleep', ['0.1']);
+    return launched.record;
+  };
+
+  it('journals adoption of a live gate', () => {
+    fs.writeFileSync(path.join(root, 'during'), 'sleep 1\n');
+    const { pid } = orphan(false);
+    run();
+    expect(events()).toEqual(['gate-adopted', 'gate-finished']);
+    expect(last('gate-adopted')).toMatchObject({ reason: 'live', pid });
+  });
+
+  it('journals adoption of a finished gate, which beats an older checkpoint', () => {
+    run();
+    const { pid } = orphan(true);
+    run();
+    expect(launches()).toBe(2);
+    expect(last('gate-adopted')).toMatchObject({ reason: 'finished', pid });
+    expect(last('gate-finished')?.pid).toBe(pid);
+    expect(events()).not.toContain('gate-reused');
+  });
+
+  it.each<[string, () => void, string]>([
+    [
+      'the worktree was edited',
+      () => fs.writeFileSync(path.join(worktree, 'a.txt'), 'two\n'),
+      'tree-changed',
+    ],
+    [
+      'the worktree state became unknowable',
+      () => git('update-index', '--assume-unchanged', 'a.txt'),
+      'tree-unknown',
+    ],
+    ['HEAD moved', () => git('commit', '-q', '--allow-empty', '-m', 'y'), 'head-changed'],
+  ])('discards a finished, unconsumed gate when %s, keeping its verdict on record', (_l, change, reason) => {
+    fs.writeFileSync(path.join(root, 'outcome'), 'task-failed');
+    orphan(true);
+    fs.rmSync(path.join(root, 'outcome'));
+    change();
+    run();
+    expect(launches()).toBe(2);
+    expect(events()).toEqual(['gate-discarded', 'gate-launched', 'gate-finished']);
+    expect(last('gate-discarded')).toMatchObject({ reason, outcome: 'task-failed' });
+    expect(last('gate-discarded')?.detail).toContain('launched against HEAD');
+  });
+
+  it('discards a finished gate whose worktree state was already unknown at launch', () => {
+    git('update-index', '--assume-unchanged', 'a.txt');
+    orphan(true);
+    run();
+    expect(launches()).toBe(2);
+    expect(last('gate-discarded')?.reason).toBe('tree-unknown');
+  });
+
+  it('still adopts a record from an older engine, which carries only HEAD', () => {
+    const { tree: _t, capability_hash: _c, context_hash: _x, ...older } = orphan(true);
+    writeInFlight(inFlight, older);
+    run();
+    expect(launches()).toBe(1);
+    expect(last('gate-adopted')?.reason).toBe('finished');
+  });
+
+  it('discards a finished gate that ran with other batch variables', () => {
+    orphan(true, 'another-context');
+    run();
+    expect(launches()).toBe(2);
+    expect(last('gate-discarded')?.reason).toBe('context-changed');
+  });
+
+  it('discards a finished gate whose start lies in the future', () => {
+    const record = orphan(true);
+    const started_at = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    writeInFlight(inFlight, { ...record, started_at });
+    run();
+    expect(launches()).toBe(2);
+    expect(last('gate-discarded')?.reason).toBe('expired');
+  });
+
+  it('a live gate is waited for, then discarded when the worktree changed under it', () => {
+    fs.writeFileSync(path.join(root, 'during'), 'sleep 1; echo edited > a.txt\n');
+    orphan(false);
+    run();
+    expect(events()).toEqual(['gate-adopted', 'gate-discarded', 'gate-launched', 'gate-finished']);
+    expect(last('gate-discarded')).toMatchObject({ reason: 'tree-changed', outcome: 'ok' });
+  });
+
+  it('`sched start` wires the journal in: its engine resumes from a recorded pass', () => {
+    const engine = () => {
+      const store = new SchedStore(path.dirname(inFlight), path.join(root, 'user-config.json'));
+      return buildEngineDeps({
+        store,
+        journal: new Journal(store.dir),
+        anchorRepo: undefined,
+        getTickConfig: () => ({}) as never,
+        repoDir: worktree,
+      });
+    };
+    expect(engine().runBatchCapability?.(worktree, CAP, CTX).outcome).toBe('ok');
+    expect(engine().runBatchCapability?.(worktree, CAP, CTX).outcome).toBe('ok');
+    expect(launches()).toBe(1);
+    expect(events()).toEqual(['gate-launched', 'gate-finished', 'gate-reused']);
+  });
+
+  it('a finished batch gate for another base is discarded, one for the same base is adopted', () => {
+    const suite = createBatchSuiteRunner({} as never, { inFlightDir: inFlight, journal });
+    const ctx = { batchId: 'b1', baseRef: 'origin/main' };
+    const orphanSuite = (baseRef: string) => {
+      const launched = launchTrackedCapRun('gate.batch', worktree, {
+        timeoutMs: 30_000,
+        inFlightDir: inFlight,
+        ...readGateIdentity('gate.batch', worktree),
+        context_hash: gateContextHash({ DOSSIER_BATCH_ID: 'b1', DOSSIER_BATCH_BASE: baseRef }),
+      });
+      if ('error' in launched) throw launched.error;
+      const status = path.join(launched.record.run_dir, 'status');
+      for (let i = 0; i < 100 && !fs.existsSync(status); i++) execFileSync('sleep', ['0.1']);
+    };
+    orphanSuite('origin/main');
+    expect(suite(worktree, ctx).ok).toBe(true);
+    expect(launches()).toBe(1);
+    orphanSuite('origin/release');
+    expect(suite(worktree, ctx).ok).toBe(true);
+    expect(launches()).toBe(3);
+    expect(last('gate-discarded')?.reason).toBe('context-changed');
+  });
+
+  it('the batch suite gate is journaled but always runs', () => {
+    const suite = createBatchSuiteRunner({} as never, { inFlightDir: inFlight, journal });
+    const ctx = { batchId: 'b1', baseRef: 'origin/main' };
+    expect(suite(worktree, ctx).ok).toBe(true);
+    expect(suite(worktree, ctx).ok).toBe(true);
+    expect(launches()).toBe(2);
+    expect(last('gate-finished')).toMatchObject({ unit: 'batch:b1', capability: 'gate.batch' });
+  });
+});

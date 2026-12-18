@@ -607,6 +607,48 @@ journaled, printed to stderr, and posted as a comment when a tracking issue is g
 - `engine-blind-alert`: the engine is alive but cannot read GitHub — see
   [Blind engine detection](#blind-engine-detection-1300).
 
+### Gate lifecycle and verification checkpoints (#1303)
+
+Every tracked gate (the batch gate, the member gate, batch-setup's `worktree.prepare`) writes its
+life to `events.jsonl`:
+
+| Event | Meaning |
+|-------|---------|
+| `gate-launched` | started and recorded in `<state>/in-flight/`; `detail` says why a recorded result was not reused, if there was one |
+| `gate-untracked` | started, but the in-flight record could not be written |
+| `gate-adopted` | a gate another engine launched was taken over; `reason` is `live` or `finished` |
+| `gate-discarded` | such a gate was not used; `reason` is `dead`, `expired`, or `head-`, `tree-`, `capability-` or `context-` followed by `changed` or `unknown` |
+| `gate-finished` | the verdict, in `outcome`: one of `cap run`'s four, or `no-verdict` when the gate died, could not be started (`reason: launch-failed`) or its envelope was not trusted. `detail` says why it did not pass |
+| `gate-timeout` | killed by the scheduler at its own deadline. A capability that hits its manifest `timeout_ms` is a `gate-finished` with `automation-broken` |
+| `gate-reused` | a member verification step was not run, because the same step already passed on the same state |
+
+Each carries `capability`, `cwd`, `pid`, `launcher_pid`, `started_at`, `head` and `outcome` (`null`
+until there is one), plus `unit` and `issue` when known. A gate that could not be started has no
+`pid`, `started_at` or `head`.
+
+After a restart, a member's verification (`typecheck.run`, then `test.focused`) resumes at the
+first step without a result. A step is skipped only when the latest lifecycle event for that
+worktree and capability, other than `gate-reused`, is a `gate-finished` with `outcome: ok`, for the
+same batch and member, whose gate started under 24 h ago, and all of these are known and unchanged:
+HEAD, the uncommitted state (tracked and untracked files), the capability's manifest entry, and the
+batch variables it runs with. The state must also have been the same before and after the recorded
+run. Anything else runs the step again, including:
+
+- a member whose fork point cannot be resolved, or that runs in the shared batch worktree;
+- a worktree whose state git cannot vouch for (assume-unchanged or skip-worktree files, a dirty
+  submodule, more than 2,000 files or 64 MiB of changes); `detail` names the cause;
+- a record further back than the last 16 MiB of the journal.
+
+Not compared: git-ignored files (`node_modules`, build output, `.env`), anything outside the
+worktree, and a rewrite git itself treats as no change (line endings under `text=auto`, a lossy
+clean filter).
+
+The batch gate and `sched resume --batch` never reuse a journaled result. They can still adopt a
+gate recorded in `<state>/in-flight/`. Adoption also needs all four parts known and unchanged
+since the launch, so after a restart a gate that writes non-ignored files into its own worktree is
+waited for and then run again. A record left by an engine before 0.78.0 carries only HEAD, so only
+HEAD is compared.
+
 ### Blind engine detection (#1300)
 
 An engine whose own `gh` cannot read the repository (PATH resolves an unauthenticated `gh`,
@@ -1152,7 +1194,9 @@ failure rails: executing → dissolving (a member self-reports blocked)
   runner is handed a `CapabilityGateContext` (`batchId`; on the live gate also
   `integrationRef` = the integration branch and `forkPoint` = the member's merge-base SHA,
   #1284), which the CLI exports as `DOSSIER_BATCH_ID` / `DOSSIER_BATCH_INTEGRATION_REF` /
-  `DOSSIER_BATCH_FORK_POINT`.
+  `DOSSIER_BATCH_FORK_POINT`. It also gets `issue` (live and recheck) and, on the live gate with
+  a known fork point, `resumable`: the runner may then return a recorded pass instead of running
+  the step (#1303).
 - **The batch's own slot is claimed FRESH for each live step** (a serial member, the tail
   agent, the report agent, a bounded fix agent) — never held across a wait; parallel
   members hold their own member slots instead. The aggregate
@@ -1529,6 +1573,10 @@ import {
   inFlightAlive, inFlightFinished, inFlightDir, ensureInFlightDir, describeInFlight,
   waitingOnLiveGate, pidExists, IN_FLIGHT_RUN_FILES, IN_FLIGHT_RUN_DIR_PREFIX,
   type InFlightCapRun, type InFlightListing,
+  findGateCheckpoint,                  // #1303: the recorded pass for one verification step, or why there is none
+  gateIdentityMismatch, gateResultFresh, batchUnit,
+  type GateIdentity, type GateIdentityMismatch, type GateDiscardReason,
+  type GateCheckpointKey, type GateCheckpointLookup, type GateCheckpointMiss,
   SIGKILL_SUSPECTS_HINT, // #1233: alert text naming oom-kill / host reapers
   releaseOwnStateLock,   // #1233: free a state lock a dead tick worker left naming this pid
   procStatFields,        // /proc/<pid>/stat post-comm fields (state, pgrp, starttime)

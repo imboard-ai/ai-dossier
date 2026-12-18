@@ -216,9 +216,14 @@ export function appendSchedRunLog(
  * dispatch's output too; passing `slot.log_offset_at_spawn` here isolates
  * just the dispatch currently being recorded. Default 0 preserves "read the
  * whole file" for a unit's first dispatch (offset unknown / not yet spawned
- * under this scheme).
+ * under this scheme). `maxBytes` bounds the read for other append-only logs
+ * (the journal tail, #1303).
  */
-export function readDispatchLog(logFile: string, offset = 0): string | null {
+export function readDispatchLog(
+  logFile: string,
+  offset = 0,
+  maxBytes = MAX_DISPATCH_LOG_BYTES
+): string | null {
   let fd: number | null = null;
   try {
     const size = fs.statSync(logFile).size;
@@ -229,7 +234,7 @@ export function readDispatchLog(logFile: string, offset = 0): string | null {
     // scheduler. Read at most the last MAX_DISPATCH_LOG_BYTES: the final
     // `result` event lives at the tail, so the primary path is unaffected and
     // only the per-turn fallback degrades to a partial sum.
-    const start = Math.max(offset, size - MAX_DISPATCH_LOG_BYTES);
+    const start = Math.max(offset, size - maxBytes);
     const length = size - start;
     if (length <= 0) return '';
 
