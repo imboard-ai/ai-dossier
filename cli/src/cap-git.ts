@@ -37,12 +37,13 @@ function probeEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** Overrides of repo/user settings that would hide a change from the probe. */
+/** Overrides of repo/user settings that would hide a change from the probe, or add noise to it. */
 const GIT_CONFIG = [
   'core.fsmonitor=false',
   'core.fileMode=true',
   'core.trustctime=true',
   'core.checkStat=default',
+  'status.showStash=false',
 ];
 
 type GitResult =

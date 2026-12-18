@@ -1682,7 +1682,8 @@ per running parallel member) and stops unfinished members atomically. `abandon` 
   `status` lists it as `Gate in flight: … (STILL RUNNING)`, and the next engine (or
   `sched resume --batch`) waits for it and adopts its verdict instead of launching a
   duplicate, unless HEAD, the uncommitted state, the capability's declaration or the batch
-  variables changed meanwhile. **Restart between verification steps (#1303):** each gate's life is journaled
+  variables changed meanwhile (so `resume --batch` waits for a live member gate, which ran with
+  more batch variables, and then runs its own). **Restart between verification steps (#1303):** each gate's life is journaled
   (`gate-launched`, `gate-finished`, …), and a new engine skips a member's `typecheck.run` or
   `test.focused` that already passed on the same HEAD, uncommitted state, declaration and
   batch variables (`gate-reused`). Any change git can see, or any doubt, runs it again;

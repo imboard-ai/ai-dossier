@@ -143,6 +143,72 @@ describe('gate identity (#1303)', () => {
     }
   });
 
+  describe('submodules whose settings hide a change', () => {
+    let lib: string;
+    const GIT = ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'protocol.file.allow=always'];
+    const at = (cwd: string, ...args: string[]) => execFileSync('git', [...GIT, ...args], { cwd });
+    const makeRepo = (name: string) => {
+      const repo = path.join(lib, name);
+      fs.mkdirSync(repo);
+      at(repo, 'init', '-q');
+      fs.writeFileSync(path.join(repo, 's.txt'), 'one\n');
+      at(repo, 'add', '-A');
+      at(repo, 'commit', '-qm', 'x');
+      return repo;
+    };
+    beforeEach(() => {
+      lib = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-identity-subs-'));
+    });
+    afterEach(() => fs.rmSync(lib, { recursive: true, force: true }));
+
+    it('an untracked file under status.showUntrackedFiles=no', () => {
+      at(dir, 'submodule', '--quiet', 'add', makeRepo('a'), 'sub');
+      at(dir, 'commit', '-qm', 'sub');
+      at(path.join(dir, 'sub'), 'config', 'status.showUntrackedFiles', 'no');
+      expect(read().tree).toBe(CLEAN_TREE);
+      write('sub/new.txt', 'x');
+      expect(read()).toMatchObject({ tree: null, treeUnknown: 'dirty-submodule' });
+    });
+
+    it('a nested submodule declared ignore=all', () => {
+      const inner = makeRepo('inner');
+      const outer = makeRepo('outer');
+      at(outer, 'submodule', '--quiet', 'add', inner, 'nested');
+      at(outer, 'config', '-f', '.gitmodules', 'submodule.nested.ignore', 'all');
+      at(outer, 'add', '-A');
+      at(outer, 'commit', '-qm', 'nested');
+      at(dir, 'submodule', '--quiet', 'add', outer, 'sub');
+      at(dir, 'submodule', '--quiet', 'update', '--init', '--recursive');
+      at(dir, 'commit', '-qm', 'sub');
+      expect(read().tree).toBe(CLEAN_TREE);
+      write('sub/nested/s.txt', 'two\n');
+      expect(read()).toMatchObject({ tree: null, treeUnknown: 'dirty-submodule' });
+    });
+
+    it('an assume-unchanged file in an inactive submodule', () => {
+      at(dir, 'submodule', '--quiet', 'add', makeRepo('a'), 'sub');
+      at(dir, 'commit', '-qm', 'sub');
+      at(dir, 'config', 'submodule.sub.active', 'false');
+      expect(read().tree).toBe(CLEAN_TREE);
+      at(path.join(dir, 'sub'), 'update-index', '--assume-unchanged', 's.txt');
+      write('sub/s.txt', 'two\n');
+      expect(read()).toMatchObject({ tree: null, treeUnknown: 'hidden-index-flags' });
+    });
+
+    it('a submodule that is not checked out is clean', () => {
+      at(dir, 'submodule', '--quiet', 'add', makeRepo('a'), 'sub');
+      at(dir, 'commit', '-qm', 'sub');
+      at(dir, 'submodule', '--quiet', 'deinit', '-f', 'sub');
+      expect(read().tree).toBe(CLEAN_TREE);
+    });
+  });
+
+  it('a stash shown by the user configuration does not make the state unknown', () => {
+    git('update-ref', '--create-reflog', 'refs/stash', 'HEAD');
+    git('config', 'status.showStash', 'true');
+    expect(read().tree).toBe(CLEAN_TREE);
+  });
+
   it('a mode change is seen even with core.fileMode=false', () => {
     git('config', 'core.fileMode', 'false');
     const before = read().tree;

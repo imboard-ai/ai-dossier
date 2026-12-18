@@ -38,6 +38,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -72,7 +73,17 @@ export const FULL_SUITE_CAPABILITY = 'test.full';
 function suiteEnv(ctx: BatchSuiteContext | undefined): NodeJS.ProcessEnv {
   const inherited = withoutBatchEnv();
   if (ctx === undefined) return inherited;
-  return { ...inherited, DOSSIER_BATCH_ID: ctx.batchId, DOSSIER_BATCH_BASE: ctx.baseRef };
+  return { ...inherited, ...batchSuiteVars(ctx) };
+}
+
+/** The `DOSSIER_BATCH_*` variables a suite command runs with. */
+function batchSuiteVars(ctx: BatchSuiteContext): Record<string, string> {
+  return { DOSSIER_BATCH_ID: ctx.batchId, DOSSIER_BATCH_BASE: ctx.baseRef };
+}
+
+/** Hash of the batch variables a gate runs with, as its record carries it (#1303). */
+export function gateContextHash(vars: Record<string, string>): string {
+  return createHash('sha256').update(JSON.stringify(vars)).digest('hex');
 }
 
 /**
@@ -452,7 +463,15 @@ export function createBatchSuiteRunner(
     const env = suiteEnv(ctx);
     const gate: GateJournal | undefined =
       opts.journal !== undefined
-        ? { journal: opts.journal, ...(ctx !== undefined ? { unit: batchUnit(ctx.batchId) } : {}) }
+        ? {
+            journal: opts.journal,
+            ...(ctx !== undefined
+              ? {
+                  unit: batchUnit(ctx.batchId),
+                  contextHash: gateContextHash(batchSuiteVars(ctx)),
+                }
+              : {}),
+          }
         : undefined;
     let primary: RunOutcome;
     // Tier 0 (#777): only attempted when the manifest DECLARES an active

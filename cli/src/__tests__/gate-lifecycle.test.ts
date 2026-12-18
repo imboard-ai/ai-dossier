@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { CapabilityGateContext } from '@ai-dossier/sched';
 import { inFlightDir, Journal, listInFlight, SchedStore, writeInFlight } from '@ai-dossier/sched';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createBatchSuiteRunner } from '../batch-suite-runner';
+import { createBatchSuiteRunner, gateContextHash } from '../batch-suite-runner';
 import { launchTrackedCapRun } from '../cap-run-tracked';
 import { buildEngineDeps, createBatchCapabilityRunner } from '../commands/sched';
 import { readGateIdentity } from '../gate-identity';
@@ -368,6 +368,29 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     expect(engine().runBatchCapability?.(worktree, CAP, CTX).outcome).toBe('ok');
     expect(launches()).toBe(1);
     expect(events()).toEqual(['gate-launched', 'gate-finished', 'gate-reused']);
+  });
+
+  it('a finished batch gate for another base is discarded, one for the same base is adopted', () => {
+    const suite = createBatchSuiteRunner({} as never, { inFlightDir: inFlight, journal });
+    const ctx = { batchId: 'b1', baseRef: 'origin/main' };
+    const orphanSuite = (baseRef: string) => {
+      const launched = launchTrackedCapRun('gate.batch', worktree, {
+        timeoutMs: 30_000,
+        inFlightDir: inFlight,
+        ...readGateIdentity('gate.batch', worktree),
+        context_hash: gateContextHash({ DOSSIER_BATCH_ID: 'b1', DOSSIER_BATCH_BASE: baseRef }),
+      });
+      if ('error' in launched) throw launched.error;
+      const status = path.join(launched.record.run_dir, 'status');
+      for (let i = 0; i < 100 && !fs.existsSync(status); i++) execFileSync('sleep', ['0.1']);
+    };
+    orphanSuite('origin/main');
+    expect(suite(worktree, ctx).ok).toBe(true);
+    expect(launches()).toBe(1);
+    orphanSuite('origin/release');
+    expect(suite(worktree, ctx).ok).toBe(true);
+    expect(launches()).toBe(3);
+    expect(last('gate-discarded')?.reason).toBe('context-changed');
   });
 
   it('the batch suite gate is journaled but always runs', () => {

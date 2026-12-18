@@ -4,11 +4,10 @@
  * live in `@ai-dossier/sched`'s `gate-checkpoint.ts`.
  */
 
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { CapabilityGateContext, CapabilityGateResult, Journal } from '@ai-dossier/sched';
 import { batchUnit, findGateCheckpoint, readInFlight } from '@ai-dossier/sched';
-import { batchGateVars } from './batch-suite-runner';
+import { batchGateVars, gateContextHash } from './batch-suite-runner';
 import type { GateJournal } from './cap-run-tracked';
 import { readGateIdentity } from './gate-identity';
 
@@ -27,9 +26,7 @@ export function prepareGate(
   if (ctx === undefined) return { gate: { journal } };
   const { issue } = ctx;
   const unit = batchUnit(ctx.batchId);
-  const contextHash = createHash('sha256')
-    .update(JSON.stringify(batchGateVars(ctx)))
-    .digest('hex');
+  const contextHash = gateContextHash(batchGateVars(ctx));
   const gate: GateJournal = {
     journal,
     unit,

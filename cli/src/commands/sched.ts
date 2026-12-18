@@ -1802,7 +1802,8 @@ function resumeBatchGate(opts: PauseResumeOptions): void {
           `⚠ sched resume --batch: '${file} ${args.join(' ')}' failed: ${err.message}\n`
         ),
     }),
-    // #1233: adopt (never duplicate) a gate the engine already has in flight here.
+    // #1233: never duplicate a gate the engine already has in flight here. A live
+    // member gate is waited for, then re-run: its batch variables differ (#1303).
     runSuite: createBatchSuiteRunner(config, { inFlightDir: inFlightDir(store.dir), journal }),
     runCapability: createBatchCapabilityRunner({ inFlightDir: inFlightDir(store.dir), journal }),
   };

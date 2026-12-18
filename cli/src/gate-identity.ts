@@ -85,11 +85,37 @@ function hashFiles(root: string, files: ReturnType<typeof changedPaths>, hash: H
   }
 }
 
+/**
+ * Throw unless every populated submodule is clean, to any depth. Each is probed
+ * on its own: the flags given to the outer `git status` do not reach the one git
+ * runs inside a submodule, so its settings could hide a change.
+ */
+function requireCleanSubmodules(root: string, index: string, deadline: number): void {
+  for (const entry of index.split('\0')) {
+    const gitlink = /^\S 160000 [^\t]*\t(.+)$/s.exec(entry);
+    if (gitlink === null) continue;
+    const dir = path.join(root, gitlink[1]);
+    if (!fs.existsSync(path.join(dir, '.git'))) {
+      // Not checked out: nothing there for the gate to read.
+      if (!fs.existsSync(dir) || fs.readdirSync(dir).length === 0) continue;
+      throw new TreeUnknown('dirty-submodule');
+    }
+    // A broken `.git` makes git answer for the enclosing repository instead.
+    if (topLevel(dir, deadline) !== fs.realpathSync(dir)) throw new TreeUnknown('git-failed');
+    if (treeFingerprint(dir, deadline) !== CLEAN_TREE) throw new TreeUnknown('dirty-submodule');
+  }
+}
+
+function topLevel(cwd: string, deadline: number): string {
+  return probe(cwd, ['rev-parse', '--show-toplevel'], deadline).replace(/\n$/, '');
+}
+
 /** Fingerprint of everything uncommitted in the worktree. */
 function treeFingerprint(cwd: string, deadline: number): string {
-  const root = probe(cwd, ['rev-parse', '--show-toplevel'], deadline).replace(/\n$/, '');
-  const flags = probe(root, ['ls-files', '-v', '-z', '--recurse-submodules'], deadline);
-  if (hasHiddenIndexFlags(flags)) throw new TreeUnknown('hidden-index-flags');
+  const root = topLevel(cwd, deadline);
+  const index = probe(root, ['ls-files', '-v', '-s', '-z'], deadline);
+  if (hasHiddenIndexFlags(index)) throw new TreeUnknown('hidden-index-flags');
+  requireCleanSubmodules(root, index, deadline);
   const status = probe(
     root,
     ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none'],
