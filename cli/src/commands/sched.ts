@@ -185,7 +185,8 @@ import {
   type IssueCost,
   summarizeBatchJournal,
 } from '../sched-run-stats';
-import { engineSupervision, serviceStatus, unsupervisedWarning } from '../sched-service';
+import { engineSupervision, serviceStatus, supervisionNotice } from '../sched-service';
+import { readStandbyRecord, startedBySystemd, writeStandbyRecord } from '../sched-standby';
 import {
   createWorkerTickRunner,
   GracefulStop,
@@ -3020,6 +3021,15 @@ function registerStartSubcommand(cmd: Command): void {
       if (!acquisition.acquired) {
         // Timer overlap is expected: --once must produce no human or JSON noise.
         if (!opts.once) {
+          // #1302: systemd retries its unit, so this run is a standby, not a crash loop.
+          if (startedBySystemd(process.env, process.pid)) {
+            writeStandbyRecord(store.dir, {
+              pid: process.pid,
+              invocation_id: process.env.INVOCATION_ID as string,
+              holder_pid: acquisition.holder?.pid ?? null,
+              at: new Date().toISOString(),
+            });
+          }
           console.log(
             acquisition.holder === null
               ? 'Scheduler engine is already starting for this project.'
@@ -3069,7 +3079,10 @@ function registerStartSubcommand(cmd: Command): void {
       // #1300: the line names how the engine runs — the facts #1299 had to dig out.
       let supervisionStatus: ReturnType<typeof serviceStatus> | undefined;
       const getServiceStatus = () => {
-        supervisionStatus ??= serviceStatus(project, serviceIo());
+        supervisionStatus ??= serviceStatus(project, serviceIo(), {
+          lease: store.engineLeaseStatus(),
+          standby: readStandbyRecord(store.dir),
+        });
         return supervisionStatus;
       };
       if (!opts.once) {
@@ -3365,8 +3378,8 @@ function registerStartSubcommand(cmd: Command): void {
         // #1233: an unsupervised engine dies for good the first time anything
         // kills it (the 2026-09-29 engine sat dead for 15 days). Say so loudly.
         if (!opts.unsupervised) {
-          const warning = unsupervisedWarning(project, getServiceStatus);
-          if (warning !== null) console.error(warning);
+          const notice = supervisionNotice(project, getServiceStatus);
+          if (notice !== null) console.error(notice);
         }
 
         const interval =

@@ -1456,7 +1456,7 @@ respectively; `get --json` includes the comment's `author`.
 ai-dossier sched enqueue --issues 101,105..109 [--mode full|slot] [--batch b1] [--more-members-expected] [--deps 100,104] [--tier mechanical|mid|strong] [--priority <n>] [--repo owner/name]
 ai-dossier sched enqueue --from-manifest batch-prep.json [--repo owner/name]
 ai-dossier sched start [--interval <seconds>] [--once] [--auto-upgrade] [--alert-issue <n>] [--unsupervised] [--json]
-ai-dossier sched service install [--mode systemd|cron] [--alert-issue <n>] [--no-auto-upgrade] | uninstall | status   # THE way to run the engine (#945): systemd user unit or cron watchdog, restarts it by itself
+ai-dossier sched service install [--mode systemd|cron] [--alert-issue <n>] [--no-auto-upgrade] [--path-prepend <dir>]... [--no-path-prepend] [--takeover] | uninstall | status   # THE way to run the engine (#945): systemd user unit or cron watchdog, restarts it by itself
 ai-dossier sched ensure-running [--disable|--enable]   # the cron watchdog: start the engine if no live one holds the lease
 ai-dossier sched status [--json] [--anchors] [--alert [--alert-issue <n>]]   # --alert: cron-able, raises the engine-down and engine-blind (#1306) alerts (see packages/sched/README.md); ⚠ health warnings: long pause, stale lease, stuck / stale-closed slots (#776), kept worktrees on done batches (#791)
 ai-dossier sched pause | resume

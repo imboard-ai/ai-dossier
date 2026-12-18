@@ -2013,6 +2013,9 @@ export type JournalEventName =
   // alert for a blind engine with its own `gh` — once per blind episode.
   // `pid` and `gh_path` are the ENGINE's, `reason` why it is blind, `detail` the message.
   | 'engine-blind-alert'
+  // #1302: `service install --takeover` is about to SIGTERM the engine `pid`, so
+  // the `engine-exit` that follows has a known sender.
+  | 'engine-takeover'
   | 'engine-exit'
   // #1301: a stopping tick skipped work it would have STARTED (dispatch, the
   // batch pass) — once per tick, so a deferred step is told apart from an idle one.

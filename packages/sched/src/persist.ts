@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import * as path from 'node:path';
-import { DISPATCH_PROFILE_RE, procStartTime } from './dispatch';
+import { DISPATCH_PROFILE_RE, procStartTime, procStatFields } from './dispatch';
 import { JOURNAL_FILE } from './journal';
 import {
   batchUnit,
@@ -471,6 +471,8 @@ function engineLeaseIsAlive(holder: EngineLeaseHolder): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'EPERM';
   }
+  // A zombie has exited but still answers signal 0 until its parent reaps it.
+  if (procStatFields(holder.pid)?.[0] === 'Z') return false;
   const currentStart = procStartTime(holder.pid);
   return holder.pid_start === null || currentStart === null || currentStart === holder.pid_start;
 }
