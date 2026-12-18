@@ -21,6 +21,7 @@ import {
 import type { Command } from 'commander';
 import { fail } from '../helpers';
 import { createAlertNotifier, parseAlertIssue } from '../sched-alert';
+import { blindStatusLine, readBlindState } from '../sched-blind';
 import { ensureRunning, setEnsureDisabled } from '../sched-ensure';
 import {
   defaultUnitDir,
@@ -280,10 +281,24 @@ export function registerSchedServiceCommands(sched: Command): void {
       const project = projectOf(opts);
       const status = serviceStatus(project, serviceIo(opts));
       const lease = new SchedStore(schedStateDir(project)).engineLeaseStatus();
+      // #1300: a blind engine heartbeats like a healthy one — say so first.
+      const blind = readBlindState(schedStateDir(project));
       if (opts.json) {
-        console.log(JSON.stringify({ ...status, engine_lease: lease }, null, 2));
+        console.log(
+          JSON.stringify(
+            {
+              ...status,
+              engine_lease: lease,
+              engine_blind: blind?.status === 'blind' ? blind : null,
+            },
+            null,
+            2
+          )
+        );
         return;
       }
+      const blindLine = blindStatusLine(blind);
+      if (blindLine !== null) console.log(`⚠ ${blindLine}`);
       console.log(`Project: ${project}`);
       console.log(
         `systemd unit: ${status.systemd.installed ? `installed (${status.systemd.enabled ?? 'unknown'}, ${status.systemd.active ?? 'unknown'})` : 'not installed'}`

@@ -559,6 +559,23 @@ journaled, printed to stderr, and posted as a comment when a tracking issue is g
   host process reapers) and list the gates recorded in `<state>/in-flight/`
   (`describeInFlight`), which the next engine adopts instead of relaunching.
 
+### Blind engine detection (#1300)
+
+An engine whose own `gh` cannot read the repository (PATH resolves an unauthenticated `gh`,
+an expired token, revoked app access) fails every GitHub poll with
+`ground-truth-unreachable` while its lease heartbeat stays healthy — on hcc one ran 3.5 days
+that way (#1299) with nothing alerting. `sched start` (cli) now probes
+`gh api repos/{owner}/{repo}` with the engine's own environment before the first tick, again
+every 10 min (`$DOSSIER_SCHED_BLIND_RECHECK_MS`), and on the first `ground-truth-unreachable`
+a tick journals while sighted. It journals only the transitions — `engine-blind` (`reason`
+∈ `gh-not-found`/`gh-unauthenticated`/`gh-forbidden`/`gh-timeout`/`gh-api-failed`, `gh_path`,
+stderr tail in `detail`) and `engine-sighted` on recovery, with no restart — raises the
+`engine-blind` alert, and records the state in `<state>/engine-blind.json`. While blind,
+`sched status` and `sched service status` print `ENGINE BLIND: … (since <ts>, gh=<path>)`
+first (JSON: `engine_blind`). The engine keeps running: dispatch-only work still has value.
+`engine-started` carries `tick_mode` (`worker`/`inline`), `supervised`
+(`systemd`/`cron`/`none`) and `gh_path`.
+
 **#920's silent exit:** the log ended in `nothing to do`, which is just an idle tick's line.
 Only SIGINT had a handler, so a SIGTERM/SIGHUP (another session's restart, a closing
 terminal) killed the engine with no line and no lease release. That is now logged; if the
