@@ -150,7 +150,10 @@ export {
 } from './engine';
 export {
   type AlertNotifier,
+  alertMarkerPath,
   checkStaleLeaseAlert,
+  claimAlertEpisode,
+  clearAlertEpisodes,
   type EngineAlert,
   reportCrashRestart,
   SIGKILL_SUSPECTS_HINT,

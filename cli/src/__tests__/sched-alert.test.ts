@@ -29,6 +29,7 @@ describe('createAlertNotifier comment dedupe (#945)', () => {
         updated.push({ id, body });
         return true;
       },
+      find: () => null,
     };
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
   });
@@ -87,6 +88,7 @@ describe('createAlertNotifier comment dedupe (#945)', () => {
         throw new Error('gh down');
       },
       update: () => false,
+      find: () => null,
     };
     expect(() => createAlertNotifier('p', 'o/r', 1, { api: bad })(crash)).not.toThrow();
   });
