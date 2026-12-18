@@ -168,6 +168,7 @@ import {
   readBlindState,
   resolveGhPath,
 } from '../sched-blind';
+import { checkBlindAlert } from '../sched-blind-alert';
 import {
   aggregateRunLogEntries,
   type BatchAmortizationSummary,
@@ -1611,6 +1612,56 @@ function registerEnqueueSubcommand(cmd: Command): void {
     });
 }
 
+/**
+ * `sched status --alert`: the engine-down (#945) and engine-blind (#1306)
+ * alerts. A watcher must never crash on its own input, so a bad --alert-issue
+ * downgrades to stderr-only alerting and each check fails on its own.
+ */
+function raiseStatusAlerts(store: SchedStore, project: string, issueFlag?: string): void {
+  let alertIssue: number | undefined;
+  try {
+    alertIssue = parseAlertIssue(issueFlag);
+  } catch (err) {
+    process.stderr.write(
+      `⚠ sched status --alert: ${(err as Error).message} — alerting on stderr/journal only\n`
+    );
+  }
+  const journal = new Journal(store.dir);
+  const repo = () => resolveProjectRepo(project, defaultExec) ?? undefined;
+  const guarded = (label: string, check: () => void): void => {
+    try {
+      check();
+    } catch (err) {
+      process.stderr.write(
+        `⚠ sched status --alert: ${label} check failed: ${(err as Error).message}\n`
+      );
+    }
+  };
+  guarded('alert', () =>
+    checkStaleLeaseAlert(
+      store,
+      journal,
+      createAlertNotifier(project, repo, alertIssue, { stateDir: store.dir }),
+      new Date(),
+      {
+        hungAfterMs: resolveHungAfterMs(resolveDispatch(store.loadConfig()).reconcileIntervalMs),
+      }
+    )
+  );
+  // The engine's own `gh` is what is broken while it is blind, so this process
+  // comments with its own.
+  guarded('engine-blind', () =>
+    checkBlindAlert({
+      project,
+      repo,
+      alertIssue,
+      stateDir: store.dir,
+      journal,
+      lease: store.engineLeaseStatus(),
+    })
+  );
+}
+
 function registerStatusSubcommand(cmd: Command): void {
   cmd
     .command('status')
@@ -1619,7 +1670,7 @@ function registerStatusSubcommand(cmd: Command): void {
     .option('--json', 'Output the report as JSON')
     .option(
       '--alert',
-      'Also raise the engine-down alert (once per stale episode) when the lease is stale with unfinished work — cron-able (#945); comments on --alert-issue / $DOSSIER_SCHED_ALERT_ISSUE if set'
+      "Also raise the engine-down alert (stale lease with unfinished work, #945) and the engine-blind alert (the engine cannot read GitHub for 30+ min, #1306), once per episode — cron-able; comments on --alert-issue / $DOSSIER_SCHED_ALERT_ISSUE if set, with the gh on this command's PATH"
     )
     .option('--alert-issue <n>', 'Tracking issue for --alert comments')
     .option(
@@ -1630,40 +1681,7 @@ function registerStatusSubcommand(cmd: Command): void {
       async (opts: SchedOptions & { anchors?: boolean; alert?: boolean; alertIssue?: string }) => {
         const { store, project } = resolveStore(opts);
         try {
-          if (opts.alert) {
-            // A watcher must never crash on its own input: a bad --alert-issue
-            // downgrades to stderr-only alerting.
-            let alertIssue: number | undefined;
-            try {
-              alertIssue = parseAlertIssue(opts.alertIssue);
-            } catch (err) {
-              process.stderr.write(
-                `⚠ sched status --alert: ${(err as Error).message} — alerting on stderr/journal only\n`
-              );
-            }
-            try {
-              checkStaleLeaseAlert(
-                store,
-                new Journal(store.dir),
-                createAlertNotifier(
-                  project,
-                  () => resolveProjectRepo(project, defaultExec) ?? undefined,
-                  alertIssue,
-                  { stateDir: store.dir }
-                ),
-                new Date(),
-                {
-                  hungAfterMs: resolveHungAfterMs(
-                    resolveDispatch(store.loadConfig()).reconcileIntervalMs
-                  ),
-                }
-              );
-            } catch (err) {
-              process.stderr.write(
-                `⚠ sched status --alert: alert check failed: ${(err as Error).message}\n`
-              );
-            }
-          }
+          if (opts.alert) raiseStatusAlerts(store, project, opts.alertIssue);
           const report = buildStatusReport(
             store.load(),
             store.loadConfig(),
