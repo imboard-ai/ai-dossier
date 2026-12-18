@@ -534,6 +534,23 @@ export function serviceStatus(project: string, io: ServiceIo): ServiceStatus {
 /** Set by systemd for every unit it runs — present means the engine IS supervised. */
 const SYSTEMD_INVOCATION_ENV = 'INVOCATION_ID';
 
+/**
+ * #1300: what restarts this engine if it dies, for the `engine-started` line —
+ * `systemd` when systemd runs this very process (`INVOCATION_ID`), else `cron`
+ * when the watchdog is installed, else `none`. A failed probe reads `none`.
+ */
+export function engineSupervision(
+  getStatus: () => ServiceStatus,
+  env: NodeJS.ProcessEnv = process.env
+): 'systemd' | 'cron' | 'none' {
+  if (env[SYSTEMD_INVOCATION_ENV]) return 'systemd';
+  try {
+    return getStatus().cron.installed ? 'cron' : 'none';
+  } catch {
+    return 'none';
+  }
+}
+
 export function unsupervisedWarning(
   project: string,
   getStatus: () => ServiceStatus,

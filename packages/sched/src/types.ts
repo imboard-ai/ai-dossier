@@ -1965,6 +1965,14 @@ export type JournalEventName =
   // whose holder died without releasing it (SIGKILL/OOM/unlogged crash);
   // `stale-engine-lease-alert` once per stale episode with unfinished work.
   | 'engine-started'
+  // #1300: the engine's own `gh` cannot read the project's repository (PATH
+  // resolves an unauthenticated `gh`, an expired token, revoked app access) —
+  // every GitHub poll fails while the lease heartbeat stays healthy.
+  // Journaled on the transition only (`engine-blind` when the start preflight
+  // or a periodic recheck first fails, `engine-sighted` when one succeeds
+  // again), never per tick. `reason`, `gh_path`, `detail` (stderr tail).
+  | 'engine-blind'
+  | 'engine-sighted'
   | 'engine-exit'
   | 'engine-restarted-after-crash'
   | 'stale-engine-lease-alert'
@@ -2228,4 +2236,15 @@ export interface JournalEvent {
   pr?: number;
   /** A PR's verified merge time (ISO) — `pr-attached` (#824) and `stale-failure-reconciled`. */
   mergedAt?: string;
+  /** `engine-started` (#1300): whether ticks run off-thread (`worker`) or on the main thread (`inline`). */
+  tick_mode?: 'worker' | 'inline';
+  /** `engine-started` (#1300): what restarts this engine if it dies. */
+  supervised?: 'systemd' | 'cron' | 'none';
+  /**
+   * `engine-started` / `engine-blind` / `engine-sighted` (#1300): the `gh`
+   * executable the engine's own PATH resolves (`null` when none) — the field
+   * that would have named #1299's cause (`/usr/bin/gh` instead of the
+   * authenticated `~/.local/agent-bin/gh`) on the first line.
+   */
+  gh_path?: string | null;
 }

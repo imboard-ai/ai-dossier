@@ -7,6 +7,9 @@ import { Command } from 'commander';
 
 const [mode, dir] = process.argv.slice(2);
 process.env.HOME = dir;
+// #1300's gh probe is not what this fixture exercises; on a host whose gh is a
+// slow wrapper it would push the run past the test's 10 s budget.
+process.env.DOSSIER_SCHED_BLIND_CHECK = 'off';
 process.chdir(dir);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sched = await import(
