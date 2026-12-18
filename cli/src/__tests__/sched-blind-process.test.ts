@@ -114,15 +114,26 @@ exit 4
   it('#1306: `sched status --alert` with a working gh comments once per episode while the engine stays blind', async () => {
     if (process.platform === 'win32' || !fs.existsSync(CLI)) return;
     // The watcher's own `gh`: authenticated, and records each comment it posts.
+    // Its first POST is accepted but reported as failed, and the lookup finds a
+    // comment only when asked the right question about it.
     const watcherBin = path.join(dir, 'watcher-bin');
     const posted = path.join(dir, 'posted.log');
+    const lookups = path.join(dir, 'lookups.log');
+    const marker = path.join(dir, 'marker');
     fs.mkdirSync(watcherBin);
     fs.writeFileSync(
       path.join(watcherBin, 'gh'),
       `#!/bin/sh
 case "$*" in
   "repo view"*) echo '{"owner":{"login":"acme"},"name":"widget"}' ;;
-  *"--method POST"*) echo "$4" >> "${posted}"; echo 77 ;;
+  *"--method POST"*)
+    echo "$4" >> "${posted}"
+    printf '%s\\n' "$6" | head -n 1 | sed 's/^body=//' > "${marker}"
+    if [ "$(wc -l < "${posted}")" -eq 1 ]; then echo "timeout" >&2; exit 1; fi
+    echo 78 ;;
+  *--paginate*)
+    echo "$3" >> "${lookups}"
+    if [ -s "${marker}" ] && printf '%s' "$5" | grep -qF -- "$(cat "${marker}")"; then echo 77; fi ;;
   *"--method PATCH"*) echo "PATCH" >> "${posted}" ;;
 esac
 `,
@@ -152,8 +163,9 @@ esac
           encoding: 'utf8',
         }
       );
-    const comments = () =>
-      fs.existsSync(posted) ? fs.readFileSync(posted, 'utf8').split('\n').filter(Boolean) : [];
+    const lines = (file: string) =>
+      fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+    const comments = () => lines(posted);
 
     engine = startEngine();
     expect(await waitFor('engine-blind')).toHaveLength(1);
@@ -163,9 +175,21 @@ esac
     expect(first.stderr).toContain('engine-blind: ENGINE BLIND');
     expect(JSON.parse(first.stdout).engine_blind.status).toBe('blind'); // stdout stays JSON
     expect(comments()).toEqual(['repos/acme/widget/issues/945/comments']);
+    expect(first.stderr).toContain('could not comment on #945');
+    expect(await waitFor('engine-blind-alert', 0)).toHaveLength(0);
+    // The retry finds the accepted comment instead of posting a second one…
+    alert();
+    expect(await waitFor('engine-blind-alert')).toHaveLength(1);
+    expect(comments()).toHaveLength(1);
+    expect(lines(lookups)).toHaveLength(2);
+    expect(lines(lookups)[0]).toMatch(
+      /^repos\/acme\/widget\/issues\/945\/comments\?.*since=\d{4}-\d\d-\d\dT/
+    );
+    // …and later runs do not even look.
     alert();
     alert();
     expect(comments()).toHaveLength(1);
+    expect(lines(lookups)).toHaveLength(2);
 
     fs.writeFileSync(path.join(dir, 'authed'), '');
     expect(await waitFor('engine-sighted')).toHaveLength(1);

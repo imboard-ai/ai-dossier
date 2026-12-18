@@ -268,6 +268,14 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
     expect(watch()).toBe('alerted');
   });
 
+  it('quotes gh stderr as code, so a name or number in it neither notifies nor links', async () => {
+    const noisy: GhProbeResult = { ...UNAUTH, stderrTail: 'run `gh auth login` @octocat #12' };
+    await engineProbe(noisy);
+    clock += UNCONFIRMED_FACTOR * BLIND_ALERT_AFTER_MS;
+    expect(watch()).toBe('alerted');
+    expect(created[0]).toContain("`run 'gh auth login' @octocat #12`");
+  });
+
   it('a blind record without a usable onset is ignored', () => {
     fs.writeFileSync(path.join(dir, BLIND_STATE_FILE), '{"status":"blind","pid":4242}');
     expect(watch()).toBe('not-blind');

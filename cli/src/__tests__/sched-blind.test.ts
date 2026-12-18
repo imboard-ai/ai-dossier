@@ -385,7 +385,8 @@ describe('blindCheckEnabled (#1300)', () => {
 
 describe('stderrTail redaction (#1306)', () => {
   it('redacts a home path before cutting, so no fragment of it survives the cut', () => {
-    const tail = stderrTail(`/home/alice/work/some/long/path ${'x'.repeat(380)}`);
+    const tail = stderrTail(`/home/alice/work/some/long/path ${'x'.repeat(374)}`);
     expect(tail).not.toContain('alice');
+    expect(tail).toContain('<local>/path');
   });
 });
