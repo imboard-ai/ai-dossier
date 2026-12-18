@@ -1188,6 +1188,12 @@ function exitedMemberIds(batch: BatchEntry): Set<number> {
  */
 export const DISSOLVE_REFUSED_PREFIX = 'dissolve-refused:';
 
+/**
+ * #562: `blocked_reason` of a batch whose aggregate gate failed without a
+ * readable report. `sched resume --batch` re-runs the gate (#1308).
+ */
+export const SUITE_UNREADABLE_REASON = 'suite-unreadable';
+
 export interface DissolveOptions {
   /**
    * `full` requeues every unshipped member as its own full-cycle run (#810:

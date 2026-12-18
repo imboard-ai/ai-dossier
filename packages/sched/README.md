@@ -1369,6 +1369,23 @@ reconcile settle it), or the tail's own members check would refuse the same land
 or a profiled batch's dispatch profile no longer resolves (restore it first).
 `gate-inconclusive:*` keeps its own recheck (`resumeBlockedGate`).
 
+**`suite-unreadable` (#1308)** resumes the same way, with two differences:
+
+- `executing_member` is kept, not pinned. A member can join while the suite runs (#714), so the
+  block can predate its run; a green gate then re-admits it. `resumeLandedBatch` returns those
+  members as `pending`.
+- The CLI first brings the integration worktree to the branch's head
+  (`syncIntegrationWorktree`): it fast-forwards when origin is ahead, and refuses when the
+  worktree is on another branch, has uncommitted tracked changes, or has diverged from origin.
+  If origin cannot be fetched it warns and gates the local head.
+
+To recover such a batch: read the `suite-failed` journal line, commit the fix on the integration
+branch (any extra commit is fine), then run `sched resume --batch <id>`. A still-unreadable gate
+blocks the batch `suite-unreadable` again and keeps everything; a readable red one is attributed
+as usual. A fix commit whose subject ends in `(#N)` for an issue outside the batch is not
+recorded as a member range, and the tail prompt names it so the tail does not read it as a
+members mismatch.
+
 ### Wrong-procedure members are re-prompted once (#822)
 
 A member whose dispatch posts a full-cycle-line milestone (`gate` … `report`) carrying neither

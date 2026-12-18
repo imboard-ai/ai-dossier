@@ -1257,7 +1257,7 @@ describe('ai-dossier sched status', () => {
     expect(text).not.toContain('labels last checked');
   });
 
-  it('explains the cost of abandoning a suite-unreadable batch', async () => {
+  it('#1308: names the exit of a suite-unreadable batch with nothing landed', async () => {
     await runSched([
       'sched',
       'enqueue',
@@ -1286,8 +1286,8 @@ describe('ai-dossier sched status', () => {
     await runSched(['sched', 'status', '--project', 'test-proj']);
 
     const text = logs.join('\n');
-    expect(text).toContain('sched abandon --batch <batch-id>');
-    expect(text).toContain('dissolves the batch and requeues its members as full-cycle work');
+    expect(text).toContain('suite-unreadable; nothing is landed');
+    expect(text).toContain('sched abandon --batch b-suite-unreadable');
   });
 
   it('names deps that are not in the queue as blocked, not runnable', async () => {
@@ -2174,6 +2174,69 @@ describe('#810: parked batch members (sched status + sched requeue)', () => {
     ).rejects.toThrow();
     const after = readState() as { batches: Array<Record<string, unknown>> };
     expect(after.batches[0]).toMatchObject({ status: 'blocked' });
+  });
+
+  /** #1308: answer the worktree sync's git calls; `head` is local, `origin` the fetched head. */
+  function gitAnswers(o: { head: string; origin: string; dirty?: string }): string[] {
+    const calls: string[] = [];
+    execHandles((file, args) => {
+      const call = [file, ...(args as string[])].join(' ');
+      calls.push(call);
+      if (call.includes('symbolic-ref')) return 'batch/bp-20260925';
+      if (call.includes('status --porcelain')) return o.dirty ?? '';
+      if (call === 'git rev-parse HEAD') return o.head;
+      if (call.includes('FETCH_HEAD')) return o.origin;
+      if (call === `git merge-base --is-ancestor ${o.origin} ${o.head}`) throw new Error('exit 1');
+      return '';
+    });
+    return calls;
+  }
+
+  it('#1308: sched resume --batch re-runs an unreadable gate on the branch head', async () => {
+    await parkedFixture();
+    blockOverLanded('suite-unreadable');
+    const [head, origin] = ['a'.repeat(40), 'b'.repeat(40)];
+    const calls = gitAnswers({ head, origin });
+    logs.length = 0;
+    await runSched(['sched', 'resume', '--batch', 'bp', '--project', 'test-proj', '--json']);
+    expect(calls).toContain(`git merge --ff-only ${origin}`);
+    expect(JSON.parse(logs.join(''))).toMatchObject({
+      outcome: 'resumed',
+      from: 'suite-unreadable',
+      landed: [2],
+      head: origin,
+      fast_forwarded: true,
+    });
+    const state = readState() as { batches: Array<Record<string, unknown>> };
+    expect(state.batches[0]).toMatchObject({ status: 'validating', blocked_reason: null });
+    expect(journalEvents().find((e) => e.event === 'batch-resumed')?.detail).toContain(
+      'gate on bbbbbbbbbbbb (fast-forwarded to origin)'
+    );
+  });
+
+  it('#1308: an uncommitted fix refuses the resume and leaves the batch blocked', async () => {
+    await parkedFixture();
+    blockOverLanded('suite-unreadable');
+    const head = 'a'.repeat(40);
+    const calls = gitAnswers({ head, origin: head, dirty: ' M scripts/x.sh' });
+    await expect(
+      runSched(['sched', 'resume', '--batch', 'bp', '--project', 'test-proj'])
+    ).rejects.toThrow('process.exit(1)');
+    expect(calls.some((c) => c.includes('merge'))).toBe(false);
+    expect((readState() as { batches: Array<Record<string, unknown>> }).batches[0]).toMatchObject({
+      status: 'blocked',
+      blocked_reason: 'suite-unreadable',
+    });
+  });
+
+  it('#1308: a suite-unreadable batch with nothing landed is refused before git runs', async () => {
+    await parkedFixture();
+    blockOverLanded('suite-unreadable', 'batched');
+    const calls = gitAnswers({ head: 'a'.repeat(40), origin: 'b'.repeat(40) });
+    await expect(
+      runSched(['sched', 'resume', '--batch', 'bp', '--project', 'test-proj'])
+    ).rejects.toThrow('process.exit(1)');
+    expect(calls).toEqual([]);
   });
 
   it('sched requeue refuses a member that is not parked', async () => {

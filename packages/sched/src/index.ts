@@ -247,6 +247,7 @@ export {
   waitingOnLiveGate,
   writeInFlight,
 } from './in-flight';
+export { type IntegrationSync, syncIntegrationWorktree } from './integration-sync';
 export {
   appendJsonl,
   batchOfUnit,
@@ -351,6 +352,7 @@ export {
   type RecoveryDeps,
   type RemoteMemberBranch,
   resolveFixAttempt,
+  SUITE_UNREADABLE_REASON,
   type SuiteResult,
   type SuiteRunner,
 } from './recovery';

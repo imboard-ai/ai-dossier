@@ -86,6 +86,7 @@ import {
   type BoundaryCommit,
   hasEarnedFailureEvidence,
   type MemberFootprint,
+  type MemberRange,
   memberRanges,
   parseBoundaryCommits,
   SAFE_REF_RE,
@@ -166,6 +167,7 @@ import {
   pruneMemberBranches,
   type RecoveryDeps,
   resolveFixAttempt,
+  SUITE_UNREADABLE_REASON,
   type SuiteResult,
 } from './recovery';
 import { buildSchedRunLogEntry, finalizeRunLogEntry, readDispatchLog } from './run-log';
@@ -2340,6 +2342,7 @@ function spawnTailAgent(
   // #945/#940: a RESPAWN (the previous tail exited unverified) never lands on
   // work it cannot see — preserve first, outside the store lock.
   let resumeNote: string | null = null;
+  let fixCommitsNote: string | null = null;
   if (pending) {
     const refusal = tailDispatchRefusal(before, pending);
     if (refusal !== null) {
@@ -2368,6 +2371,7 @@ function spawnTailAgent(
       }
       resumeNote = guard.instruction;
     }
+    fixCommitsNote = nonMemberCommitsNote(deps, pending);
   }
   claimAndSpawn(deps, config, batchId, 'reviewing', now, (state, slot) => {
     const batch = findBatch(state, batchId);
@@ -2391,7 +2395,7 @@ function spawnTailAgent(
     }
     const spawnSpec = resolveTierSpawn(dispatch, 'strong', batch.anchor);
     const cmd = spawnSpec.cmd;
-    const prompt =
+    const prompt = [
       buildBatchTailPrompt(
         dispatch.batchTailPrompt,
         batchId,
@@ -2400,7 +2404,12 @@ function spawnTailAgent(
         batch.worktree,
         // #887: the repo's detected merge mechanism decides detached vs attached ship.
         mechanism
-      ) + (resumeNote === null ? '' : `\n\n${resumeNote}`);
+      ),
+      fixCommitsNote,
+      resumeNote,
+    ]
+      .filter((part) => part !== null)
+      .join('\n\n');
     const logFile = batchTailLogPath(deps.store.runsDir, batchId);
     // #629: fences `handleDeadDispatchApiError`'s classification to this
     // dispatch's slice — see `spawnMember`'s identical comment.
@@ -2548,6 +2557,35 @@ function memberFootprints(deps: BatchDispatchDeps, batch: BatchEntry): MemberFoo
   });
 }
 
+/**
+ * Each member's commits on the integration branch. Commits whose `(#N)` trailer
+ * names no member of this batch are left out (#1308): an operator's or a
+ * review's fix commit (imboard's carried the anchor number) is not a member,
+ * and recording it as one makes `tailMembersRefusal` refuse the whole batch.
+ */
+function batchMemberRanges(deps: BatchDispatchDeps, batch: BatchEntry): MemberRange[] {
+  const members = findBatch(deps.store.load(), batch.id)?.members ?? batch.members;
+  return memberRanges(boundaryCommits(deps, batch)).filter((r) => members.includes(r.issue));
+}
+
+/**
+ * #1308: the tail derives its own members list from the same trailers and
+ * refuses a disagreement, so name the commits that are not a member's. Built
+ * from shas and numbers only — no commit text reaches the prompt.
+ */
+function nonMemberCommitsNote(deps: BatchDispatchDeps, batch: BatchEntry): string | null {
+  const foreign = boundaryCommits(deps, batch).filter(
+    (c) => c.issue !== null && !batch.members.includes(c.issue)
+  );
+  if (foreign.length === 0) return null;
+  const list = foreign.map((c) => `${c.sha.slice(0, 12)} (#${c.issue})`).join(', ');
+  return (
+    `These commits on the batch branch are fixes, not member boundary commits; the issue their ` +
+    `subject names is not a member of this batch: ${list}. Leave them out when you derive the ` +
+    'members list (they are not a members-mismatch), and review them as part of the combined diff.'
+  );
+}
+
 function boundaryCommits(deps: BatchDispatchDeps, batch: BatchEntry): BoundaryCommit[] {
   if (batch.worktree === null || batch.branch === null) return [];
   const out = deps.exec(
@@ -2611,8 +2649,8 @@ function runValidate(
   // same as a parseable report naming zero failures. Attribution would read
   // `suite.failing` as "nothing to attribute" and dissolve a batch that may
   // be fully green; block instead, preserving every member commit and the
-  // worktree, for an operator to inspect. `blocked` has no CLI resume verb
-  // yet — `sched abandon --batch` is today's only real exit.
+  // worktree, for an operator to inspect. `sched resume --batch` re-runs this
+  // gate once the cause is fixed (#1308).
   if (suite.readable === false) {
     deps.journal.append(
       unitEvent('suite-failed', unit(batchId), {
@@ -2620,7 +2658,7 @@ function runValidate(
       }),
       now
     );
-    const blocked = blockBatch(state, batchId, { reason: 'suite-unreadable' }, rDeps);
+    const blocked = blockBatch(state, batchId, { reason: SUITE_UNREADABLE_REASON }, rDeps);
     deps.store.withLock((s) => ({
       state: applyBatchAndIssues(s, blocked.state, batchId, [], batch.members),
       result: undefined,
@@ -3369,7 +3407,7 @@ function completeMemberGate(
   // `recordRanges` used to run `git log` INSIDE the withLock mutator, which
   // is exactly what `engine.ts`'s own "a slow git call never holds the lock"
   // invariant exists to prevent).
-  const ranges = memberRanges(boundaryCommits(deps, batch));
+  const ranges = batchMemberRanges(deps, batch);
   deps.store.withLock((s) => {
     // #629: a verified member completion is proof dispatch is healthy —
     // reset the confirmed-failure streak, mirroring the per-issue path's
@@ -3465,12 +3503,11 @@ export function resumeBlockedGate(
       ? dispatch
       : resolveProfiledDispatch(config, batch.dispatch_profile);
   if (batch.status !== 'blocked' || !batch.blocked_reason?.startsWith('gate-inconclusive:')) {
-    // #677 review: the landing-failure blocks have no resume verb (same as
-    // `suite-unreadable`) — name the actual reason and the operator path
+    // #677 review: the landing-failure blocks have no resume verb — name the actual reason and the operator path
     // instead of a bare illegal-transition error that reads like a bug.
     if (batch.status === 'blocked') {
       throw new SchedNotFoundError(
-        `Batch ${batchId} is blocked on '${batch.blocked_reason ?? '?'}', which has no gate recheck (a batch blocked over landed work — dissolve-refused / tail-blocked / members-mismatch / respawn-cap:tail — resumes via \`sched resume --batch\`, #822): inspect the batch worktree/state named in its journal, then \`sched abandon --batch ${batchId}\` if it is a dead end`
+        `Batch ${batchId} is blocked on '${batch.blocked_reason ?? '?'}', which has no gate recheck (a batch blocked over landed work — dissolve-refused / tail-blocked / members-mismatch / respawn-cap:tail / suite-unreadable — resumes via \`sched resume --batch\`, #822): inspect the batch worktree/state named in its journal, then \`sched abandon --batch ${batchId}\` if it is a dead end`
       );
     }
     throw new IllegalTransitionError('batch', batch.status, 'executing');
@@ -7005,7 +7042,7 @@ function advanceParallelBatch(
     }
     landPushRetries.delete(landRetryKey(deps, batchId, run.issue));
     // `git log` outside the lock (same invariant as `completeMemberGate`).
-    const ranges = memberRanges(boundaryCommits(deps, batch));
+    const ranges = batchMemberRanges(deps, batch);
     deps.store.withLock((s) => {
       let n = patchBatch(s, batchId, { ranges }, now);
       n = advanceMemberToValidated(n, run.issue, now);

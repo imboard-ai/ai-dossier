@@ -391,8 +391,13 @@ describe('#810: parked batch members in the status report', () => {
     expect(blockedOn('dissolve-refused:eviction-threshold-suite-red')).toContain(
       'inspect it before shipping'
     );
-    // Any other block reason gets no dissolve-refused note.
-    expect(blockedOn('suite-unreadable')).toBe('suite-unreadable');
+    // #1308: an unreadable gate is resumable over the landed members.
+    const unreadable = blockedOn('suite-unreadable');
+    expect(unreadable).toContain('read its output in the `suite-failed` journal line');
+    expect(unreadable).toContain('landed member(s) #201 are on batch/b1');
+    expect(unreadable).toContain('ai-dossier sched resume --batch b1');
+    // Any other block reason gets no note.
+    expect(blockedOn('gate-inconclusive:test.focused')).toBe('gate-inconclusive:test.focused');
   });
 });
 

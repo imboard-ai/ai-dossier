@@ -31,7 +31,7 @@ import {
   dependencyBlockers,
   runnableUnits,
 } from './readiness';
-import { DISSOLVE_REFUSED_PREFIX } from './recovery';
+import { DISSOLVE_REFUSED_PREFIX, SUITE_UNREADABLE_REASON } from './recovery';
 import { isLandedResumableBlock } from './scheduler';
 import {
   distinctEvictions,
@@ -163,7 +163,8 @@ function dissolveRefusedNote(state: SchedState, batch: BatchEntry): string {
  * #832: what an operator can do with a batch whose TAIL stage blocked — the
  * tail refused (`tail-blocked:<why>`, e.g. `members-mismatch`), the engine's
  * own pre-dispatch check refused (`members-mismatch:*`, `no-landed-members`),
- * or the tail kept exiting without a verdict (`respawn-cap:tail`). The
+ * or the tail kept exiting without a verdict (`respawn-cap:tail`) — or whose
+ * gate failed without a readable report (`suite-unreadable`, #1308). The
  * validated members are still landed on the integration branch, and
  * `sched resume --batch` (#822) re-runs the gate and the tail over them.
  */
@@ -182,9 +183,11 @@ function tailBlockNote(state: SchedState, batch: BatchEntry): string {
   const evidence =
     reason === 'respawn-cap:tail'
       ? 'the tail agent exited without a verdict every time — read its log (`sched stats --batch` names it)'
-      : reason === 'tail-dirty-worktree'
-        ? `the batch worktree ${batch.worktree ?? '?'} holds uncommitted or post-gate work from the dead tail (its content is also under the \`refs/sched-rescue/batch-${batch.id}-*\` ref, see the \`work-preserved\` journal line) — commit or discard it`
-        : `read the blocked milestone on anchor #${batch.anchor ?? '?'}`;
+      : reason === SUITE_UNREADABLE_REASON
+        ? 'the batch gate failed without a readable report — read its output in the `suite-failed` journal line; commit any fix to the integration branch'
+        : reason === 'tail-dirty-worktree'
+          ? `the batch worktree ${batch.worktree ?? '?'} holds uncommitted or post-gate work from the dead tail (its content is also under the \`refs/sched-rescue/batch-${batch.id}-*\` ref, see the \`work-preserved\` journal line) — commit or discard it`
+          : `read the blocked milestone on anchor #${batch.anchor ?? '?'}`;
   return (
     `; ${evidence}; landed member(s) ${list} are on ${branch} — fix the cause, then ` +
     `\`ai-dossier sched resume --batch ${batch.id}\` (re-runs the gate and the tail over them, #822) ` +

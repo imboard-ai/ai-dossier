@@ -64,6 +64,7 @@ import {
   formatBatchStatus,
   GIT_OID_RE,
   IllegalTransitionError,
+  type IntegrationSync,
   inFlightDir,
   installEngineExitLogging,
   isLandedResumableBlock,
@@ -103,12 +104,14 @@ import {
   SAFE_REF_RE,
   SchedNotFoundError,
   SchedStore,
+  SUITE_UNREADABLE_REASON,
   schedStateDir,
   schedTelemetryEnabled,
   setPaused,
   slotsForBatch,
   stopBatch,
   stopIssue,
+  syncIntegrationWorktree,
   TEARDOWN_TIMEOUT_MS,
   TIER_ORDER,
   tick,
@@ -706,15 +709,7 @@ function renderReport(report: StatusReport, staleness?: EngineStalenessCheck): s
   }
   lines.push(
     report.blocked.length > 0
-      ? report.blocked
-          .map(
-            (b) =>
-              `#${b.issue} [${b.status}] — ${b.reason}` +
-              (b.reason === 'suite-unreadable'
-                ? '; current exit: sched abandon --batch <batch-id> (dissolves the batch and requeues its members as full-cycle work)'
-                : '')
-          )
-          .join('\n')
+      ? report.blocked.map((b) => `#${b.issue} [${b.status}] — ${b.reason}`).join('\n')
       : '(none)'
   );
   lines.push('');
@@ -1714,7 +1709,7 @@ function registerStatusSubcommand(cmd: Command): void {
 }
 
 interface PauseResumeOptions extends SchedOptions {
-  /** Resume-only: a batch id blocked on `gate-inconclusive:<cap>` (#583 — re-run that gate for its current member) or over landed work (`dissolve-refused:*` / `tail-blocked:*` / `members-mismatch:*` / `respawn-cap:tail`, #822 → `resumeLandedBatch`), instead of the global pause toggle. */
+  /** Resume-only: a batch id blocked on `gate-inconclusive:<cap>` (#583 — re-run that gate for its current member) or over landed work (`dissolve-refused:*` / `tail-blocked:*` / `members-mismatch:*` / `respawn-cap:tail`, #822; `suite-unreadable`, #1308 → `resumeLandedBatch`), instead of the global pause toggle. */
   batch?: string;
 }
 
@@ -1802,7 +1797,9 @@ function resumeBatchGate(opts: PauseResumeOptions): void {
 /**
  * `sched resume --batch <id>` for a batch blocked over landed work (#822):
  * `blocked → validating`; the running engine's next tick re-runs the gate and
- * then the tail over the landed members only.
+ * then the tail over the landed members only. A `suite-unreadable` batch
+ * (#1308) first has its worktree brought to the integration branch's head, so
+ * the gate judges the operator's fix wherever it was pushed from.
  */
 function resumeLandedBatchCommand(store: SchedStore, opts: PauseResumeOptions): void {
   try {
@@ -1818,14 +1815,34 @@ function resumeLandedBatchCommand(store: SchedStore, opts: PauseResumeOptions): 
     if (batch?.dispatch_profile) {
       resolveProfiledDispatch(store.loadConfig(), batch.dispatch_profile);
     }
+    let sync: IntegrationSync | null = null;
+    if (batch?.blocked_reason === SUITE_UNREADABLE_REASON) {
+      // Every other refusal first, so a refused resume never moves the worktree.
+      // Git runs outside the store lock.
+      resumeLandedBatch(store.load(), batch.id);
+      sync = syncIntegrationWorktree(createExecFn(TEARDOWN_TIMEOUT_MS), batch);
+      if (!sync.originChecked) {
+        process.stderr.write(
+          `⚠ sched resume --batch: could not fetch origin/${batch.branch} — the gate runs on the worktree's own head ${sync.head.slice(0, 12)}\n`
+        );
+      }
+    }
     const resumed = store.withLock((state) => {
       const r = resumeLandedBatch(state, opts.batch as string);
       return { state: r.state, result: r };
     });
+    const gateHead =
+      sync === null
+        ? ''
+        : `; gate on ${sync.head.slice(0, 12)}${sync.fastForwarded ? ' (fast-forwarded to origin)' : ''}`;
+    const pending =
+      resumed.pending.length > 0
+        ? `; member(s) ${resumed.pending.map((m) => `#${m}`).join(', ')} have not run yet and are dispatched once the gate is green`
+        : '';
     new Journal(store.dir).append(
       unitEvent('batch-resumed', `batch:${opts.batch}`, {
         reason: resumed.reason,
-        detail: `landed=${resumed.landed.join(',')} — gate + tail re-run over the landed members${resumed.clearedExits > 0 ? `; cleared ${resumed.clearedExits} counted tail exit(s)` : ''}`,
+        detail: `landed=${resumed.landed.join(',')} — gate + tail re-run over the landed members${gateHead}${pending}${resumed.clearedExits > 0 ? `; cleared ${resumed.clearedExits} counted tail exit(s)` : ''}`,
       })
     );
     if (opts.json) {
@@ -1835,12 +1852,14 @@ function resumeLandedBatchCommand(store: SchedStore, opts: PauseResumeOptions): 
           outcome: 'resumed',
           from: resumed.reason,
           landed: resumed.landed,
+          pending: resumed.pending,
+          ...(sync === null ? {} : { head: sync.head, fast_forwarded: sync.fastForwarded }),
         })
       );
       return;
     }
     console.log(
-      `▶ Batch ${opts.batch} resumed from '${resumed.reason}' — the next engine tick re-runs the batch gate, then the tail over landed member(s) ${resumed.landed.map((m) => `#${m}`).join(', ')}.`
+      `▶ Batch ${opts.batch} resumed from '${resumed.reason}' — the next engine tick re-runs the batch gate, then the tail over landed member(s) ${resumed.landed.map((m) => `#${m}`).join(', ')}${gateHead}${pending}.`
     );
   } catch (err) {
     handleKnownError(err);
@@ -1853,14 +1872,14 @@ function registerPauseResumeSubcommand(cmd: Command, pause: boolean): void {
     .description(
       pause
         ? 'Prevent every new agent process, including recovery takeovers; live agents keep running'
-        : 'Resume making new slot assignments; with --batch <id>, recover agent-unkillable after agent exit, recheck an inconclusive gate, or re-run the gate + tail over landed work'
+        : 'Resume making new slot assignments; with --batch <id>, recover agent-unkillable after agent exit, recheck an inconclusive gate, or re-run the gate + tail over landed work (including after a suite-unreadable gate)'
     )
     .option('--project <slug>', 'Project slug (default: owner-repo of the current directory)')
     .option('--json', 'Output the result as JSON');
   if (!pause) {
     sub.option(
       '--batch <id>',
-      'Batch id blocked on agent-unkillable (resume once agents are dead), gate-inconclusive:<cap>, or over landed work'
+      'Batch id blocked on agent-unkillable (resume once agents are dead), gate-inconclusive:<cap>, suite-unreadable, or over landed work'
     );
   }
   sub.action((opts: PauseResumeOptions) => {
