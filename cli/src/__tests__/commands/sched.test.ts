@@ -43,6 +43,13 @@ vi.mock('node:child_process', async (importOriginal) => {
 // rather than relying on real disk under the stubbed home (unlike the sched
 // package's own state, which resolves `os.homedir()` fresh per call).
 vi.mock('../../run-log');
+// #1300: `sched start` probes the engine's own gh through the async
+// `execFile`, which this file mocks to a no-op that never calls back. The
+// probe has its own tests (sched-blind*.test.ts); here it reports sighted.
+vi.mock('../../sched-blind', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../sched-blind')>();
+  return { ...actual, probeGhAuth: vi.fn(async () => ({ ok: true, ghPath: null })) };
+});
 // `engine-version.ts`'s own cache dir is the same "computed once at import
 // time from os.homedir()" shape (#537) — mock `checkEngineStaleness`
 // directly (like `run-log`) rather than fighting the real path under the

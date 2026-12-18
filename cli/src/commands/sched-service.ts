@@ -21,7 +21,7 @@ import {
 import type { Command } from 'commander';
 import { fail } from '../helpers';
 import { createAlertNotifier, parseAlertIssue } from '../sched-alert';
-import { blindStatusLine, readBlindState } from '../sched-blind';
+import { blindStatusLine, currentBlindState, readBlindState } from '../sched-blind';
 import { ensureRunning, setEnsureDisabled } from '../sched-ensure';
 import {
   defaultUnitDir,
@@ -282,14 +282,14 @@ export function registerSchedServiceCommands(sched: Command): void {
       const status = serviceStatus(project, serviceIo(opts));
       const lease = new SchedStore(schedStateDir(project)).engineLeaseStatus();
       // #1300: a blind engine heartbeats like a healthy one — say so first.
-      const blind = readBlindState(schedStateDir(project));
+      const blind = currentBlindState(readBlindState(schedStateDir(project)), lease);
       if (opts.json) {
         console.log(
           JSON.stringify(
             {
               ...status,
               engine_lease: lease,
-              engine_blind: blind?.status === 'blind' ? blind : null,
+              engine_blind: blind,
             },
             null,
             2

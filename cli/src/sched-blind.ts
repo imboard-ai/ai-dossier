@@ -15,7 +15,7 @@
  * has value.
  */
 
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { AlertNotifier, Journal } from '@ai-dossier/sched';
@@ -30,8 +30,17 @@ export function blindRecheckMs(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env[BLIND_RECHECK_ENV]);
   return Number.isInteger(n) && n > 0 ? n : BLIND_RECHECK_MS;
 }
-/** The probe is one small API call — a hung `gh` must not stall a tick for long. */
-export const BLIND_PROBE_TIMEOUT_MS = 20_000;
+/**
+ * `off` disables the probe entirely — for a project with no GitHub remote, or
+ * a test harness exercising something else. Never the default.
+ */
+export const BLIND_CHECK_ENV = 'DOSSIER_SCHED_BLIND_CHECK';
+
+export function blindCheckEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[BLIND_CHECK_ENV]?.toLowerCase() !== 'off';
+}
+/** The probe is one small API call; it runs async, so a hung `gh` never blocks the event loop. */
+export const BLIND_PROBE_TIMEOUT_MS = 15_000;
 const STDERR_TAIL_CHARS = 400;
 
 export type BlindReason =
@@ -43,7 +52,13 @@ export type BlindReason =
 
 export type GhProbeResult =
   | { ok: true; ghPath: string | null }
-  | { ok: false; reason: BlindReason; ghPath: string | null; stderrTail: string };
+  | { ok: false; reason: BlindReason; ghPath: string | null; stderrTail: string }
+  /**
+   * The probe proved nothing — `gh` was killed by a signal it did not get from
+   * our own timeout (e.g. `systemctl stop` signalling the whole cgroup). The
+   * monitor keeps its current state instead of flipping to blind.
+   */
+  | { ok: 'inconclusive'; ghPath: string | null; detail: string };
 
 export interface BlindState {
   status: 'blind' | 'sighted';
@@ -94,45 +109,116 @@ export function stderrTail(stderr: string): string {
   return trimmed.length > STDERR_TAIL_CHARS ? `…${trimmed.slice(-STDERR_TAIL_CHARS)}` : trimmed;
 }
 
+/** What one `gh` run reported — the seam tests inject instead of a real process. */
+export interface GhRunOutcome {
+  /** Exit code; null when killed by a signal. */
+  code: number | null;
+  signal: string | null;
+  stderr: string;
+  /** True only when OUR timeout killed it. */
+  timedOut: boolean;
+  /** Spawn-level failure code (`ENOENT`, `EACCES`, …). */
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export type GhRunner = (
+  file: string,
+  args: string[],
+  opts: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal }
+) => Promise<GhRunOutcome>;
+
+const execFileRunner: GhRunner = (file, args, opts) =>
+  new Promise((resolve) => {
+    execFile(
+      file,
+      args,
+      {
+        cwd: opts.cwd,
+        env: opts.env,
+        encoding: 'utf8',
+        timeout: opts.timeoutMs,
+        // A gh that ignores SIGTERM must not outlive the timeout.
+        killSignal: 'SIGKILL',
+        maxBuffer: 1024 * 1024,
+        ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+      },
+      (error, _stdout, stderr) => {
+        if (error === null) {
+          resolve({ code: 0, signal: null, stderr: String(stderr ?? ''), timedOut: false });
+          return;
+        }
+        const e = error as NodeJS.ErrnoException & {
+          code?: number | string;
+          killed?: boolean;
+          signal?: string | null;
+        };
+        resolve({
+          code: typeof e.code === 'number' ? e.code : null,
+          signal: e.signal ?? null,
+          stderr: String(stderr ?? ''),
+          // execFile sets `killed` only when it sent the kill itself (the timeout).
+          timedOut: e.killed === true,
+          ...(typeof e.code === 'string' ? { errorCode: e.code } : {}),
+          errorMessage: e.message,
+        });
+      }
+    );
+  });
+
 export interface GhProbeOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
-  /** Injectable for tests — defaults to `spawnSync`. */
-  spawn?: typeof spawnSync;
+  /**
+   * `owner/name` when already known — probed explicitly. Otherwise the
+   * `{owner}/{repo}` placeholders, which `gh` fills from the cwd's git remote
+   * WITHOUT the network: the probe works exactly when `gh repo view` (and so
+   * `resolveProjectRepo`) cannot.
+   */
+  repo?: string;
+  /** Aborts an in-flight probe (engine exit) — the result is inconclusive. */
+  signal?: AbortSignal;
+  /** Injectable for tests — defaults to an async `execFile`. */
+  run?: GhRunner;
 }
 
-/**
- * `gh api repos/{owner}/{repo}` with the engine's own environment. `gh` fills
- * the placeholders from the cwd's git remote without the network, so the probe
- * works exactly when `gh repo view` (and so `resolveProjectRepo`) cannot.
- */
-export function probeGhAuth(opts: GhProbeOptions = {}): GhProbeResult {
+/** `gh api repos/<repo>` with the engine's own environment, async (never blocks a tick). */
+export async function probeGhAuth(opts: GhProbeOptions = {}): Promise<GhProbeResult> {
   const env = opts.env ?? process.env;
   const ghPath = resolveGhPath(env.PATH);
   if (ghPath === null) {
     return { ok: false, reason: 'gh-not-found', ghPath, stderrTail: 'no gh on PATH' };
   }
-  const run = opts.spawn ?? spawnSync;
-  const res = run(ghPath, ['api', 'repos/{owner}/{repo}', '--silent'], {
+  const run = opts.run ?? execFileRunner;
+  const res = await run(ghPath, ['api', `repos/${opts.repo ?? '{owner}/{repo}'}`, '--silent'], {
     cwd: opts.cwd,
     env,
-    encoding: 'utf8',
-    stdio: ['ignore', 'ignore', 'pipe'],
-    timeout: opts.timeoutMs ?? BLIND_PROBE_TIMEOUT_MS,
+    timeoutMs: opts.timeoutMs ?? BLIND_PROBE_TIMEOUT_MS,
+    ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
   });
-  if (res.status === 0) return { ok: true, ghPath };
-  const stderr = String(res.stderr ?? '');
-  const err = res.error as NodeJS.ErrnoException | undefined;
-  const timedOut = err?.code === 'ETIMEDOUT' || res.signal === 'SIGTERM';
-  if (err?.code === 'ENOENT') {
-    return { ok: false, reason: 'gh-not-found', ghPath, stderrTail: err.message };
+  if (res.code === 0) return { ok: true, ghPath };
+  if (res.errorCode === 'ABORT_ERR' || opts.signal?.aborted) {
+    return { ok: 'inconclusive', ghPath, detail: 'probe aborted (engine stopping)' };
+  }
+  if (res.errorCode === 'ENOENT' || res.errorCode === 'EACCES') {
+    return {
+      ok: false,
+      reason: 'gh-not-found',
+      ghPath,
+      stderrTail: res.errorMessage ?? res.errorCode,
+    };
+  }
+  if (!res.timedOut && res.signal !== null) {
+    return { ok: 'inconclusive', ghPath, detail: `gh killed by ${res.signal}` };
   }
   return {
     ok: false,
-    reason: classifyGhFailure(stderr, { timedOut }),
+    reason: classifyGhFailure(res.stderr, { timedOut: res.timedOut }),
     ghPath,
-    stderrTail: stderrTail(stderr || err?.message || `exit ${res.status ?? res.signal}`),
+    stderrTail: stderrTail(
+      res.stderr || res.errorMessage || `exit ${res.code ?? res.signal ?? 'unknown'}`
+    ),
   };
 }
 
@@ -170,6 +256,25 @@ const REASON_TEXT: Record<BlindReason, string> = {
   'gh-timeout': 'gh timed out',
   'gh-api-failed': 'gh api failed',
 };
+
+/**
+ * The blind state `sched status` / `sched service status` should report: the
+ * recorded state only while it describes a running engine — the live lease
+ * holder's own record, or one probed within two recheck intervals (a `--once`
+ * timer engine holds no lease between runs). A blind engine that stopped or
+ * died must not leave a BLIND line behind forever; the stale lease reports that.
+ */
+export function currentBlindState(
+  state: BlindState | null,
+  lease: { pid: number; alive: boolean } | null,
+  now: Date = new Date(),
+  recheckMs: number = blindRecheckMs()
+): BlindState | null {
+  if (state === null || state.status !== 'blind') return null;
+  if (lease?.alive === true && lease.pid === state.pid) return state;
+  const age = now.getTime() - Date.parse(state.checked_at);
+  return Number.isFinite(age) && age <= 2 * recheckMs ? state : null;
+}
 
 /** The top line `sched status` / `sched service status` print while blind; null when sighted/unknown. */
 export function blindStatusLine(state: BlindState | null): string | null {
@@ -214,7 +319,7 @@ function fileSize(file: string): number {
 export interface BlindMonitorOptions {
   stateDir: string;
   journal: Pick<Journal, 'append'>;
-  probe: () => GhProbeResult;
+  probe: () => Promise<GhProbeResult>;
   notify?: AlertNotifier;
   now?: () => Date;
   recheckMs?: number;
@@ -223,13 +328,14 @@ export interface BlindMonitorOptions {
 
 export interface BlindMonitor {
   /** Probe unconditionally (engine start). */
-  preflight(): BlindState;
+  preflight(): Promise<BlindState | null>;
   /**
    * After a tick: probe when the recheck interval elapsed, or — while sighted —
-   * when this tick journaled a `ground-truth-unreachable`. Returns the state
-   * when a probe ran, else null.
+   * when this tick journaled a `ground-truth-unreachable`. Each such tick opens
+   * a unit's unreachable streak (the engine dedups the event per streak), so
+   * this stays a handful of probes. Returns the state when a probe ran, else null.
    */
-  afterTick(tickJournal?: string): BlindState | null;
+  afterTick(tickJournal?: string): Promise<BlindState | null>;
   current(): BlindState | null;
 }
 
@@ -237,24 +343,33 @@ export function createBlindMonitor(opts: BlindMonitorOptions): BlindMonitor {
   const now = opts.now ?? (() => new Date());
   const recheckMs = opts.recheckMs ?? blindRecheckMs();
   const pid = opts.pid ?? process.pid;
-  // The persisted state carries across restarts and `--once` runs: a restart
-  // while still blind must not journal (or alert) a second `engine-blind`.
+  // The persisted state carries across restarts and `--once` runs: rechecks
+  // while still blind never journal (or alert) a second `engine-blind`. A NEW
+  // engine process (different pid) still announces it once at its start, so
+  // the journal after each `engine-started` says whether that engine is blind.
   let state = readBlindState(opts.stateDir);
 
-  const check = (): BlindState => {
+  const check = async (atStart: boolean): Promise<BlindState | null> => {
+    const res = await opts.probe();
     const at = now();
     const iso = at.toISOString();
-    const res = opts.probe();
-    const wasBlind = state?.status === 'blind';
+    if (res.ok === 'inconclusive') {
+      process.stderr.write(`⚠ sched: engine-blind probe inconclusive (${res.detail})\n`);
+      return state;
+    }
+    // A `--once` timer engine is a new pid every run: only a START announces a
+    // carried-over blind state, so cron runs never journal it per run.
+    const carried = atStart && state?.status === 'blind' && state.pid !== pid;
+    const wasBlind = state?.status === 'blind' && !carried;
     if (res.ok) {
       state = {
         status: 'sighted',
-        since: wasBlind || state === null ? iso : state.since,
+        since: wasBlind || carried || state === null ? iso : state.since,
         checked_at: iso,
         gh_path: res.ghPath,
         pid,
       };
-      if (wasBlind) {
+      if (wasBlind || carried) {
         opts.journal.append(
           {
             event: 'engine-sighted',
@@ -268,7 +383,7 @@ export function createBlindMonitor(opts: BlindMonitorOptions): BlindMonitor {
     } else {
       state = {
         status: 'blind',
-        since: wasBlind && state !== null ? state.since : iso,
+        since: (wasBlind || carried) && state !== null ? state.since : iso,
         checked_at: iso,
         gh_path: res.ghPath,
         reason: res.reason,
@@ -281,7 +396,9 @@ export function createBlindMonitor(opts: BlindMonitorOptions): BlindMonitor {
             event: 'engine-blind',
             reason: res.reason,
             gh_path: res.ghPath,
-            detail: res.stderrTail,
+            detail: carried
+              ? `still blind since ${state.since}: ${res.stderrTail}`
+              : res.stderrTail,
           },
           at
         );
@@ -302,13 +419,13 @@ export function createBlindMonitor(opts: BlindMonitorOptions): BlindMonitor {
   };
 
   return {
-    preflight: check,
-    afterTick(tickJournal = '') {
+    preflight: () => check(true),
+    async afterTick(tickJournal = '') {
       const last = state === null ? Number.NaN : Date.parse(state.checked_at);
       const due = !Number.isFinite(last) || now().getTime() - last >= recheckMs;
       const unreachableOnset =
         state?.status !== 'blind' && tickJournal.includes('"event":"ground-truth-unreachable"');
-      return due || unreachableOnset ? check() : null;
+      return due || unreachableOnset ? check(false) : null;
     },
     current: () => state,
   };
