@@ -44,12 +44,14 @@ import {
   type BatchSuiteContext,
   type FailingTest,
   isReadableVitestReport,
+  type Journal,
   parseVitestJson,
   type SchedConfig,
   type SuiteResult,
 } from '@ai-dossier/sched';
 import { readPoolFileConfig, resolveProjectDir } from '@ai-dossier/worktree-pool';
 import { envelopeFields, spawnCapRun } from './cap-envelope';
+import type { GateJournal } from './cap-run-tracked';
 import { type CapabilityManifest, loadCapabilityManifest, timeoutReasonSpent } from './capability';
 import { canPark, parkForStop, stopRequested } from './engine-stop-control';
 
@@ -247,7 +249,8 @@ function runCapabilitySuite(
   worktree: string,
   capabilityTimeoutMs: number,
   env?: NodeJS.ProcessEnv,
-  inFlightDir?: string
+  inFlightDir?: string,
+  gate?: GateJournal
 ): RunOutcome | 'unavailable' {
   const source = `cap run ${capabilityId}`;
   const start = Date.now();
@@ -261,6 +264,7 @@ function runCapabilitySuite(
     timeoutMs: capabilityTimeoutMs + CAP_RUN_SETUP_GRACE_MS,
     env,
     ...(inFlightDir !== undefined ? { inFlightDir } : {}),
+    ...(gate !== undefined ? { gate } : {}),
   });
   const { spawned } = run;
   if (spawned.error && !run.exitedWithVerdict) {
@@ -418,6 +422,8 @@ export function createBatchSuiteRunner(
     timeoutMs?: number;
     /** #1233: track engine gates in the sched state's in-flight registry (adopt, never duplicate). */
     inFlightDir?: string;
+    /** #1303: journal the gate's lifecycle. The suite's result is never reused. */
+    journal?: Pick<Journal, 'append'>;
   } = {}
 ): (worktree: string, ctx?: BatchSuiteContext) => SuiteResult {
   const defaultTimeoutMs = opts.timeoutMs ?? BATCH_SUITE_TIMEOUT_MS;
@@ -427,6 +433,10 @@ export function createBatchSuiteRunner(
     const config = typeof configSource === 'function' ? configSource() : configSource;
     const manifest = tryLoadManifest(worktree);
     const env = suiteEnv(ctx);
+    const gate: GateJournal | undefined =
+      opts.journal !== undefined
+        ? { journal: opts.journal, ...(ctx !== undefined ? { unit: `batch:${ctx.batchId}` } : {}) }
+        : undefined;
     let primary: RunOutcome;
     // Tier 0 (#777): only attempted when the manifest DECLARES an active
     // gate.batch — a repo without one pays exactly the pre-#777 spawns.
@@ -437,7 +447,8 @@ export function createBatchSuiteRunner(
         worktree,
         capabilityTimeout(manifest, BATCH_GATE_CAPABILITY, defaultTimeoutMs),
         env,
-        opts.inFlightDir
+        opts.inFlightDir,
+        gate
       );
       // #793: the manifest declares the batch gate active but the capability
       // layer cannot see it (older `ai-dossier` on PATH, stale shadow copy).
@@ -461,7 +472,8 @@ export function createBatchSuiteRunner(
         worktree,
         capabilityTimeout(manifest, FULL_SUITE_CAPABILITY, defaultTimeoutMs),
         env,
-        opts.inFlightDir
+        opts.inFlightDir,
+        gate
       );
     }
     if (cap !== 'unavailable') {

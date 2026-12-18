@@ -190,6 +190,14 @@ export {
   takeoverLabelFor,
 } from './fence';
 export {
+  findGateCheckpoint,
+  GATE_JOURNAL_TAIL_BYTES,
+  GATE_RESULT_MAX_AGE_MS,
+  type GateCheckpointLookup,
+  type GateCheckpointQuery,
+  readGateEvents,
+} from './gate-checkpoint';
+export {
   type BatchPrCandidateVerdict,
   type BatchPrCheck,
   batchPhaseBlockedReason,
@@ -486,6 +494,7 @@ export {
   type FailureEvidence,
   FIX_ATTEMPT_TIER,
   type FixAttemptRecord,
+  type GateIdentity,
   IllegalTransitionError,
   type IssueStatus,
   JOURNAL_DEDUP_REANNOUNCE_TICKS,

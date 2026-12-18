@@ -39,7 +39,13 @@ const WORKER = path.join(here, 'fixtures', 'graceful-stop-worker.cjs');
 const CLI_DIST = path.resolve(here, '../../dist');
 const CLI_SRC = path.resolve(here, '..');
 /** Built modules the real-process tests load, with their sources (freshness check). */
-const BUILT = ['engine-stop-control', 'cap-run-tracked', 'sched-tick-runner'];
+const BUILT = [
+  'engine-stop-control',
+  'cap-run-tracked',
+  'sched-tick-runner',
+  'gate-checkpoint',
+  'gate-identity',
+];
 
 /** Waits for a child engine / worker to reach a state (generous for a loaded CI box). */
 const READY_TIMEOUT_MS = 15_000;
@@ -131,10 +137,14 @@ describe.skipIf(process.platform === 'win32')('graceful stop (#1301, real proces
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  function startEngine() {
+  function startEngine(extraEnv: NodeJS.ProcessEnv = {}) {
     const child = spawn(process.execPath, [ENGINE, stateDir, worktree, CLI_DIST], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` },
+      env: {
+        ...process.env,
+        PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+        ...extraEnv,
+      },
     });
     children.push(child);
     let out = '';
@@ -225,6 +235,79 @@ describe.skipIf(process.platform === 'win32')('graceful stop (#1301, real proces
         .filter((e) => e.event === 'engine-exit' && e.pid === second.child.pid);
       expect(secondExits.map((e) => e.reason)).toEqual(['signal:SIGTERM']);
       expect(second.output()).toContain('stopped'); // the loop returned: the normal path
+    },
+    REAL_PROCESS_TEST_TIMEOUT_MS
+  );
+
+  /** #1303: one engine stopped between the two verification steps, then a second one. */
+  async function restartBetweenSteps(whileDown: () => void) {
+    writeFakeCli(binDir, launches); // gates finish at once
+    const manifest = path.join(worktree, '.dossier', 'automation', 'manifest.yaml');
+    fs.mkdirSync(path.dirname(manifest), { recursive: true });
+    fs.writeFileSync(
+      manifest,
+      [
+        'version: 1',
+        'capabilities:',
+        '  typecheck.run:',
+        '    command: make typecheck',
+        '  test.focused:',
+        '    command: make test',
+        '',
+      ].join('\n')
+    );
+    const GATE_CTX = JSON.stringify({
+      batchId: 'b1',
+      integrationRef: 'batch/b1',
+      forkPoint: 'f'.repeat(40),
+      issue: 42,
+      resumable: true,
+    });
+    const first = startEngine({ GATE_CTX, STOP_BETWEEN_GATES: '1' });
+    expect(await first.exited, first.output()).toEqual({ code: 0, signal: null });
+    // The first engine consumed typecheck.run and left nothing in flight to adopt.
+    expect(readLines(launches)).toEqual(['typecheck.run']);
+    expect(listInFlight(inFlightDir(stateDir))).toEqual([]);
+
+    whileDown();
+    const second = startEngine({ GATE_CTX });
+    await vi
+      .waitUntil(() => /tick 1 \[/.test(second.output()), {
+        timeout: READY_TIMEOUT_MS,
+        interval: POLL_MS,
+      })
+      .catch(() => {
+        throw new Error(`second engine never finished its tick: ${second.output()}`);
+      });
+    expect(second.output()).toContain('tick 1 [typecheck.run:ok test.focused:ok]');
+    second.child.kill('SIGTERM');
+    await second.exited;
+    const gates = new Journal(stateDir).read().filter((e) => e.event.startsWith('gate-'));
+    return gates.map((e) => `${e.event} ${e.capability}`);
+  }
+
+  it(
+    '#1303: a restart between the steps resumes at the first step without a result',
+    async () => {
+      const gates = await restartBetweenSteps(() => {});
+      expect(readLines(launches)).toEqual(['typecheck.run', 'test.focused']);
+      expect(gates).toEqual([
+        'gate-launched typecheck.run',
+        'gate-finished typecheck.run',
+        'gate-reused typecheck.run',
+        'gate-launched test.focused',
+        'gate-finished test.focused',
+      ]);
+    },
+    REAL_PROCESS_TEST_TIMEOUT_MS
+  );
+
+  it(
+    '#1303: a new HEAD while the engine was down re-runs the completed step',
+    async () => {
+      const gates = await restartBetweenSteps(() => initRepo(worktree)); // adds a commit
+      expect(readLines(launches)).toEqual(['typecheck.run', 'typecheck.run', 'test.focused']);
+      expect(gates).not.toContain('gate-reused typecheck.run');
     },
     REAL_PROCESS_TEST_TIMEOUT_MS
   );

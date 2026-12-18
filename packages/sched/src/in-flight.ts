@@ -28,6 +28,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { procStartTime, procStatFields } from './dispatch';
 import { writeAtomic } from './persist';
+import type { GateIdentity } from './types';
 
 export const IN_FLIGHT_DIR = 'in-flight';
 
@@ -66,6 +67,11 @@ export interface InFlightCapRun {
   run_dir: string;
   /** `git rev-parse HEAD` of `cwd` at launch — a finished verdict is only adopted for the same HEAD. */
   head: string | null;
+  /** #1303: the rest of what the gate judges, at launch. Absent on older records. */
+  tree?: GateIdentity['tree'];
+  command_hash?: GateIdentity['command_hash'];
+  /** #1303: hash of the batch variables the gate was launched with. */
+  context_hash?: string | null;
 }
 
 export interface InFlightListing {
@@ -135,6 +141,9 @@ function parseRecord(raw: unknown, dir: string): InFlightCapRun | null {
     ...(typeof r.waiter_pid === 'number' ? { waiter_pid: r.waiter_pid } : {}),
     run_dir: runDir,
     head: typeof r.head === 'string' ? r.head : null,
+    ...(typeof r.tree === 'string' ? { tree: r.tree } : {}),
+    ...(typeof r.command_hash === 'string' ? { command_hash: r.command_hash } : {}),
+    ...(typeof r.context_hash === 'string' ? { context_hash: r.context_hash } : {}),
   };
 }
 

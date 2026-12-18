@@ -138,6 +138,7 @@ import {
   formatEngineStaleWarning,
   readReexecTargetVersions,
 } from '../engine-version';
+import { gateJournalFor, reuseRecordedGate } from '../gate-checkpoint';
 import {
   isIssueNumber,
   parseGhJson,
@@ -269,14 +270,31 @@ export function createBatchCapabilityRunner(opts?: {
   timeoutMs?: number;
   /** #1233: track the gate in the sched state's in-flight registry (adopt, never duplicate). */
   inFlightDir?: string;
+  /** #1303: journals each gate's lifecycle and, for the live member gate, reuses a recorded pass. */
+  journal?: Pick<Journal, 'append' | 'filePath'>;
 }): (worktree: string, capabilityId: string, ctx?: CapabilityGateContext) => CapabilityGateResult {
   const timeoutMs = opts?.timeoutMs ?? BATCH_SUITE_TIMEOUT_MS;
   const inFlightDir = opts?.inFlightDir;
+  const journal = opts?.journal;
   return (worktree, capabilityId, ctx) => {
+    let launchDetail: string | undefined;
+    if (inFlightDir !== undefined && journal !== undefined) {
+      const reuse = reuseRecordedGate(worktree, capabilityId, ctx, { inFlightDir, journal });
+      if ('result' in reuse) return reuse.result;
+      if (reuse.miss !== null) launchDetail = `recorded result not reusable: ${reuse.miss}`;
+    }
     const run = spawnCapRun(capabilityId, worktree, {
       timeoutMs,
       env: batchCapabilityEnv(ctx),
       ...(inFlightDir !== undefined ? { inFlightDir } : {}),
+      ...(journal !== undefined
+        ? {
+            gate: {
+              ...gateJournalFor(journal, ctx),
+              ...(launchDetail !== undefined ? { launchDetail } : {}),
+            },
+          }
+        : {}),
     });
     const result = run.spawned;
     // Captured subprocess output — the evidence fallback on every path below.
@@ -1764,9 +1782,10 @@ function resumeBatchGate(opts: PauseResumeOptions): void {
   } catch (err) {
     handleKnownError(err);
   }
+  const journal = new Journal(store.dir);
   const deps: BatchDispatchDeps = {
     store,
-    journal: new Journal(store.dir),
+    journal,
     groundTruth: createExecGroundTruth(undefined, { repoDir: process.cwd() }),
     spawnDeps: createSpawnDeps(process.cwd()),
     now: () => new Date(),
@@ -1778,8 +1797,8 @@ function resumeBatchGate(opts: PauseResumeOptions): void {
         ),
     }),
     // #1233: adopt (never duplicate) a gate the engine already has in flight here.
-    runSuite: createBatchSuiteRunner(config, { inFlightDir: inFlightDir(store.dir) }),
-    runCapability: createBatchCapabilityRunner({ inFlightDir: inFlightDir(store.dir) }),
+    runSuite: createBatchSuiteRunner(config, { inFlightDir: inFlightDir(store.dir), journal }),
+    runCapability: createBatchCapabilityRunner({ inFlightDir: inFlightDir(store.dir), journal }),
   };
   try {
     const result = resumeBlockedGate(
@@ -2900,8 +2919,11 @@ export function buildEngineDeps(opts: {
     }),
     // One config per tick: the suite runner reads the snapshot the tick started with.
     // #1233: engine gates are tracked in the in-flight registry (adopted, never duplicated).
-    runBatchSuite: createBatchSuiteRunner(getTickConfig, { inFlightDir: gatesInFlightDir }),
-    runBatchCapability: createBatchCapabilityRunner({ inFlightDir: gatesInFlightDir }),
+    runBatchSuite: createBatchSuiteRunner(getTickConfig, {
+      inFlightDir: gatesInFlightDir,
+      journal,
+    }),
+    runBatchCapability: createBatchCapabilityRunner({ inFlightDir: gatesInFlightDir, journal }),
   };
 }
 

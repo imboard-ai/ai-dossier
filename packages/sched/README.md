@@ -567,6 +567,33 @@ journaled, printed to stderr, and posted as a comment when a tracking issue is g
   host process reapers) and list the gates recorded in `<state>/in-flight/`
   (`describeInFlight`), which the next engine adopts instead of relaunching.
 
+### Gate lifecycle and verification checkpoints (#1303)
+
+Every tracked gate (the batch gate, the member gate, batch-setup's `worktree.prepare`) writes its
+life to `events.jsonl`:
+
+| Event | Meaning |
+|-------|---------|
+| `gate-launched` | started and recorded in `<state>/in-flight/`; `detail` says why a recorded result was not reused, if there was one |
+| `gate-untracked` | started, but the in-flight record could not be written |
+| `gate-adopted` | a gate another engine launched was taken over; `reason` is `live` or `finished` |
+| `gate-discarded` | such a gate was not used; `reason` is `dead`, `expired`, `head-changed`, `head-unknown`, `tree-changed` or `command-changed` |
+| `gate-finished` | the verdict, in `outcome` (`no-verdict` when the gate died or its envelope was not trusted) |
+| `gate-timeout` | killed at its budget |
+| `gate-reused` | a member verification step was not run, because the same step already passed on the same state |
+
+Each carries `capability`, `cwd`, `pid`, `launcher_pid`, `started_at` and `head`, plus `unit` and
+`issue` when known.
+
+A restarted engine resumes a member's verification (`typecheck.run`, then `test.focused`) at the
+first step without a result. A step is skipped only when the latest lifecycle event for that
+worktree and capability is a `gate-finished` with `outcome: ok`, for the same batch and member,
+under 24 h old, and all of these are known and unchanged: HEAD, the uncommitted state (tracked and
+untracked files), the capability's manifest entry, and the batch variables it runs with. The state
+must also have been the same before and after the recorded run. Anything else runs the step again.
+Git-ignored files (`node_modules`, build output, `.env`) are not compared. The batch gate and
+`sched resume --batch` always run.
+
 ### Blind engine detection (#1300)
 
 An engine whose own `gh` cannot read the repository (PATH resolves an unauthenticated `gh`,
@@ -1438,6 +1465,9 @@ import {
   inFlightAlive, inFlightFinished, inFlightDir, ensureInFlightDir, describeInFlight,
   waitingOnLiveGate, pidExists, IN_FLIGHT_RUN_FILES, IN_FLIGHT_RUN_DIR_PREFIX,
   type InFlightCapRun, type InFlightListing,
+  findGateCheckpoint, readGateEvents,  // #1303: a recorded pass for one verification step; gate events from the journal tail
+  GATE_RESULT_MAX_AGE_MS, GATE_JOURNAL_TAIL_BYTES,
+  type GateIdentity, type GateCheckpointQuery, type GateCheckpointLookup,
   SIGKILL_SUSPECTS_HINT, // #1233: alert text naming oom-kill / host reapers
   releaseOwnStateLock,   // #1233: free a state lock a dead tick worker left naming this pid
   procStatFields,        // /proc/<pid>/stat post-comm fields (state, pgrp, starttime)

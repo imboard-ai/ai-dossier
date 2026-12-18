@@ -31,7 +31,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runTrackedCapRun } from './cap-run-tracked';
+import { type GateJournal, runTrackedCapRun } from './cap-run-tracked';
 import {
   CAP_ENVELOPE_FILE_ENV,
   CAPABILITY_EXIT_CODES,
@@ -212,6 +212,8 @@ export function spawnCapRun(
      * `cap-run-tracked.ts`. Unset → the plain `spawnSync` path.
      */
     inFlightDir?: string;
+    /** #1303: journal the tracked run's lifecycle. Ignored without `inFlightDir`. */
+    gate?: GateJournal;
   }
 ): CapRunSpawn {
   // Windows has no process groups / `/bin/sh`: the tracked launcher is POSIX-only,
@@ -222,9 +224,15 @@ export function spawnCapRun(
       env: opts.env,
       inFlightDir: opts.inFlightDir,
       maxBuffer: CAP_RUN_MAX_BUFFER_BYTES,
+      ...(opts.gate !== undefined ? { gate: opts.gate } : {}),
     });
     try {
       const verdict = resolveVerdict(tracked.spawned, readCapEnvelopeFile(tracked.envelopeFile));
+      const fields = verdict.envelope !== null ? envelopeFields(verdict.envelope) : null;
+      tracked.settle(
+        (verdict.exitedWithVerdict ? fields?.outcome : null) ?? 'no-verdict',
+        fields?.durationMs
+      );
       return tracked.notes.length > 0
         ? { ...verdict, diagnostics: `${verdict.diagnostics}; ${tracked.notes.join('; ')}` }
         : verdict;
