@@ -130,6 +130,11 @@ function parkedMemberItem(entry: QueueEntry): ParkedMemberItem {
   };
 }
 
+/** `resumeLandedBatch` refuses a batch with a PR; its branch may have no passing gate. */
+function recordedPrNote(batch: BatchEntry): string {
+  return `; PR #${batch.pr} is recorded for it, so it cannot be resumed — fix the cause and check the branch, then merge that PR and the engine finishes the batch`;
+}
+
 /**
  * #810: what an operator can do with a batch whose `full` dissolve was
  * refused over validated members (`blocked_reason: dissolve-refused:<why>`).
@@ -141,6 +146,7 @@ function dissolveRefusedNote(state: SchedState, batch: BatchEntry): string {
   if (!reason.startsWith(DISSOLVE_REFUSED_PREFIX)) return '';
   const validated = validatedMembersOf(state, batch);
   if (validated.length === 0) return '';
+  if (batch.pr !== null) return recordedPrNote(batch);
   const why = reason.slice(DISSOLVE_REFUSED_PREFIX.length);
   const branch = batch.branch ?? '<integration branch>';
   const list = validated.map((m) => `#${m}`).join(',');
@@ -192,10 +198,7 @@ function landedBlockNote(state: SchedState, batch: BatchEntry): string {
   if (!resumable) return '';
   const validated = validatedMembersOf(state, batch);
   if (validated.length === 0) return nothingLanded;
-  // `resumeLandedBatch` refuses a batch that already has a PR.
-  if (batch.pr !== null) {
-    return `; its PR #${batch.pr} is already open, so it cannot be resumed — merge that PR and the engine finishes the batch`;
-  }
+  if (batch.pr !== null) return recordedPrNote(batch);
   const branch = batch.branch ?? '<integration branch>';
   const list = validated.length > 0 ? validated.map((m) => `#${m}`).join(',') : 'none';
   const evidence = landedBlockEvidence(batch, reason);

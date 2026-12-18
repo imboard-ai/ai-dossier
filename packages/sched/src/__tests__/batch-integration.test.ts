@@ -6753,6 +6753,36 @@ describe('#1308: `sched resume --batch` re-runs an unreadable batch gate', () =>
     expect(batch?.ranges.map((r) => r.issue)).toEqual([1331, 1332]);
     expect(tailMemberLists(h, 1330)).toEqual(['1331,1332']);
   }, 60_000);
+
+  it('a member not yet run is still dispatched when the gate goes green only after a fix attempt', async () => {
+    const id = 'b-1308-late-fix';
+    const file = 'f-1341.txt';
+    const red: SuiteResult = {
+      ok: false,
+      failing: [{ file, name: 'breaks', id: `${file}::breaks` }],
+    };
+    const verdicts = [UNREADABLE, red];
+    let h!: BatchHarness;
+    h = batchHarness(scratchRepo(), ['--mode=batch', '--commit-file=f-{issue}.txt'], {
+      maxSlots: 1,
+      suite: () => {
+        if (!h.state().entries.some((e) => e.issue === 1342)) {
+          h.enqueue([{ issue: 1342, mode: 'slot', batch: id, tier: 'mid' }]);
+        }
+        return verdicts.shift() ?? GREEN;
+      },
+    });
+    h.enqueue([{ issue: 1341, mode: 'slot', batch: id, anchor: 1340, tier: 'mid' }]);
+    await tickUntil(h, id, (b) => b.status === 'blocked');
+
+    expect(resume(h, id)).toMatchObject({ landed: [1341], pending: [1342] });
+    h.tick();
+    expect(findBatch(h.state(), id)?.status).toBe('fixing');
+
+    await tickUntil(h, id, (b) => b.status === 'awaiting-merge' || b.status === 'blocked');
+    expect(findBatch(h.state(), id)?.blocked_reason).toBeNull();
+    expect(tailMemberLists(h, 1340)).toEqual(['1341,1342']);
+  }, 60_000);
 });
 
 describe('#822 item 5: a member that runs the WRONG PROCEDURE is re-prompted once, then evicted', () => {

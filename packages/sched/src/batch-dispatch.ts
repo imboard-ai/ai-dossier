@@ -2805,8 +2805,8 @@ function evictOffender(
 }
 
 /**
- * The green-gate exit of `validating` (#815 — one step for `runValidate` and
- * `evictOffender`): a member admitted while the suite ran sends the batch back
+ * The green-gate exit of `validating` (#815 — one step for `runValidate`,
+ * `evictOffender` and, since #1308, `reconcileFixSlot`): a member admitted while the suite ran sends the batch back
  * to `executing` (the suite must run again before final review); otherwise it
  * moves on to `reviewing`. A batch no longer `validating` is left untouched
  * (`admitted: false`, so the caller falls through to the tail spawn).
@@ -4748,11 +4748,10 @@ function reconcileFixSlot(
   }));
 
   if (suite.ok) {
-    deps.store.withLock((s) => {
-      const b = findBatch(s, batchId);
-      if (!b || b.status !== 'validating') return { state: s, result: undefined };
-      return { state: transitionBatch(s, batchId, 'reviewing', {}, now), result: undefined };
-    });
+    deps.store.withLock((s) => ({
+      state: readmitAfterValidation(s, batchId, now).state,
+      result: undefined,
+    }));
     return;
   }
   evictOffender(deps, config, batchId, offenderRecord.issue, 'overlap', now, result);

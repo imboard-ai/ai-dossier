@@ -397,18 +397,20 @@ describe('#810: parked batch members in the status report', () => {
     expect(unreadable).toContain('landed member(s) #201 are on batch/b1');
     expect(unreadable).toContain('ai-dossier sched resume --batch b1');
     // Resume refuses a batch whose PR is recorded, so the note must not offer it.
-    const withPr = transitionBatch(
-      patchBatch(state, 'b1', { pr: 77 }, NOW),
-      'b1',
-      'blocked',
-      { blocked_reason: 'suite-unreadable' },
-      NOW
-    );
-    const prNote = buildStatusReport(withPr, { max_slots: 3 }, 'proj').blocked.find(
-      (b) => b.status === 'batch-blocked'
-    )?.reason;
-    expect(prNote).toContain('PR #77 is already open');
-    expect(prNote).not.toContain('sched resume');
+    for (const why of ['suite-unreadable', 'dissolve-refused:unattributable-suite-failure']) {
+      const withPr = transitionBatch(
+        patchBatch(state, 'b1', { pr: 77 }, NOW),
+        'b1',
+        'blocked',
+        { blocked_reason: why },
+        NOW
+      );
+      const prNote = buildStatusReport(withPr, { max_slots: 3 }, 'proj').blocked.find(
+        (b) => b.status === 'batch-blocked'
+      )?.reason;
+      expect(prNote).toContain('PR #77 is recorded for it, so it cannot be resumed');
+      expect(prNote).not.toContain('sched resume');
+    }
     // Any other block reason gets no note.
     expect(blockedOn('gate-inconclusive:test.focused')).toBe('gate-inconclusive:test.focused');
   });
