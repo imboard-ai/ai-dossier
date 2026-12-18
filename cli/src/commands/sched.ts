@@ -1726,9 +1726,19 @@ interface PauseResumeOptions extends SchedOptions {
 function resumeBatchGate(opts: PauseResumeOptions): void {
   const { store } = resolveStore(opts);
   // #822: a batch blocked over LANDED work (a refused dissolve, #832's tail
-  // blocks) resumes by re-running the gate + tail over its landed members —
+  // blocks, #1308's unreadable gate) resumes by re-running the gate + tail over its landed members —
   // routed before the config load, which only the gate recheck needs.
-  const blockedOn = findBatch(store.load(), opts.batch as string)?.blocked_reason ?? null;
+  const target = findBatch(store.load(), opts.batch as string);
+  if (target && target.status !== 'blocked') {
+    const gateNote =
+      target.status === 'validating' ? ' (its batch gate is already queued or running)' : '';
+    handleKnownError(
+      new SchedNotFoundError(
+        `Batch ${target.id} is ${target.status}, not blocked${gateNote} — nothing to resume`
+      )
+    );
+  }
+  const blockedOn = target?.blocked_reason ?? null;
   if (blockedOn === 'agent-unkillable') {
     try {
       const result = resumeUnkillableBatch(
@@ -1794,12 +1804,37 @@ function resumeBatchGate(opts: PauseResumeOptions): void {
   }
 }
 
+/** Untracked files the gate sees and the PR will not (#1308) — a fix's forgotten `git add`, or gate noise. */
+function untrackedNote(sync: IntegrationSync): string {
+  const { untracked } = sync;
+  if (untracked.length === 0) return '';
+  const more = untracked.length > 5 ? `, +${untracked.length - 5} more` : '';
+  return `; untracked in the worktree, so NOT in the PR: ${untracked.slice(0, 5).join(', ')}${more}`;
+}
+
+/**
+ * #1308: put a `suite-unreadable` batch's worktree and its branch on origin at
+ * the same commit, so the gate judges the operator's fix wherever it was made.
+ * Every other refusal comes first, so a refused resume moves nothing. Git runs
+ * outside the store lock. Null for the other landed-work blocks.
+ */
+function syncBeforeRegate(
+  store: SchedStore,
+  batch: ReturnType<typeof findBatch>
+): IntegrationSync | null {
+  if (batch?.blocked_reason !== SUITE_UNREADABLE_REASON) return null;
+  resumeLandedBatch(store.load(), batch.id);
+  return syncIntegrationWorktree(
+    labelledExecFn('sched resume --batch', TEARDOWN_TIMEOUT_MS),
+    batch
+  );
+}
+
 /**
  * `sched resume --batch <id>` for a batch blocked over landed work (#822):
  * `blocked → validating`; the running engine's next tick re-runs the gate and
- * then the tail over the landed members only. A `suite-unreadable` batch
- * (#1308) first has its worktree brought to the integration branch's head, so
- * the gate judges the operator's fix wherever it was pushed from.
+ * then the tail over the landed members only (a `suite-unreadable` batch is
+ * synced with origin first, `syncBeforeRegate`).
  */
 function resumeLandedBatchCommand(store: SchedStore, opts: PauseResumeOptions): void {
   try {
@@ -1815,34 +1850,23 @@ function resumeLandedBatchCommand(store: SchedStore, opts: PauseResumeOptions): 
     if (batch?.dispatch_profile) {
       resolveProfiledDispatch(store.loadConfig(), batch.dispatch_profile);
     }
-    let sync: IntegrationSync | null = null;
-    if (batch?.blocked_reason === SUITE_UNREADABLE_REASON) {
-      // Every other refusal first, so a refused resume never moves the worktree.
-      // Git runs outside the store lock.
-      resumeLandedBatch(store.load(), batch.id);
-      sync = syncIntegrationWorktree(createExecFn(TEARDOWN_TIMEOUT_MS), batch);
-      if (!sync.originChecked) {
-        process.stderr.write(
-          `⚠ sched resume --batch: could not fetch origin/${batch.branch} — the gate runs on the worktree's own head ${sync.head.slice(0, 12)}\n`
-        );
-      }
-    }
+    const sync = syncBeforeRegate(store, batch);
     const resumed = store.withLock((state) => {
       const r = resumeLandedBatch(state, opts.batch as string);
       return { state: r.state, result: r };
     });
-    const gateHead =
+    const gateNote =
       sync === null
         ? ''
-        : `; gate on ${sync.head.slice(0, 12)}${sync.fastForwarded ? ' (fast-forwarded to origin)' : ''}`;
-    const pending =
+        : `; gate on ${sync.head.slice(0, 12)}${sync.action === 'none' ? '' : ` (${sync.action})`}${untrackedNote(sync)}`;
+    const pendingNote =
       resumed.pending.length > 0
         ? `; member(s) ${resumed.pending.map((m) => `#${m}`).join(', ')} have not run yet and are dispatched once the gate is green`
         : '';
     new Journal(store.dir).append(
       unitEvent('batch-resumed', `batch:${opts.batch}`, {
         reason: resumed.reason,
-        detail: `landed=${resumed.landed.join(',')} — gate + tail re-run over the landed members${gateHead}${pending}${resumed.clearedExits > 0 ? `; cleared ${resumed.clearedExits} counted tail exit(s)` : ''}`,
+        detail: `landed=${resumed.landed.join(',')} — gate + tail re-run over the landed members${gateNote}${pendingNote}${resumed.clearedExits > 0 ? `; cleared ${resumed.clearedExits} counted tail exit(s)` : ''}`,
       })
     );
     if (opts.json) {
@@ -1853,13 +1877,15 @@ function resumeLandedBatchCommand(store: SchedStore, opts: PauseResumeOptions): 
           from: resumed.reason,
           landed: resumed.landed,
           pending: resumed.pending,
-          ...(sync === null ? {} : { head: sync.head, fast_forwarded: sync.fastForwarded }),
+          ...(sync === null
+            ? {}
+            : { head: sync.head, sync: sync.action, untracked: sync.untracked }),
         })
       );
       return;
     }
     console.log(
-      `▶ Batch ${opts.batch} resumed from '${resumed.reason}' — the next engine tick re-runs the batch gate, then the tail over landed member(s) ${resumed.landed.map((m) => `#${m}`).join(', ')}${gateHead}${pending}.`
+      `▶ Batch ${opts.batch} resumed from '${resumed.reason}' — the next engine tick re-runs the batch gate, then the tail over landed member(s) ${resumed.landed.map((m) => `#${m}`).join(', ')}${gateNote}${pendingNote}.`
     );
   } catch (err) {
     handleKnownError(err);

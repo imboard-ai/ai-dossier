@@ -6676,7 +6676,7 @@ describe('#1308: `sched resume --batch` re-runs an unreadable batch gate', () =>
 
     expect(gate.heads.at(-1)).toBe(fix);
     expect(findBatch(h.state(), id)?.status).toBe('reviewing');
-    expect(prompts.at(-1)).toContain(`${fix.slice(0, 12)} (#1300)`);
+    expect(prompts.at(-1)).toContain(`never a member of this batch: ${fix.slice(0, 12)} (#1300).`);
     await tickUntil(h, id, (b) => b.status === 'awaiting-merge');
     expect(tailMemberLists(h, 1300)).toEqual([members.join(',')]);
   }, 60_000);

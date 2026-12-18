@@ -159,6 +159,20 @@ function dissolveRefusedNote(state: SchedState, batch: BatchEntry): string {
   );
 }
 
+/** What to look at before resuming a batch blocked over landed work, by reason. */
+function landedBlockEvidence(batch: BatchEntry, reason: string): string {
+  if (reason === 'respawn-cap:tail') {
+    return 'the tail agent exited without a verdict every time — read its log (`sched stats --batch` names it)';
+  }
+  if (reason === SUITE_UNREADABLE_REASON) {
+    return 'the batch gate failed without a readable report — read its output in the `suite-failed` journal line; commit any fix to the integration branch';
+  }
+  if (reason === 'tail-dirty-worktree') {
+    return `the batch worktree ${batch.worktree ?? '?'} holds uncommitted or post-gate work from the dead tail (its content is also under the \`refs/sched-rescue/batch-${batch.id}-*\` ref, see the \`work-preserved\` journal line) — commit or discard it`;
+  }
+  return `read the blocked milestone on anchor #${batch.anchor ?? '?'}`;
+}
+
 /**
  * #832: what an operator can do with a batch whose TAIL stage blocked — the
  * tail refused (`tail-blocked:<why>`, e.g. `members-mismatch`), the engine's
@@ -168,26 +182,19 @@ function dissolveRefusedNote(state: SchedState, batch: BatchEntry): string {
  * validated members are still landed on the integration branch, and
  * `sched resume --batch` (#822) re-runs the gate and the tail over them.
  */
-function tailBlockNote(state: SchedState, batch: BatchEntry): string {
+function landedBlockNote(state: SchedState, batch: BatchEntry): string {
   const reason = batch.blocked_reason ?? '';
   const nothingLanded = `; nothing is landed, so there is nothing to ship — \`ai-dossier sched abandon --batch ${batch.id}\` is safe`;
   if (reason === 'no-landed-members') return nothingLanded;
   // The same list `sched resume --batch` accepts, minus the dissolve block
   // (`dissolveRefusedNote` owns that one) — one definition, no drift.
-  const tailReason = isLandedResumableBlock(reason) && !reason.startsWith(DISSOLVE_REFUSED_PREFIX);
-  if (!tailReason) return '';
+  const resumable = isLandedResumableBlock(reason) && !reason.startsWith(DISSOLVE_REFUSED_PREFIX);
+  if (!resumable) return '';
   const validated = validatedMembersOf(state, batch);
   if (validated.length === 0) return nothingLanded;
   const branch = batch.branch ?? '<integration branch>';
   const list = validated.length > 0 ? validated.map((m) => `#${m}`).join(',') : 'none';
-  const evidence =
-    reason === 'respawn-cap:tail'
-      ? 'the tail agent exited without a verdict every time — read its log (`sched stats --batch` names it)'
-      : reason === SUITE_UNREADABLE_REASON
-        ? 'the batch gate failed without a readable report — read its output in the `suite-failed` journal line; commit any fix to the integration branch'
-        : reason === 'tail-dirty-worktree'
-          ? `the batch worktree ${batch.worktree ?? '?'} holds uncommitted or post-gate work from the dead tail (its content is also under the \`refs/sched-rescue/batch-${batch.id}-*\` ref, see the \`work-preserved\` journal line) — commit or discard it`
-          : `read the blocked milestone on anchor #${batch.anchor ?? '?'}`;
+  const evidence = landedBlockEvidence(batch, reason);
   return (
     `; ${evidence}; landed member(s) ${list} are on ${branch} — fix the cause, then ` +
     `\`ai-dossier sched resume --batch ${batch.id}\` (re-runs the gate and the tail over them, #822) ` +
@@ -898,7 +905,7 @@ export function buildStatusReport(
   // fallback is defensive, not expected in practice.
   for (const batch of state.batches) {
     if (batch.status !== 'blocked') continue;
-    const validatedNote = dissolveRefusedNote(state, batch) || tailBlockNote(state, batch);
+    const validatedNote = dissolveRefusedNote(state, batch) || landedBlockNote(state, batch);
     blocked.push({
       issue: batch.anchor ?? batch.members[batch.executing_member - 1] ?? -1,
       status: 'batch-blocked',

@@ -2342,7 +2342,7 @@ function spawnTailAgent(
   // #945/#940: a RESPAWN (the previous tail exited unverified) never lands on
   // work it cannot see — preserve first, outside the store lock.
   let resumeNote: string | null = null;
-  let fixCommitsNote: string | null = null;
+  let unattributedNote: string | null = null;
   if (pending) {
     const refusal = tailDispatchRefusal(before, pending);
     if (refusal !== null) {
@@ -2371,7 +2371,7 @@ function spawnTailAgent(
       }
       resumeNote = guard.instruction;
     }
-    fixCommitsNote = nonMemberCommitsNote(deps, pending);
+    unattributedNote = unattributedCommitsNote(deps, pending);
   }
   claimAndSpawn(deps, config, batchId, 'reviewing', now, (state, slot) => {
     const batch = findBatch(state, batchId);
@@ -2405,7 +2405,7 @@ function spawnTailAgent(
         // #887: the repo's detected merge mechanism decides detached vs attached ship.
         mechanism
       ),
-      fixCommitsNote,
+      unattributedNote,
       resumeNote,
     ]
       .filter((part) => part !== null)
@@ -2568,21 +2568,36 @@ function batchMemberRanges(deps: BatchDispatchDeps, batch: BatchEntry): MemberRa
   return memberRanges(boundaryCommits(deps, batch)).filter((r) => members.includes(r.issue));
 }
 
+/** How many unattributed commits the tail prompt lists by sha. */
+const MAX_LISTED_COMMITS = 20;
+
 /**
  * #1308: the tail derives its own members list from the same trailers and
- * refuses a disagreement, so name the commits that are not a member's. Built
- * from shas and numbers only — no commit text reaches the prompt.
+ * refuses a disagreement, so name the commits whose trailer is no member's
+ * (an operator's or a review's fix). A member that left the batch is NOT
+ * excused here: its code may still be on the branch, and the tail's own check
+ * must see it. Built from shas and numbers only — no commit text reaches the
+ * prompt.
  */
-function nonMemberCommitsNote(deps: BatchDispatchDeps, batch: BatchEntry): string | null {
-  const foreign = boundaryCommits(deps, batch).filter(
-    (c) => c.issue !== null && !batch.members.includes(c.issue)
+function unattributedCommitsNote(deps: BatchDispatchDeps, batch: BatchEntry): string | null {
+  const members = new Set([...batch.members, ...batch.evictions.map((e) => e.issue)]);
+  const unattributed = boundaryCommits(deps, batch).filter(
+    (c) => c.issue !== null && !members.has(c.issue)
   );
-  if (foreign.length === 0) return null;
-  const list = foreign.map((c) => `${c.sha.slice(0, 12)} (#${c.issue})`).join(', ');
+  if (unattributed.length === 0) return null;
+  const list = unattributed
+    .slice(0, MAX_LISTED_COMMITS)
+    .map((c) => `${c.sha.slice(0, 12)} (#${c.issue})`)
+    .join(', ');
+  const more =
+    unattributed.length > MAX_LISTED_COMMITS
+      ? ` and ${unattributed.length - MAX_LISTED_COMMITS} more`
+      : '';
   return (
-    `These commits on the batch branch are fixes, not member boundary commits; the issue their ` +
-    `subject names is not a member of this batch: ${list}. Leave them out when you derive the ` +
-    'members list (they are not a members-mismatch), and review them as part of the combined diff.'
+    `The subjects of these commits on the batch branch end in the number of an issue that was ` +
+    `never a member of this batch: ${list}${more}. They are not member boundary commits (usually ` +
+    'a fix committed on top). Leave them out when you derive the members list, where they are not ' +
+    'a members-mismatch, and review their changes as part of the combined diff.'
   );
 }
 
@@ -3503,8 +3518,9 @@ export function resumeBlockedGate(
       ? dispatch
       : resolveProfiledDispatch(config, batch.dispatch_profile);
   if (batch.status !== 'blocked' || !batch.blocked_reason?.startsWith('gate-inconclusive:')) {
-    // #677 review: the landing-failure blocks have no resume verb — name the actual reason and the operator path
-    // instead of a bare illegal-transition error that reads like a bug.
+    // #677 review: the landing-failure blocks have no resume verb — name the
+    // actual reason and the operator path instead of a bare illegal-transition
+    // error that reads like a bug.
     if (batch.status === 'blocked') {
       throw new SchedNotFoundError(
         `Batch ${batchId} is blocked on '${batch.blocked_reason ?? '?'}', which has no gate recheck (a batch blocked over landed work — dissolve-refused / tail-blocked / members-mismatch / respawn-cap:tail / suite-unreadable — resumes via \`sched resume --batch\`, #822): inspect the batch worktree/state named in its journal, then \`sched abandon --batch ${batchId}\` if it is a dead end`

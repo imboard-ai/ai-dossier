@@ -30,7 +30,12 @@ describe('#1308 syncIntegrationWorktree (real git)', () => {
     git(cwd, 'config', 'user.name', 'sched test');
   };
   const sync = () =>
-    syncIntegrationWorktree(createExecFn(30_000), { id: 'b1', worktree, branch: BRANCH });
+    syncIntegrationWorktree(createExecFn(30_000), {
+      id: 'b1',
+      worktree,
+      branch: BRANCH,
+      base_branch: 'main',
+    });
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-sync-'));
@@ -51,21 +56,26 @@ describe('#1308 syncIntegrationWorktree (real git)', () => {
   it('fast-forwards to a fix pushed from another checkout', () => {
     const fix = commit(other, 'fix');
     git(other, 'push');
-    expect(sync()).toEqual({ head: fix, fastForwarded: true, originChecked: true });
+    expect(sync()).toEqual({ head: fix, action: 'fast-forwarded', untracked: [] });
     expect(git(worktree, 'rev-parse', 'HEAD')).toBe(fix);
     expect(git(worktree, 'symbolic-ref', '--short', 'HEAD')).toBe(BRANCH);
   });
 
-  it('leaves an up-to-date worktree, and one with an unpushed fix, where they are', () => {
+  it('leaves an up-to-date worktree alone', () => {
     const head = git(worktree, 'rev-parse', 'HEAD');
-    expect(sync()).toEqual({ head, fastForwarded: false, originChecked: true });
-    const fix = commit(worktree, 'local-fix');
-    expect(sync()).toEqual({ head: fix, fastForwarded: false, originChecked: true });
+    expect(sync()).toEqual({ head, action: 'none', untracked: [] });
   });
 
-  it('refuses uncommitted tracked changes without touching them; untracked files are fine', () => {
-    fs.writeFileSync(path.join(worktree, 'gate.log'), 'noise\n');
-    expect(sync().fastForwarded).toBe(false);
+  it('pushes an unpushed fix, so a member cut from origin later contains it', () => {
+    const fix = commit(worktree, 'local-fix');
+    expect(sync()).toEqual({ head: fix, action: 'pushed', untracked: [] });
+    git(other, 'fetch', 'origin');
+    expect(git(other, 'rev-parse', `origin/${BRANCH}`)).toBe(fix);
+  });
+
+  it('refuses uncommitted tracked changes without touching them; untracked files are listed', () => {
+    fs.writeFileSync(path.join(worktree, 'forgotten.mjs'), 'new\n');
+    expect(sync().untracked).toEqual(['forgotten.mjs']);
     fs.writeFileSync(path.join(worktree, 'member'), 'uncommitted fix\n');
     expect(() => sync()).toThrow(/uncommitted changes/);
     expect(fs.readFileSync(path.join(worktree, 'member'), 'utf8')).toBe('uncommitted fix\n');
@@ -83,15 +93,25 @@ describe('#1308 syncIntegrationWorktree (real git)', () => {
     git(worktree, 'checkout', '-b', 'scratch');
     expect(() => sync()).toThrow(/is on 'scratch', not batch\/b1-20261218/);
     git(worktree, 'checkout', '--detach');
-    expect(() => sync()).toThrow(/a detached HEAD/);
+    expect(() => sync()).toThrow(/is on 'HEAD'/);
   });
 
-  it('falls back to the local head, and says so, when origin cannot be fetched', () => {
+  it('refuses when origin cannot be reached, naming the git call', () => {
     git(worktree, 'remote', 'set-url', 'origin', path.join(root, 'gone.git'));
-    expect(sync()).toEqual({
-      head: git(worktree, 'rev-parse', 'HEAD'),
-      fastForwarded: false,
-      originChecked: false,
-    });
+    expect(() => sync()).toThrow(/`git fetch origin refs\/heads\/batch\/b1-20261218` failed/);
+  });
+
+  it("refuses a recorded branch that is not this batch's, before any git call", () => {
+    const calls: string[][] = [];
+    const exec = (_file: string, args: string[]): string => {
+      calls.push(args);
+      return '';
+    };
+    for (const branch of ['main', 'batch/other-20261218', '--upload-pack=x']) {
+      expect(() =>
+        syncIntegrationWorktree(exec, { id: 'b1', worktree, branch, base_branch: 'main' })
+      ).toThrow(/not this batch's integration branch/);
+    }
+    expect(calls).toEqual([]);
   });
 });
