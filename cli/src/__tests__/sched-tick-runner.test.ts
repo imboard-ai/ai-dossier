@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SchedConfig } from '@ai-dossier/sched';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { type ServiceStatus, unsupervisedWarning } from '../sched-service';
+import { type ServiceStatus, supervisionNotice } from '../sched-service';
 import { createWorkerTickRunner, tickWorkerFile } from '../sched-tick-runner';
 
 /**
@@ -106,7 +106,7 @@ describe('unsupervised sched start warning (#1233)', () => {
   });
 
   it('warns when nothing supervises the engine, naming the reaper risk and the fix', () => {
-    const msg = unsupervisedWarning('imboard-ai-imboard-monorepo', () => status(), {});
+    const msg = supervisionNotice('imboard-ai-imboard-monorepo', () => status(), {});
     expect(msg).toContain('NOT supervised');
     expect(msg).toContain('host process reaper');
     expect(msg).toContain('ai-dossier sched service install');
@@ -114,7 +114,7 @@ describe('unsupervised sched start warning (#1233)', () => {
   });
 
   it('#1302: a unit standing by is reported as supervised, with the holder and how to move the engine', () => {
-    const msg = unsupervisedWarning(
+    const msg = supervisionNotice(
       'p',
       () => status({ supervised: true, standby: { holder_pid: 99 } }),
       {}
@@ -125,10 +125,10 @@ describe('unsupervised sched start warning (#1233)', () => {
   });
 
   it('is silent when supervised, under systemd, or when the probe fails', () => {
-    expect(unsupervisedWarning('p', () => status({ supervised: true }), {})).toBeNull();
-    expect(unsupervisedWarning('p', () => status(), { INVOCATION_ID: 'abc' })).toBeNull();
+    expect(supervisionNotice('p', () => status({ supervised: true }), {})).toBeNull();
+    expect(supervisionNotice('p', () => status(), { INVOCATION_ID: 'abc' })).toBeNull();
     expect(
-      unsupervisedWarning(
+      supervisionNotice(
         'p',
         () => {
           throw new Error('crontab missing');

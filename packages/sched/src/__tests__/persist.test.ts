@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -9,6 +10,7 @@ import {
   EngineTooOldError,
   enqueueEntries,
   procStartTime,
+  procStatFields,
   resolveDispatch,
   SCHEMA_VERSION,
   SchedStore,
@@ -203,6 +205,37 @@ describe('SchedStore', () => {
     expect(reused.acquired).toBe(true);
     if (reused.acquired) store.releaseEngineLease(reused.lease);
   });
+
+  it.runIf(process.platform === 'linux')(
+    '#1302: reclaims the lease of a zombie, which still answers signal 0',
+    async () => {
+      // The shell's background child exits, and the `sleep` it becomes never reaps it.
+      const parent = spawn('/bin/sh', ['-c', 'sleep 0.2 & echo $!; exec sleep 30'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      try {
+        const pid = await new Promise<number>((resolve) =>
+          parent.stdout.once('data', (out) => resolve(Number(String(out).trim())))
+        );
+        const store = new SchedStore(dir);
+        const leaseDir = path.join(dir, '.sched-engine-lease');
+        fs.mkdirSync(leaseDir);
+        fs.writeFileSync(
+          path.join(leaseDir, 'holder.json'),
+          JSON.stringify({ pid, pid_start: procStartTime(pid), id: 'zombie' })
+        );
+        expect(store.engineLeaseStatus()).toMatchObject({ pid, alive: true });
+        await vi.waitFor(() => expect(procStatFields(pid)?.[0]).toBe('Z'), { timeout: 5_000 });
+        expect(() => process.kill(pid, 0)).not.toThrow();
+        expect(store.engineLeaseStatus()).toMatchObject({ pid, alive: false });
+        const taken = store.acquireEngineLease();
+        expect(taken.acquired).toBe(true);
+        if (taken.acquired) store.releaseEngineLease(taken.lease);
+      } finally {
+        parent.kill('SIGKILL');
+      }
+    }
+  );
 
   it('surfaces pending lease creation errors instead of retrying them as contention', () => {
     const store = new SchedStore(dir);

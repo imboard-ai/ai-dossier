@@ -192,9 +192,8 @@ const BATCH_TRANSITIONS: Record<BatchStatus, BatchStatus[]> = {
   dissolved: [],
   // → validating (#822): `sched resume --batch <id>` on a batch blocked over
   // landed work (`dissolve-refused:*`, `tail-blocked:*`, `members-mismatch:*`,
-  // `respawn-cap:tail`) — `resumeLandedBatch` re-runs the gate + tail over the
-  // landed members. A #562 `suite-unreadable` block still has no resume verb;
-  // its exit is `sched abandon --batch` (routes through `dissolving`).
+  // `respawn-cap:tail`, and #562's `suite-unreadable` since #1308) —
+  // `resumeLandedBatch` re-runs the gate + tail over the landed members.
   // → executing (#583): `sched resume --batch <id>` re-runs the incremental
   // gate that blocked it; a passing recheck resumes the member loop exactly
   // where it left off (the SAME `executing`-guarded advance/evict functions

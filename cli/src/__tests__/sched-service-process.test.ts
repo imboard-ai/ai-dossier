@@ -4,16 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { procStartTime } from '@ai-dossier/sched';
+import { procStartTime, SchedStore } from '@ai-dossier/sched';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 // #1302 end to end: the real CLI and real engines, with a temp HOME and a fake
 // `systemctl` first on PATH. Never the host's systemd, crontab or engines.
 const CLI_DIR = fileURLToPath(new URL('../..', import.meta.url));
-const supported = process.platform === 'linux' && fs.existsSync(path.join(CLI_DIR, 'dist/cli.js'));
 const PROJECT = 'acme-widget';
 
-describe.runIf(supported)('sched service, real process (#1302)', () => {
+// systemd and /proc: Linux only.
+describe.runIf(process.platform === 'linux')('sched service, real process (#1302)', () => {
   let dir: string;
   let cli: string;
   let env: NodeJS.ProcessEnv;
@@ -24,14 +24,7 @@ describe.runIf(supported)('sched service, real process (#1302)', () => {
     fs.readFileSync(at('.config/systemd/user', `dossier-sched-${PROJECT}.service`), 'utf8');
   const unitPath = () => /^Environment="PATH=(.*)"$/m.exec(unitFile())?.[1].split(':') ?? [];
   const mainPid = () => Number(fs.readFileSync(at('main-pid'), 'utf8'));
-  const leasePid = () => {
-    try {
-      const holder = fs.readFileSync(state('.sched-engine-lease/holder.json'), 'utf8');
-      return (JSON.parse(holder) as { pid: number }).pid;
-    } catch {
-      return null;
-    }
-  };
+  const leasePid = () => new SchedStore(state()).engineLeaseStatus()?.pid ?? null;
   const sched = (args: string[], extra: NodeJS.ProcessEnv = {}) => {
     const r = spawnSync(process.execPath, [cli, 'sched', ...args, '--project', PROJECT], {
       env: { ...env, ...extra },
@@ -61,6 +54,9 @@ describe.runIf(supported)('sched service, real process (#1302)', () => {
   };
 
   beforeEach(() => {
+    expect(fs.existsSync(path.join(CLI_DIR, 'dist/cli.js')), 'run `make build-all` first').toBe(
+      true
+    );
     children = [];
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-service-e2e-'));
     for (const d of ['bin', 'widget', 'tmp', 'cli']) fs.mkdirSync(at(d));
@@ -77,24 +73,32 @@ describe.runIf(supported)('sched service, real process (#1302)', () => {
       `[ "$1 $2" = "repo view" ] && echo '{"owner":{"login":"acme"},"name":"widget"}' && exit 0\nexit 4`
     );
     script('crontab', 'echo "no crontab for $(id -un)" >&2\nexit 1');
-    // start/restart runs the engine as the unit's main process; `show` reports
-    // ./show when a test wrote one, else whether that process is running.
+    // start/restart runs the engine as the unit's main process and returns once it
+    // holds the lease or has exited, so a slow boot does not eat the readiness
+    // window. `show` reports ./show when a test wrote one, else that process.
     script(
       'systemctl',
       `echo "$2" >> "${at('systemctl.log')}"
+ours() { tr '\\0' '\\n' < "/proc/$1/cmdline" 2>/dev/null | grep -qxF "${cli}"; }
+pid=$(cat "${at('main-pid')}" 2>/dev/null || echo 0)
 case "$2" in
 start|restart)
-  if [ "$2" = restart ] && [ -f "${at('main-pid')}" ]; then
-    old=$(cat "${at('main-pid')}"); kill -TERM "$old" 2>/dev/null
-    n=0; while kill -0 "$old" 2>/dev/null && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done
+  if [ "$2" = restart ] && ours "$pid"; then
+    kill -TERM "$pid"
+    n=0; while ours "$pid" && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done
   fi
   INVOCATION_ID=unit-run "${process.execPath}" "${cli}" sched start --project ${PROJECT} --interval 1 >/dev/null 2>&1 &
-  echo $! > "${at('main-pid')}" ;;
+  pid=$!
+  echo $pid > "${at('main-pid')}"; echo $pid >> "${at('unit-pids')}"
+  n=0; while kill -0 $pid 2>/dev/null && [ $n -lt 300 ]; do
+    grep -q "\\"pid\\":$pid," "${state('.sched-engine-lease/holder.json')}" 2>/dev/null && break
+    sleep 0.1; n=$((n+1))
+  done ;;
 show)
   if [ -f "${at('show')}" ]; then cat "${at('show')}"; exit 0; fi
   echo LoadState=loaded; echo Result=success
-  if [ -f "${at('main-pid')}" ]; then echo ActiveState=active; echo "MainPID=$(cat "${at('main-pid')}")"
-  else echo ActiveState=inactive; echo MainPID=0; fi ;;
+  if ours "$pid"; then echo ActiveState=active; echo "MainPID=$pid"
+  else echo ActiveState=activating; echo SubState=auto-restart; echo MainPID=0; fi ;;
 esac`
     );
     env = {
@@ -107,19 +111,18 @@ esac`
   });
   afterEach(async () => {
     // Only processes this test started: its own children, and the fake unit's
-    // engine once its command line shows it runs from this test's directory.
+    // engines, each once its command line shows it runs from this test's directory.
     for (const child of children) if (child.exitCode === null) child.kill('SIGKILL');
-    if (fs.existsSync(at('main-pid'))) {
-      const pid = mainPid();
-      let ours = false;
+    const started = fs.existsSync(at('unit-pids')) ? fs.readFileSync(at('unit-pids'), 'utf8') : '';
+    for (const pid of started.split('\n').filter(Boolean).map(Number)) {
       try {
-        ours = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(cli);
+        if (fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(cli))
+          process.kill(pid, 'SIGKILL');
       } catch {
         // already gone
       }
-      if (ours) process.kill(pid, 'SIGKILL');
-      await delay(100);
     }
+    await delay(100);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
@@ -199,11 +202,16 @@ esac`
     expect(plain.text).toContain('--takeover');
     expect(leasePid()).toBe(foreign.pid);
 
-    fs.rmSync(at('main-pid')); // that run was refused and exited; the unit is idle again
     const result = sched(['service', 'install', '--mode', 'systemd', '--takeover']);
     expect(result.status, result.text).toBe(0);
     expect(result.text).toContain(`engine pid ${foreign.pid} stopped`);
     expect(await exited(foreign)).toBe(true);
+    // A graceful exit: SIGTERM, not SIGKILL.
+    expect([foreign.exitCode, foreign.signalCode]).toEqual([0, null]);
+    const journal = fs.readFileSync(state('events.jsonl'), 'utf8').split('\n').filter(Boolean);
+    expect(journal.map((l) => JSON.parse(l))).toContainEqual(
+      expect.objectContaining({ event: 'engine-takeover', pid: foreign.pid })
+    );
     expect(leasePid()).toBe(mainPid());
     expect(mainPid()).not.toBe(foreign.pid);
 
@@ -227,20 +235,29 @@ esac`
         JSON.stringify({ pid, pid_start: pidStart, id: 'forged' })
       );
     };
+    // Node learns of a child's death only on a turn of the event loop.
+    const untouched = async () => {
+      await delay(100);
+      expect([bystander.exitCode, bystander.signalCode]).toEqual([null, null]);
+    };
     const real = procStartTime(pid) as number;
     forge(real);
-    const refused = sched(['service', 'install', '--mode', 'systemd', '--takeover']);
+    const refused = sched([
+      ...['service', 'install', '--mode', 'systemd', '--takeover'],
+      ...['--path-prepend', '/usr/lib'],
+    ]);
     expect(refused.status).toBe(1);
-    expect(refused.text).toContain('takeover refused, nothing was signalled or installed');
+    expect(refused.text).toContain('takeover refused');
     expect(() => unitFile()).toThrow(/ENOENT/);
+    expect(fs.existsSync(state('service.json'))).toBe(false);
+    await untouched();
 
     // The recorded engine is gone and its pid now belongs to the bystander.
     forge(real + 1);
     const taken = sched(['service', 'install', '--mode', 'systemd', '--takeover']);
     expect(taken.status, taken.text).toBe(0);
     expect(leasePid()).toBe(mainPid());
-    expect(bystander.exitCode).toBeNull();
-    expect(bystander.signalCode).toBeNull();
+    await untouched();
   }, 60_000);
 
   it('--takeover is refused without an activating systemd install', () => {

@@ -20,13 +20,14 @@ import {
   schedStateDir,
 } from '@ai-dossier/sched';
 import type { Command } from 'commander';
-import { fail } from '../helpers';
+import { collectRepeatable, fail } from '../helpers';
 import { createAlertNotifier, parseAlertIssue } from '../sched-alert';
 import { blindStatusLine, currentBlindState, readBlindState } from '../sched-blind';
 import { ensureRunning, setEnsureDisabled } from '../sched-ensure';
 import {
   defaultUnitDir,
   describeStandby,
+  type InstallResult,
   installAndVerifyService,
   renderCronBlock,
   renderSystemdUnit,
@@ -37,6 +38,7 @@ import {
   systemdUserAvailable,
   takeOverAndInstall,
   uninstallService,
+  unitName,
   validateServicePaths,
 } from '../sched-service';
 import {
@@ -44,9 +46,11 @@ import {
   readPathPrepend,
   SERVICE_CONFIG_FILE,
   serviceEnvPath,
+  toolsLostWith,
   writePathPrepend,
 } from '../sched-service-path';
 import { readStandbyRecord } from '../sched-standby';
+import { TAKEOVER_STOP_TIMEOUT_MS } from '../sched-takeover';
 
 interface ServiceOptions {
   project?: string;
@@ -141,6 +145,16 @@ function mainCheckout(cwd: string): string | null {
   return run('git', ['rev-parse', '--show-toplevel']) ?? cwd;
 }
 
+/** The `--path-prepend` list given now, else the one remembered from an earlier install. */
+function resolvePathPrepend(opts: ServiceOptions, project: string): string[] {
+  try {
+    if (opts.pathPrepend === undefined) return readPathPrepend(schedStateDir(project));
+    return opts.pathPrepend === false ? [] : normalizePathPrepend(opts.pathPrepend);
+  } catch (err) {
+    return fail([(err as Error).message]);
+  }
+}
+
 function buildSpec(
   opts: ServiceOptions,
   project: string
@@ -160,13 +174,7 @@ function buildSpec(
   } catch (err) {
     fail([(err as Error).message]);
   }
-  let pathPrepend: string[] = [];
-  try {
-    if (opts.pathPrepend === undefined) pathPrepend = readPathPrepend(schedStateDir(project));
-    else if (opts.pathPrepend !== false) pathPrepend = normalizePathPrepend(opts.pathPrepend);
-  } catch (err) {
-    fail([(err as Error).message]);
-  }
+  const pathPrepend = resolvePathPrepend(opts, project);
   const { envPath, dropped } = serviceEnvPath(process.env.PATH, {
     prepend: pathPrepend,
     nodeDir: path.dirname(process.execPath),
@@ -185,6 +193,7 @@ function buildSpec(
   if (errors.length > 0) fail(errors);
   if (dropped.length > 0) {
     warnings.push(`left out of the service PATH (temporary or per-session): ${dropped.join(', ')}`);
+    warnings.push(...toolsLostWith(dropped, process.env.PATH, envPath));
   }
   for (const dir of pathPrepend) {
     if (!fs.existsSync(dir)) warnings.push(`--path-prepend directory no longer exists: ${dir}`);
@@ -233,7 +242,7 @@ export function registerSchedServiceCommands(sched: Command): void {
     .option(
       '--path-prepend <dir>',
       'Put <dir> first on the service PATH (repeatable). Remembered: a later install from any shell keeps it; given again, it replaces the remembered list',
-      (dir: string, prev: string[] | false | undefined) => [...(prev || []), dir]
+      (dir: string, prev: string[] | false | undefined) => collectRepeatable(dir, prev || [])
     )
     .option('--no-path-prepend', 'Forget the remembered --path-prepend directories')
     .option(
@@ -268,20 +277,35 @@ export function registerSchedServiceCommands(sched: Command): void {
       }
       const store = new SchedStore(schedStateDir(project));
       // Before the install: the choice stands even if activation fails and is retried.
-      if (opts.pathPrepend !== undefined) writePathPrepend(store.dir, pathPrepend);
-      if (pathPrepend.length > 0) {
-        console.log(
-          `[${project}] service PATH starts with ${pathPrepend.join(':')} (${path.join(store.dir, SERVICE_CONFIG_FILE)})`
-        );
-      }
+      const rememberPath = () => {
+        if (opts.pathPrepend !== undefined) writePathPrepend(store.dir, pathPrepend);
+        if (pathPrepend.length > 0) {
+          console.log(
+            `[${project}] service PATH starts with ${pathPrepend.join(':')} (${path.join(store.dir, SERVICE_CONFIG_FILE)})`
+          );
+        }
+      };
       const readiness = { lease: () => store.engineLeaseStatus() };
-      const result = opts.takeover
-        ? await takeOverAndInstall(spec, io, readiness, undefined, (pid) =>
+      let result: InstallResult;
+      if (opts.takeover) {
+        result = await takeOverAndInstall(spec, io, readiness, {
+          confirmed: rememberPath,
+          stopping: (pid) => {
+            new Journal(store.dir).append({
+              event: 'engine-takeover',
+              pid,
+              detail: `service install --takeover (pid ${process.pid}) sends SIGTERM; ${unitName(project)} replaces it`,
+            });
             console.log(
-              `[${project}] takeover: stopping engine pid ${pid} and waiting for it to exit…`
-            )
-          )
-        : await installAndVerifyService(spec, mode, io, readiness);
+              `[${project}] takeover: stopping engine pid ${pid}; this can take up to ${TAKEOVER_STOP_TIMEOUT_MS / 1000}s…`
+            );
+          },
+        });
+      } else {
+        rememberPath();
+        result = await installAndVerifyService(spec, mode, io, readiness);
+      }
+      if (result.refused) fail([`[${project}] takeover refused: ${result.notes.join(' ')}`]);
       if (result.ok) setEnsureDisabled(store, false);
       if (!result.ok) {
         console.error(
@@ -383,7 +407,7 @@ export function registerSchedServiceCommands(sched: Command): void {
       if (status.standby) console.log(`supervision: ${describeStandby(status.standby)}`);
       if (!status.supervised) {
         console.log(
-          '⚠ NOT supervised — a crash or reboot leaves the queue unattended. Run `ai-dossier sched service install`.'
+          `⚠ NOT supervised — a crash or reboot leaves the queue unattended. Run \`ai-dossier sched service install\`${lease?.alive ? ' (with `--takeover` under systemd: an engine is running)' : ''}.`
         );
       }
     });

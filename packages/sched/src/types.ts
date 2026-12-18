@@ -280,10 +280,10 @@ export interface FixAttemptRecord {
  *              → evicting(revert range) → validating
  *   evictions > ⅓ OR revert-conflict → dissolving → members requeued
  *   validating → blocked(suite-unreadable, after the fallback retry when one
- *              applied) → validating (nothing requeued or reverted; the
- *              `validating` edge exists for a future `sched resume`-style
- *              verb; exits today: `sched abandon --batch` (#562) or #686's
- *              stale-blocked reconcile when the work demonstrably shipped)
+ *              applied) → validating (nothing requeued or reverted; exits:
+ *              `sched resume --batch` (#1308, re-runs the gate), `sched
+ *              abandon --batch` (#562), or #686's stale-blocked reconcile
+ *              when the work demonstrably shipped)
  *   awaiting-merge: CONFLICTING | auto-merge-blocked → rebasing → re-validating → shipping
  *                   (2nd failure → dissolved)
  * ```
@@ -1977,6 +1977,9 @@ export type JournalEventName =
   // alert for a blind engine with its own `gh` — once per blind episode.
   // `pid` and `gh_path` are the ENGINE's, `reason` why it is blind, `detail` the message.
   | 'engine-blind-alert'
+  // #1302: `service install --takeover` is about to SIGTERM the engine `pid`, so
+  // the `engine-exit` that follows has a known sender.
+  | 'engine-takeover'
   | 'engine-exit'
   // #1301: a stopping tick skipped work it would have STARTED (dispatch, the
   // batch pass) — once per tick, so a deferred step is told apart from an idle one.

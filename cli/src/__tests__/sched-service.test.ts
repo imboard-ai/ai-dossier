@@ -33,9 +33,15 @@ import {
   normalizePathPrepend,
   readPathPrepend,
   serviceEnvPath,
+  toolsLostWith,
   writePathPrepend,
 } from '../sched-service-path';
-import { readStandbyRecord, type StandbyRecord, writeStandbyRecord } from '../sched-standby';
+import {
+  readStandbyRecord,
+  type StandbyRecord,
+  startedBySystemd,
+  writeStandbyRecord,
+} from '../sched-standby';
 import { type ProcessOps, refuseHolder, stopHolder } from '../sched-takeover';
 
 const spec: ServiceSpec = {
@@ -162,7 +168,41 @@ describe('serviceEnvPath', () => {
       nodeDir: '/opt/node/bin',
     });
     expect(r.dropped).toEqual(session);
-    expect(r.envPath).toBe([...durable, '/opt/node/bin'].join(':'));
+    // node was only reachable through a dropped directory: its real one takes that place.
+    expect(r.envPath).toBe(['/opt/node/bin', ...durable].join(':'));
+  });
+  it('#1302 keeps node where the shell had it when its directory is already there', () => {
+    const raw = '/run/user/1/x:/usr/bin:/opt/node/bin';
+    expect(serviceEnvPath(raw, { nodeDir: '/opt/node/bin' }).envPath).toBe(
+      '/usr/bin:/opt/node/bin'
+    );
+  });
+  it('#1302 names a tool the shell runs from a dropped directory', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-path-test-'));
+    const [session, durable] = ['session', 'durable'].map((d) => path.join(tmp, d));
+    try {
+      for (const [dir, tool] of [
+        [session, 'gh'],
+        [durable, 'gh'],
+        [session, 'claude'],
+        [durable, 'git'],
+      ]) {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, tool), '', { mode: 0o755 });
+      }
+      expect(toolsLostWith([session], `${session}:${durable}`, durable)).toEqual([
+        `gh: this shell runs ${session}/gh, the service ${durable}/gh`,
+        `claude: this shell runs ${session}/claude, the service finds none`,
+      ]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+  it('#1302 normalizes entries, so a spelling cannot hide a temp directory or a duplicate', () => {
+    expect(serviceEnvPath('//tmp/a/bin:/usr/../tmp/b:/usr/bin/:/usr/bin')).toEqual({
+      envPath: '/usr/bin',
+      dropped: ['/tmp/a/bin', '/tmp/b'],
+    });
   });
 });
 
@@ -597,6 +637,13 @@ describe('standby unit (#1302)', () => {
     expect(status.standby).toBeUndefined();
   });
 
+  it('only the process systemd started may record a standby, not what inherited its environment', () => {
+    expect(startedBySystemd({}, 7)).toBe(false);
+    expect(startedBySystemd({ INVOCATION_ID: 'a', SYSTEMD_EXEC_PID: '7' }, 7)).toBe(true);
+    expect(startedBySystemd({ INVOCATION_ID: 'a', SYSTEMD_EXEC_PID: '6' }, 7)).toBe(false);
+    expect(startedBySystemd({ INVOCATION_ID: 'a' }, 7)).toBe(true); // systemd < 248
+  });
+
   it('round-trips the record; junk reads as none', () => {
     writeStandbyRecord(dir, record);
     expect(readStandbyRecord(dir)).toEqual(record);
@@ -619,6 +666,7 @@ describe('--takeover (#1302)', () => {
   let io: ServiceIo;
   let ops: ProcessOps;
   let exitsOnTerm: boolean;
+  let confirmed: number;
   const engineArgv = ['/n/node', '/n/ai-dossier', 'sched', 'start', '--project', spec.project];
 
   beforeEach(() => {
@@ -627,6 +675,7 @@ describe('--takeover (#1302)', () => {
     calls = [];
     mainPid = 0;
     exitsOnTerm = true;
+    confirmed = 0;
     procs = new Map([[FOREIGN, { start: 5, state: 'S', argv: engineArgv }]]);
     lease = { alive: true, pid: FOREIGN, pid_start: 5 };
     io = {
@@ -667,25 +716,45 @@ describe('--takeover (#1302)', () => {
       spec,
       io,
       { lease: () => lease, now: () => clock, sleep, timeoutMs: 500 },
-      ops
+      { ops, confirmed: () => confirmed++, stopping: (pid) => calls.push(`stopping ${pid}`) }
     );
 
-  it('stops the foreign engine, then starts the unit, which ends up holding the lease', async () => {
+  it('starts the unit as a standby BEFORE stopping the engine, then restarts it into the lease', async () => {
     expect(await takeOver()).toMatchObject({ ok: true, activated: true });
     expect(calls).toEqual([
+      'reset-failed',
       'daemon-reload',
       'enable',
+      'start',
+      `stopping ${FOREIGN}`,
       `SIGTERM ${FOREIGN}`,
       'reset-failed',
-      'start',
+      'restart',
     ]);
+    expect(confirmed).toBe(1);
     expect(lease).toMatchObject({ pid: mainPid });
   });
 
-  it('restarts a unit that was already installed', async () => {
-    installService(spec, 'systemd', { ...io, render: true });
-    expect((await takeOver()).ok).toBe(true);
-    expect(calls.at(-1)).toBe('restart');
+  it('leaves the engine alone when the unit cannot be started', async () => {
+    const run = io.run;
+    io.run = (f, args) => (args[1] === 'start' ? null : run(f, args));
+    expect(await takeOver()).toMatchObject({ ok: false, activated: false });
+    expect(calls.filter((c) => c.startsWith('SIGTERM'))).toEqual([]);
+  });
+
+  it('says so when the old engine is gone and no replacement came up', async () => {
+    const run = io.run;
+    io.run = (f, args) => (args[1] === 'restart' ? null : run(f, args));
+    const result = await takeOver();
+    expect(result.ok).toBe(false);
+    expect(result.notes.at(-1)).toMatch(/was stopped and no running replacement was confirmed/);
+  });
+
+  it('names a cron watchdog left behind, which could win the lease back', async () => {
+    io.readCrontab = () => renderCronBlock(spec);
+    const result = await takeOver();
+    expect(result.ok).toBe(true);
+    expect(result.notes.at(-1)).toMatch(/cron watchdog is still installed/);
   });
 
   it("signals nothing when the lease is free or already the unit's", async () => {
@@ -723,19 +792,21 @@ describe('--takeover (#1302)', () => {
   ])('refuses %s: no signal, no unit written, no systemctl change', async (_name, arrange, why) => {
     arrange();
     const result = await takeOver();
-    expect(result).toMatchObject({ ok: false, activated: false, changed: false });
+    expect(result).toMatchObject({ ok: false, activated: false, changed: false, refused: true });
+    expect(confirmed).toBe(0);
     expect(result.notes.join(' ')).toMatch(why);
     expect(calls).toEqual([]);
     expect(fs.readdirSync(dir)).toEqual([]);
   });
 
-  it('an engine that does not exit: one SIGTERM, reported, and the unit still started as a standby', async () => {
+  it('an engine that does not exit: one SIGTERM, reported, and the unit left standing by', async () => {
     exitsOnTerm = false;
     const result = await takeOver();
     expect(result).toMatchObject({ ok: false, activated: false });
-    expect(result.notes.join(' ')).toMatch(/did not exit within 130s.*standby/);
+    expect(result.notes.join(' ')).toMatch(/did not exit within 130s.*stands by/);
     expect(calls.filter((c) => c.startsWith('SIGTERM'))).toHaveLength(1);
-    expect(calls.at(-1)).toBe('start');
+    expect(calls.indexOf('start')).toBeLessThan(calls.indexOf(`SIGTERM ${FOREIGN}`));
+    expect(calls).not.toContain('restart');
   });
 
   it('resolves the project of an engine started without --project from its cwd; accepts --project=', () => {
@@ -766,6 +837,19 @@ describe('--takeover (#1302)', () => {
     expect(calls).toEqual([]);
   });
 
+  it('re-checks identity after the slow project lookup: a pid reused meanwhile is left alone', async () => {
+    procs.set(FOREIGN, { start: 5, state: 'S', argv: engineArgv.slice(0, 4) });
+    ops.cwdProject = () => {
+      procs.set(FOREIGN, { start: 6, state: 'S', argv: ['/usr/bin/postgres'] });
+      return spec.project;
+    };
+    const timing = { now: () => clock, sleep };
+    expect(await stopHolder({ pid: FOREIGN, pid_start: 5 }, spec.project, timing, ops)).toEqual({
+      stopped: true,
+    });
+    expect(calls).toEqual([]);
+  });
+
   it('counts a zombie as exited; reports a failed signal', async () => {
     const holder = { pid: FOREIGN, pid_start: 5 };
     const timing = { now: () => clock, sleep };
@@ -780,7 +864,7 @@ describe('--takeover (#1302)', () => {
     ops.terminate = throwing('EPERM');
     expect(await stopHolder(holder, spec.project, timing, ops)).toMatchObject({
       stopped: false,
-      signalled: false,
+      reason: expect.stringContaining('could not signal'),
     });
     ops.terminate = throwing('ESRCH');
     expect(await stopHolder(holder, spec.project, timing, ops)).toEqual({ stopped: true });

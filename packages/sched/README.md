@@ -37,7 +37,7 @@ ai-dossier sched start --once     # a single reconcile+refill tick (cron-style)
 ai-dossier sched status           # queue (+pr/cleanup), engine lease, slots, batches, blocked/failed; --anchors adds the ledger anchor sweep (#768) plus orphaned anchors no longer in state.batches (#790)
 ai-dossier sched pause            # prevent every new agent process; live units keep running
 ai-dossier sched resume
-ai-dossier sched resume --batch b1  # recheck a gate-inconclusive block (#583), or re-run gate + tail over a batch blocked over landed work (#822)
+ai-dossier sched resume --batch b1  # recheck a gate-inconclusive block (#583), or re-run gate + tail over a batch blocked over landed work (#822) or by a suite-unreadable gate (#1308)
 ai-dossier sched stop --issue 42  # terminate one full-cycle agent (or stop a parked batch member, #832) and record it stopped (no recovery)
 ai-dossier sched stop --batch b1  # terminate every batch agent (incl. parallel members) and stop unfinished members
 ai-dossier sched abandon --issue 42 --reason "operator abort"
@@ -453,27 +453,37 @@ ai-dossier sched service uninstall
 - **Service PATH** (#1302, systemd and cron): the installing shell's PATH, absolute entries only,
   minus directories that will not outlive that shell: anything under the temp directory, `/tmp`,
   `/run/user/` or a `worktrees/` directory, `~/.claude/*` (except `~/.claude/local`), and any path
-  with a directory named by a bare hash or UUID. Install prints what it left out. To put a directory
-  first (a `gh` wrapper, for example), use `--path-prepend <dir>` (repeatable). It is stored in
-  `<sched-dir>/service.json`, so a later `install` from any shell keeps it, and `uninstall` leaves it
-  there. Passing the option again replaces the stored list; `--no-path-prepend` clears it. `--print`
-  shows the result without storing anything. A systemd drop-in that sets `PATH` still overrides the unit.
+  with a directory named by a bare hash or UUID. Install prints what it left out, and which of `node`, `npm`,
+  `git`, `gh` and `claude` the shell ran from there. If node's own
+  directory is not on that PATH (fnm, for example), it takes the place of the first entry left out;
+  if nothing usable remains, the system directories are used. A systemd drop-in that sets `PATH`
+  still overrides the unit.
+- **`--path-prepend <dir>`** (#1302, repeatable) puts a directory first, for example one with a `gh`
+  wrapper. It is stored in `<sched-dir>/service.json`, so a later `install` from any shell keeps it,
+  and `uninstall` leaves it there. Passing the option again replaces the stored list;
+  `--no-path-prepend` clears it. `--print` shows the result without storing anything; `--no-activate`
+  does store it. The directory must exist, be absolute, contain no `:`, and not be one the PATH filter
+  above would leave out. A stored directory that has since disappeared only causes a warning. An
+  invalid `service.json` stops the install instead of dropping the list.
 - **Standby** (#1302): while an engine outside the unit holds the lease, each start of the unit exits
-  0 with `already running (pid N)` and systemd retries it, so the unit takes over when that engine
-  exits. `service status` and the `sched start` notice report this as
-  `supervised (standby; pid N holds the lease)` (`standby.holder_pid` in `--json`). The refused start
-  records itself in `<sched-dir>/engine-standby.json`. Only a unit in `auto-restart` whose last run is
-  the recorded one counts, so a crash-looping unit is still reported as NOT supervised. On
-  systemd < 254 the retries stay 10 s apart and reach `StartLimitBurst`, which leaves the unit
-  `failed` and not supervised.
-- **Takeover** (#1302): `install --takeover` sends SIGTERM to the engine that holds the lease outside
-  the unit, waits up to 130 s for it to exit (its agents and gates keep running), starts the unit, then
-  runs the readiness check, so success means the lease belongs to the unit's MainPID. It signals only a
-  process confirmed as this project's engine: the pid's start time matches the lease (a reused pid is
-  refused), its command line is `sched start`, and its `--project` (or its cwd's repository) is this
-  project. Otherwise it exits nonzero before writing the unit or signalling anything. It never sends SIGKILL:
-  if the engine does not exit, install fails and the unit is left running as a standby. systemd
-  installs on Linux only.
+  0 with `already running (pid N)` and systemd retries it, at most 5 minutes apart, so the unit takes
+  over when that engine exits. `service status` and the `sched start` notice report this as
+  `supervised (standby; pid N holds the lease)` (`standby.holder_pid` in `--json`; null, with the text
+  saying the lease is free, between that engine's exit and the next retry). The refused start records
+  itself in `<sched-dir>/engine-standby.json`. Only a unit in `auto-restart` whose last run is the
+  recorded one counts, so a crash-looping unit is still reported as NOT supervised. A plain `install`
+  in this state exits nonzero but leaves the unit standing by. On systemd < 254 the retries stay 10 s
+  apart and reach `StartLimitBurst`, which leaves the unit `failed` and not supervised.
+- **Takeover** (#1302, systemd only): `install --takeover` moves the lease from such an engine to the
+  unit. It starts the unit as a standby first, so an engine comes back even if the installer dies; then
+  journals `engine-takeover`, sends SIGTERM to the lease holder, waits up to 130 s for it to exit (its
+  agents and gates keep running), restarts the unit and runs the readiness check. Success means the
+  lease belongs to the unit's MainPID. It signals only a process confirmed as this project's engine:
+  the pid's start time matches the lease (a reused pid is refused), its command line is `sched start`,
+  and its `--project` (or its cwd's repository) is this project. Otherwise it exits nonzero before
+  writing anything. Identity is checked again right before the signal; a refusal there signals nothing
+  and leaves the unit standing by. It never sends SIGKILL: if the engine does not exit, install fails
+  and the unit stands by.
 - **cron fallback** (no systemd): a tagged crontab block with `@reboot` and a per-minute
   `sched ensure-running` watchdog (`%` is escaped for cron). The watchdog starts a detached engine
   (output to `<sched-dir>/engine.log`) when no live engine holds the lease, after raising the
@@ -647,7 +657,7 @@ makes either side fall back to the directory name and use another state director
 login that does not share the engine's failure.
 
 `engine-started` carries `tick_mode` (`worker`/`inline`), `supervised`
-(`systemd`/`cron`/`none`) and `gh_path`.
+(`systemd`: systemd runs this engine or its unit stands by to take over, #1302; `cron`; `none`) and `gh_path`.
 
 **#920's silent exit:** the log ended in `nothing to do`, which is just an idle tick's line.
 Only SIGINT had a handler, so a SIGTERM/SIGHUP (another session's restart, a closing
@@ -819,7 +829,8 @@ validating → attributing → fixing (ONE bounded attempt) → validating
                          → reviewing (batch preserved; only the evicted
                            members requeue — strategy=partial, #563)
   suite report unreadable, after the fallback retry when one applied
-                         → blocked → validating (nothing requeued/reverted; #562)
+                         → blocked → validating (nothing requeued/reverted; #562;
+                           via `sched resume --batch`, #1308)
 awaiting-merge (CONFLICTING | auto-merge-blocked)
                           → rebasing → re-validating → shipping
                           → (2nd occurrence) dissolving into two half-batches
@@ -1063,6 +1074,7 @@ ready → executing(serial: member i/N ⟲ | parallel: members ∥, ordered land
 failure rails: executing → dissolving (a member self-reports blocked)
                validating → attributing → (fixing | evicting) → validating → dissolving
                validating → blocked (suite report unreadable, #562) → validating
+                 (`sched resume --batch <id>` re-runs the gate; nothing requeued/reverted, #1308)
                executing → blocked (gate-inconclusive:<cap>, #583) → executing
                  (`sched resume --batch <id>` re-runs the gate; nothing requeued/reverted)
                (dissolve refused | tail) → blocked (dissolve-refused:* / tail-blocked:* /
@@ -1412,8 +1424,8 @@ State schema 1.24.0: `IssueStatus` gains `handed-back`; `EvictionRecord` gains o
 ### Resuming a batch blocked over landed work (#822)
 
 `sched resume --batch <id>` on a batch blocked `dissolve-refused:*` (#810) or on one of #832's
-tail blocks (`tail-blocked:*`, `members-mismatch:*`, `respawn-cap:tail`) —
-`LANDED_RESUMABLE_BLOCK_PREFIXES` — calls `resumeLandedBatch`: `blocked → validating`, with
+tail blocks (`tail-blocked:*`, `members-mismatch:*`, `respawn-cap:tail`, `tail-dirty-worktree`),
+or `suite-unreadable` (#1308, differences below) — `LANDED_RESUMABLE_BLOCK_PREFIXES` — calls `resumeLandedBatch`: `blocked → validating`, with
 `blocked_reason`/`agent_exits` cleared and `executing_member` pinned to the last member (so
 `runValidate` never re-admits a member the dissolve released). The engine's next tick
 re-runs the batch gate and then the tail over the landed members only; a gate still red
@@ -1424,6 +1436,27 @@ reconcile settle it), or the tail's own members check would refuse the same land
 (`tailMembersRefusal`). The CLI also refuses when the integration worktree is gone from disk
 or a profiled batch's dispatch profile no longer resolves (restore it first).
 `gate-inconclusive:*` keeps its own recheck (`resumeBlockedGate`).
+
+**`suite-unreadable` (#1308)** resumes the same way, with two differences:
+
+- `executing_member` is kept, not pinned. A member can join while the suite runs (#714), so the
+  block can predate its run; a green gate then re-admits it. `resumeLandedBatch` returns those
+  members as `pending`.
+- The CLI first makes the integration worktree and its branch on origin the same commit
+  (`syncIntegrationWorktree`): it fast-forwards when origin is ahead and pushes (never forced)
+  when the worktree is. It refuses when the worktree is on another branch, has uncommitted
+  tracked changes or has diverged from origin, or when origin cannot be reached. Untracked files
+  are allowed but listed, since the gate sees them and the PR will not. `--json` reports `head`,
+  `sync` (`none` / `fast-forwarded` / `pushed`) and `untracked`.
+
+To recover such a batch: read the `suite-failed` journal line, commit the fix on the integration
+branch (any extra commit is fine), then run `sched resume --batch <id>`. The gate reads its
+manifest from the batch worktree, so a fix to it (such as a longer timeout) must be on that branch
+too, not only on the base. A still-unreadable gate
+blocks the batch `suite-unreadable` again and keeps everything; a readable red one is attributed
+as usual. A fix commit whose subject ends in `(#N)` for an issue outside the batch is not
+recorded as a member range, and the tail prompt names it so the tail does not read it as a
+members mismatch.
 
 ### Wrong-procedure members are re-prompted once (#822)
 
@@ -1661,7 +1694,9 @@ import {
   type CapOutcome,       // ok | task-failed | automation-broken | capability-unavailable
   type CapabilityGateResult, // {outcome: CapOutcome, outputTail?, reason?} — runCapability's return shape (#583)
   resumeBlockedGate,     // #583: sched resume --batch <id> — re-run the gate that blocked a batch
-  resumeLandedBatch,     // #822: sched resume --batch <id> over landed work — blocked → validating
+  resumeLandedBatch,     // #822: sched resume --batch <id> over landed work — blocked → validating; returns landed + pending
+  SUITE_UNREADABLE_REASON, // #562: the blocked_reason of an unreadable batch gate
+  syncIntegrationWorktree, type IntegrationSync, // #1308: sync the integration worktree with origin before a suite-unreadable resume (the CLI calls it; resumeLandedBatch does not)
   isLandedResumableBlock, LANDED_RESUMABLE_BLOCK_PREFIXES, // #822: which blocks resumeLandedBatch accepts
   isWrongProcedureMilestone, wrongProcedureShippedPr, // #822: wrong-procedure detection; did the stray run already ship?
   wrongProcedureDirective, WRONG_PROCEDURE_MARKER, // #822: the re-prompt text and its fixed opening
