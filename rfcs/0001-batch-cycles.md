@@ -234,11 +234,9 @@ failure edges:
   evictions > ⅓ OR revert-conflict → dissolving → members requeued (smaller batches / full)
     [amended #810] a dissolve never requeues or discards VALIDATED members — on the executing rail it is suppressed (the batch continues), a `full` dissolve blocks for the operator instead
   validating → blocked(suite-unreadable, after the fallback-runner retry when
-             one applied) → validating (nothing requeued or reverted; today's
-             only real exit for THIS blocked case is still dissolving via
-             `sched abandon --batch` — a resume verb exists for the
-             executing→blocked case below (#583, F.11), not yet for this
-             validating→blocked one; #562)
+             one applied) → validating (nothing requeued or reverted; #562.
+             [amended #1308] `sched resume --batch <id>` re-runs the gate on
+             the integration branch's head; `sched abandon --batch` dissolves)
   executing → blocked(gate-inconclusive:<cap>, #583 F.11) → executing
              (nothing requeued or reverted; `sched resume --batch <id>`
              re-runs the gate and resolves the block)

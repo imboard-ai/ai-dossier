@@ -1188,6 +1188,12 @@ function exitedMemberIds(batch: BatchEntry): Set<number> {
  */
 export const DISSOLVE_REFUSED_PREFIX = 'dissolve-refused:';
 
+/**
+ * #562: `blocked_reason` of a batch whose aggregate gate failed without a
+ * readable report. `sched resume --batch` re-runs the gate (#1308).
+ */
+export const SUITE_UNREADABLE_REASON = 'suite-unreadable';
+
 export interface DissolveOptions {
   /**
    * `full` requeues every unshipped member as its own full-cycle run (#810:
@@ -1753,9 +1759,8 @@ export interface BlockOptions {
  * exactly as they are (the caller must not tear the worktree down) so a human
  * can inspect why the suite command failed to produce a report — dissolving
  * here would discard a possibly-green batch's work to "fix" a problem in
- * tooling, not in the code (docs/agent-traps.md). The `validating` transition
- * below is where a future resume verb would land once the suite command is
- * fixed; today's only real exit from `blocked` is `sched abandon --batch`.
+ * tooling, not in the code (docs/agent-traps.md). Once the cause is fixed,
+ * `sched resume --batch` goes back to `validating` and re-runs it (#1308).
  */
 export function blockBatch(
   state: SchedState,

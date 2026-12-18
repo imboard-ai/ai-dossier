@@ -18,7 +18,7 @@ import {
   type RunnableUnit,
   runnableUnits,
 } from './readiness';
-import { DISSOLVE_REFUSED_PREFIX } from './recovery';
+import { DISSOLVE_REFUSED_PREFIX, SUITE_UNREADABLE_REASON } from './recovery';
 import {
   CLEARED_SLOT_FIELDS,
   findBatch,
@@ -291,7 +291,8 @@ export function stopIssue(
  * #822: the `blocked_reason`s a batch can be RESUMED from over its landed
  * work — blocks where the members that landed are good and what stopped is
  * the batch's own machinery: a `full` dissolve refused over validated members
- * (#810 `dissolve-refused:<why>`) and #832's tail-stage blocks.
+ * (#810 `dissolve-refused:<why>`), #832's tail-stage blocks, and a batch gate
+ * that failed without a readable report (#562 `suite-unreadable`, #1308).
  * `no-landed-members` is deliberately absent (nothing to resume), as are the
  * gate block (`gate-inconclusive:*` has its own recheck, `resumeBlockedGate`)
  * and post-merge reasons.
@@ -304,6 +305,7 @@ export const LANDED_RESUMABLE_BLOCK_PREFIXES: readonly string[] = [
   // #940: a tail respawn over a dirty / post-gate worktree — the operator
   // commits or discards, then resumes.
   'tail-dirty-worktree',
+  SUITE_UNREADABLE_REASON,
 ];
 
 /** #822: whether `reason` is a block `resumeLandedBatch` can resume. */
@@ -319,7 +321,10 @@ export function isLandedResumableBlock(reason: string | null): boolean {
  * full-cycle (`sched abandon --batch`) or leaving them to a hand-opened PR.
  * `executing_member` is pinned to the last member: `runValidate` goes back to
  * `executing` while it points below the end, which here would re-dispatch
- * members the dissolve already released. The respawn count starts fresh.
+ * members the dissolve already released. A `suite-unreadable` block (#1308)
+ * released nobody, so it keeps the pointer: a member admitted while the suite
+ * ran (#714) has not run yet, and a green gate must re-admit it, not skip it
+ * (`pending` names those). The respawn count starts fresh.
  * Pure: refuses (throws `SchedNotFoundError`, naming why) when the batch is
  * not blocked on a resumable reason, holds no landed member, lacks its
  * integration worktree/branch/anchor, already has a PR recorded, would be
@@ -331,7 +336,14 @@ export function resumeLandedBatch(
   state: SchedState,
   batchId: string,
   now: Date = new Date()
-): { state: SchedState; landed: number[]; reason: string; clearedExits: number } {
+): {
+  state: SchedState;
+  landed: number[];
+  /** #1308: members that have not run yet — dispatched once the gate is green. */
+  pending: number[];
+  reason: string;
+  clearedExits: number;
+} {
   const batch = findBatch(state, batchId);
   if (!batch) {
     throw new SchedNotFoundError(`Batch not found: ${batchId}`);
@@ -375,6 +387,8 @@ export function resumeLandedBatch(
       `Batch ${batchId} still holds slot(s) ${held.map((s) => s.id).join(',')} — stop its agents first (\`sched stop --batch ${batchId}\` stops the batch; wait for them to exit instead to keep it)`
     );
   }
+  const executingMember =
+    reason === SUITE_UNREADABLE_REASON ? batch.executing_member : batch.members.length;
   const next = transitionBatch(
     state,
     batchId,
@@ -382,13 +396,14 @@ export function resumeLandedBatch(
     {
       blocked_reason: null,
       agent_exits: null,
-      executing_member: batch.members.length,
+      executing_member: executingMember,
     },
     now
   );
   return {
     state: next,
     landed,
+    pending: batch.members.slice(executingMember),
     reason: reason as string,
     clearedExits: batch.agent_exits?.count ?? 0,
   };
