@@ -24,6 +24,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { ENGINE_SERVICE_STOP_TIMEOUT_SEC } from '@ai-dossier/sched';
 
 export type ServiceMode = 'systemd' | 'cron';
 
@@ -137,7 +138,9 @@ export function renderSystemdUnit(spec: ServiceSpec): string {
     'RestartMaxDelaySec=300',
     // Kill ONLY the engine on stop/restart — dispatched agents outlive it (#679).
     'KillMode=process',
-    'TimeoutStopSec=60',
+    // #1301: past the engine's own stop deadline, so its journaled `stop-timeout`
+    // (naming any in-flight gate) always lands before systemd's SIGKILL.
+    `TimeoutStopSec=${ENGINE_SERVICE_STOP_TIMEOUT_SEC}`,
     '',
     '[Install]',
     'WantedBy=default.target',

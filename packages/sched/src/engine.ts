@@ -177,6 +177,14 @@ import {
 } from './types';
 
 export interface EngineDeps {
+  /**
+   * #1301: the engine was asked to stop while this tick runs (the off-thread
+   * tick's view of the main thread's stop flag). A stopping tick still
+   * reconciles what it already owns, but starts no NEW work: no issue or
+   * report-agent dispatch, no batch pass (claims, warm-ups, verification
+   * gates). Absent → never stopping (the inline tick, tests).
+   */
+  stopRequested?: () => boolean;
   store: SchedStore;
   journal: Journal;
   groundTruth: GroundTruth;
@@ -3535,17 +3543,22 @@ export function tick(deps: EngineDeps, config: SchedConfig): TickResult {
   const rescued = rescueBeforeTakeover(deps, state0);
   pruneRescueRefsDaily(deps);
 
+  const stopping = (): boolean => deps.stopRequested?.() ?? false;
+
   const pass1 = deps.store.withLock((state) => {
     const ctx: TickCtx = { deps, config, dispatch, result: emptyResult(), mechanism, rescued };
     let next = reconcileSlots(ctx, state, polled);
     next = reconcileParked(ctx, next, prPoll);
     next = reconcileStaleFailedParks(ctx, next, prPoll);
     next = requeueOrphanedDispatches(ctx, next);
-    next = dispatchReportAgents(ctx, next, config);
+    // #1301: a stopping engine dispatches nothing new — the next engine will.
+    if (!stopping()) next = dispatchReportAgents(ctx, next, config);
     // #544: immediately before the dispatch pass, so a cleared label can be
     // dispatched this same tick and a fresh one can never be dispatched over.
     next = reconcileLabelBlocks(ctx, next, labelPoll);
-    next = dispatchAssignments(ctx, next, config, labelVerifiedIssues, closedPoll);
+    if (!stopping()) {
+      next = dispatchAssignments(ctx, next, config, labelVerifiedIssues, closedPoll);
+    }
     return {
       state: next,
       result: { tick: ctx.result, teardownPending: teardownPendingIssues(next) },
@@ -3584,7 +3597,7 @@ export function tick(deps: EngineDeps, config: SchedConfig): TickResult {
           );
         }
         next = recordTeardowns(ctx, next, results);
-        const withReport = dispatchReportAgents(ctx, next, config);
+        const withReport = stopping() ? next : dispatchReportAgents(ctx, next, config);
         return { state: withReport, result: ctx.result };
       });
     }
@@ -3607,7 +3620,9 @@ export function tick(deps: EngineDeps, config: SchedConfig): TickResult {
   // Only runs when the operator configured batch exec deps; without them a
   // `ready` batch stays queued (visible in `sched status`) rather than
   // crashing.
-  if (deps.batchExec !== undefined && deps.runBatchSuite !== undefined) {
+  // #1301: the batch pass claims slots, warms worktrees and runs verification
+  // gates — none of it may START once a stop was requested.
+  if (deps.batchExec !== undefined && deps.runBatchSuite !== undefined && !stopping()) {
     const batchDeps: BatchDispatchDeps = {
       store: deps.store,
       journal: deps.journal,

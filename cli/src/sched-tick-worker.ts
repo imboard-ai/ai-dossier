@@ -16,11 +16,18 @@ import fs from 'node:fs';
 import { parentPort, workerData } from 'node:worker_threads';
 import { Journal, type SchedConfig, SchedStore, type TickResult, tick } from '@ai-dossier/sched';
 import { buildEngineDeps } from './commands/sched';
+import { installStopControl, type ParkedMessage, stopRequested } from './engine-stop-control';
 
 export interface TickWorkerData {
   stateDir: string;
   repoDir: string;
   anchorRepo?: string;
+  /**
+   * #1301: the engine's shared stop flag (`engine-stop-control.ts`). With it a
+   * stop raised on the main thread reaches the tick: no new gate or dispatch
+   * starts, and a wait on a recorded gate parks so the engine can exit at once.
+   */
+  stopControl?: SharedArrayBuffer;
 }
 
 /** Bounded retry for a full non-blocking stdout/stderr. */
@@ -80,6 +87,12 @@ if (parentPort !== null) {
   process.stderr.write = writeThrough(2);
   const port = parentPort;
   const data = workerData as TickWorkerData;
+  if (data.stopControl !== undefined) {
+    installStopControl(data.stopControl, (parked) => {
+      const message: ParkedMessage = { parked };
+      port.postMessage(message);
+    });
+  }
   const store = new SchedStore(data.stateDir);
   let tickConfig: SchedConfig | undefined;
   const deps = buildEngineDeps({
@@ -87,6 +100,7 @@ if (parentPort !== null) {
     journal: new Journal(store.dir),
     anchorRepo: data.anchorRepo,
     repoDir: data.repoDir,
+    ...(data.stopControl !== undefined ? { stopRequested } : {}),
     getTickConfig: () => {
       if (tickConfig === undefined) throw new Error('tick worker: no tick config yet');
       return tickConfig;

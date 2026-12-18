@@ -50,6 +50,14 @@ describe('systemd unit rendering (#945 AC1)', () => {
     expect(unit).toContain('WantedBy=default.target');
   });
 
+  it("#1301 TimeoutStopSec is at least the engine's own stop timeout (no SIGKILL before the journaled stop-timeout)", () => {
+    const m = unit.match(/^TimeoutStopSec=(\d+)$/m);
+    expect(m).not.toBeNull();
+    const sec = Number(m?.[1]);
+    expect(sec).toBe(schedApi.ENGINE_SERVICE_STOP_TIMEOUT_SEC);
+    expect(sec * 1000).toBeGreaterThanOrEqual(schedApi.DEFAULT_STOP_TIMEOUT_MS);
+  });
+
   it('bounds a crash loop: start limits and exponential restart backoff', () => {
     expect(unit).toMatch(/^StartLimitIntervalSec=600$/m);
     expect(unit).toMatch(/^StartLimitBurst=10$/m);

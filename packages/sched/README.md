@@ -519,10 +519,10 @@ adds a second line with its stack):
 
 | reason | cause | lease |
 |---|---|---|
-| `signal:SIGTERM` / `SIGINT` | graceful stop: finish the tick, agents keep running. A `engine-stopping.json` marker is written first; a second signal exits at once (`signal-repeat`); a hard deadline (120 s) forces `stop-timeout` if the stop never completes | released |
+| `signal:SIGTERM` / `SIGINT` | graceful stop: finish the tick, agents keep running. A `engine-stopping.json` marker is written first; a second signal exits at once (`signal-repeat`); a hard deadline (`DEFAULT_STOP_TIMEOUT_MS`, 60 s) forces `stop-timeout` if the stop never completes. Since #1301 a stop that finds the tick waiting on a recorded gate (or about to launch one) appends a second `signal:<SIG>` line naming it — `gate <cap> pid N left for adoption` — and exits at once | released |
 | `signal-ignored:SIGHUP` | SIGHUP never stops the engine (nohup / a closing terminal must not kill an unattended engine); journaled, engine keeps running | kept |
 | `normal` | the loop returned after a stop request (or `--once` finished its tick) | released |
-| `stop-timeout` | a requested stop was still running at the deadline; forced exit | released |
+| `stop-timeout` | a requested stop was still running at the deadline; forced exit. The detail names the gates this engine launched or waits on (#1301), or says `wedged tick? no gate in flight` | released |
 | `uncaught-exception` / `unhandled-rejection` | crash, stack in `detail`, exit code 70 | **kept** as the crash marker |
 | `process-exit` | a bare `process.exit()` nothing else logged | released |
 | *(no line)* | SIGKILL — the OOM killer, or a host process reaper (cron jobs killing long-lived TTY-less `node` processes); check `journalctl -k`, allowlist `ai-dossier sched` / `ai-dossier cap run` in reapers (#1233) — unobservable | left stale |
@@ -534,10 +534,14 @@ the engine's own execs have explicit budgets) and the stop is therefore bounded 
 Since #1233 the continuous `sched start` loop runs each tick in a worker thread
 (`DOSSIER_SCHED_INLINE_TICK=1` restores the inline tick; `--once` is always inline), so
 SIGTERM/SIGINT are handled and journaled at once even during a 25–55 min batch gate. The
-graceful stop still waits for the tick, so a stop mid-gate ends as `stop-timeout` after 120 s
-(or the supervisor's own stop timeout); the gate runs in its own process group, keeps
-running, and the next engine adopts it from `<state>/in-flight/` instead of launching a
-duplicate.
+graceful stop reaches the tick too (#1301): the main thread shares its stop flag with the
+worker, so a stopping tick starts no new dispatch, batch pass or gate, and a tick waiting on a
+recorded gate parks — the engine journals the gate left for adoption, releases the state lock
+and lease and exits within seconds. The gate runs in its own process group, keeps running,
+and the next engine adopts it from `<state>/in-flight/` instead of launching a duplicate. The
+service unit's `TimeoutStopSec` (`ENGINE_SERVICE_STOP_TIMEOUT_SEC`, 75 s) outlasts the
+engine's own 60 s deadline, so a stop busy elsewhere still journals its `stop-timeout`
+before systemd's SIGKILL.
 
 The lease's `updated_at` is a heartbeat rewritten (compare-and-swap on the lease id) every
 tick and, since #1233, every 30 s while an off-thread tick is waiting on a live gate this

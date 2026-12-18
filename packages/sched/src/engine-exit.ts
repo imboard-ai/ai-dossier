@@ -66,8 +66,26 @@ export function clearStoppingMarker(dir: string): void {
   fs.rmSync(path.join(dir, STOPPING_MARKER_FILE), { force: true });
 }
 
-/** Deadline for a requested stop to finish before the engine forces its own exit. */
-export const DEFAULT_STOP_TIMEOUT_MS = 120_000;
+/**
+ * Deadline for a requested stop to finish before the engine forces its own exit.
+ * #1301: a stop no longer waits out a gate (the tick parks and the engine exits
+ * at once, leaving the gate for adoption), so this only bounds a tick busy with
+ * something else. It must expire BEFORE a supervisor's own stop timeout — see
+ * {@link ENGINE_SERVICE_STOP_TIMEOUT_SEC} — or the SIGKILL lands first and the
+ * `stop-timeout` line naming the in-flight gates is never written.
+ */
+export const DEFAULT_STOP_TIMEOUT_MS = 60_000;
+
+/** Margin a supervisor grants past the engine's own deadline (journal + lease release). */
+export const SERVICE_STOP_MARGIN_SEC = 15;
+
+/**
+ * `TimeoutStopSec` the service installer writes (#1301 AC4): the engine's own
+ * stop deadline plus {@link SERVICE_STOP_MARGIN_SEC}, so systemd's SIGKILL never
+ * pre-empts the engine's journaled `stop-timeout`.
+ */
+export const ENGINE_SERVICE_STOP_TIMEOUT_SEC =
+  Math.ceil(DEFAULT_STOP_TIMEOUT_MS / 1000) + SERVICE_STOP_MARGIN_SEC;
 
 /** The slice of `process` the installer needs — injectable so tests never signal the test runner. */
 export interface ExitProcess {
@@ -80,6 +98,13 @@ export interface ExitProcess {
 export interface EngineExitLogger {
   /** Journal a graceful, loop-returned exit (`normal`). Idempotent with the rest. */
   logNormalExit(detail?: string): void;
+  /**
+   * #1301: journal the exit of a stop that did NOT wait for the tick — one more
+   * `engine-exit` line with reason `signal:<SIG>` (the signal that asked for the
+   * stop) and `detail`, e.g. "gate test.focused pid N left for adoption". Always
+   * appended, like `stop-timeout`: the signal's own line was written on arrival.
+   */
+  logStopExit(detail: string): void;
   /** False after a crash: the lease must stay behind as the crash marker. */
   shouldReleaseLease(): boolean;
   /** The recorded reason, or null before any exit path fired. */
@@ -111,6 +136,11 @@ export function installEngineExitLogging(opts: {
   markStopping?: (signal: string) => void;
   /** Hard deadline for a requested stop (default {@link DEFAULT_STOP_TIMEOUT_MS}); 0 disables. */
   stopTimeoutMs?: number;
+  /**
+   * #1301: the gates still in flight when a stop times out (one line, or null
+   * for none) — named in the `stop-timeout` detail instead of "wedged tick?".
+   */
+  inFlightDetail?: () => string | null;
   proc?: ExitProcess;
   now?: () => Date;
   /** Timer factory — injectable so tests never wait out a real deadline. */
@@ -121,6 +151,7 @@ export function installEngineExitLogging(opts: {
   let recorded: string | null = null;
   let crashed = false;
   let signalled = false;
+  let stopSignal: string | null = null;
 
   const append = (reason: string, detail?: string): void => {
     try {
@@ -155,6 +186,7 @@ export function installEngineExitLogging(opts: {
       return;
     }
     signalled = true;
+    stopSignal = signal;
     try {
       opts.markStopping?.(signal);
     } catch {
@@ -163,9 +195,19 @@ export function installEngineExitLogging(opts: {
     record(`signal:${signal}`, 'graceful stop requested; spawned agents keep running');
     if (stopTimeoutMs > 0) {
       setTimer(() => {
+        let inFlight: string | null = null;
+        try {
+          inFlight = opts.inFlightDetail?.() ?? null;
+        } catch {
+          // advisory — the forced exit must still happen
+        }
         append(
           'stop-timeout',
-          `stop requested by ${signal} ${stopTimeoutMs} ms ago but the engine is still running (wedged tick?); forcing exit`
+          `stop requested by ${signal} ${stopTimeoutMs} ms ago but the engine is still running ` +
+            (inFlight !== null
+              ? `with gate(s) in flight: ${inFlight}`
+              : '(wedged tick? no gate in flight)') +
+            '; forcing exit'
         );
         proc.exit(128 + SIGNAL_NUMBERS[signal]);
       }, stopTimeoutMs).unref();
@@ -202,6 +244,10 @@ export function installEngineExitLogging(opts: {
 
   return {
     logNormalExit: (detail) => record('normal', detail),
+    logStopExit: (detail) => {
+      if (recorded === null) recorded = `signal:${stopSignal ?? 'unknown'}`;
+      append(`signal:${stopSignal ?? 'unknown'}`, detail);
+    },
     shouldReleaseLease: () => !crashed,
     reason: () => recorded,
     dispose: () => {

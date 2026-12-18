@@ -43,6 +43,7 @@ import {
   writeInFlight,
 } from '@ai-dossier/sched';
 import { CAP_ENVELOPE_FILE_ENV } from './capability';
+import { canPark, parkForStop, stopRequested, waitOrStop } from './engine-stop-control';
 
 /** Poll cadence while waiting for a gate. */
 export const TRACKED_POLL_MS = 500;
@@ -154,13 +155,31 @@ function errno(message: string, code: string): Error {
  * `inFlightAlive` still confirms it is OUR gate (identity-checked: a recycled
  * pid never gets a group signal). Returns whether it timed out.
  */
-function waitForRun(record: InFlightCapRun, deadlineMs: number): { timedOut: boolean } {
+function waitForRun(
+  record: InFlightCapRun,
+  deadlineMs: number,
+  recorded = true
+): { timedOut: boolean } {
   const statusFile = path.join(record.run_dir, IN_FLIGHT_RUN_FILES.status);
   for (;;) {
     if (fs.existsSync(statusFile)) return { timedOut: false };
     if (!inFlightAlive(record)) return { timedOut: false };
     if (Date.now() >= deadlineMs) break;
-    sleepSync(Math.min(TRACKED_POLL_MS, Math.max(1, deadlineMs - Date.now())));
+    // #1301: a stop wakes this wait at once. A RECORDED gate that is still
+    // running is left for the next engine to adopt — park here instead of
+    // holding the stop until the gate's whole budget (or the stop-timeout)
+    // runs out. An unrecorded gate keeps the old wait: leaving it would make
+    // the next engine launch a duplicate next to it.
+    const stop = waitOrStop(Math.min(TRACKED_POLL_MS, Math.max(1, deadlineMs - Date.now())));
+    if (stop && recorded && canPark() && !fs.existsSync(statusFile) && inFlightAlive(record)) {
+      parkForStop({
+        kind: 'gate-in-flight',
+        capability: record.capability,
+        pid: record.pid,
+        startedAt: record.started_at,
+        cwd: record.cwd,
+      });
+    }
   }
   if (inFlightAlive(record)) signalGroup(record.pid, 'SIGTERM');
   const graceEnd = Date.now() + TRACKED_KILL_GRACE_MS;
@@ -341,6 +360,12 @@ export function runTrackedCapRun(
     if (adopted !== null) return adopted;
   }
 
+  // #1301: once the engine is stopping, no NEW gate starts — the stopping tick
+  // parks here and the next engine reaches this point again and launches it.
+  if (stopRequested() && canPark()) {
+    parkForStop({ kind: 'launch-refused', capability: capabilityId, cwd: worktree });
+  }
+
   const launched = launchTrackedCapRun(capabilityId, worktree, {
     timeoutMs: opts.timeoutMs,
     env: opts.env,
@@ -365,7 +390,7 @@ export function runTrackedCapRun(
   }
   const { record } = launched;
   if (launched.note !== undefined) notes.push(launched.note);
-  const { timedOut } = waitForRun(record, Date.now() + opts.timeoutMs);
+  const { timedOut } = waitForRun(record, Date.now() + opts.timeoutMs, launched.recorded);
   return trackedResult(record, timedOut, opts, notes, () => removeInFlight(dir, record));
 }
 
@@ -379,7 +404,7 @@ export function launchTrackedCapRun(
   capabilityId: string,
   worktree: string,
   opts: { timeoutMs: number; env?: NodeJS.ProcessEnv; inFlightDir: string; head: string | null }
-): { record: InFlightCapRun; note?: string } | { error: Error } {
+): { record: InFlightCapRun; recorded: boolean; note?: string } | { error: Error } {
   const dir = opts.inFlightDir;
   ensureInFlightDir(dir);
   const runDir = fs.mkdtempSync(path.join(dir, IN_FLIGHT_RUN_DIR_PREFIX));
@@ -445,5 +470,6 @@ export function launchTrackedCapRun(
   }
   // Record on disk (or loudly not) — let the wrapper start `cap run`.
   fs.writeFileSync(path.join(runDir, GO_FILE), '', { mode: 0o600 });
-  return note !== undefined ? { record, note } : { record };
+  const recorded = note === undefined;
+  return note !== undefined ? { record, recorded, note } : { record, recorded };
 }

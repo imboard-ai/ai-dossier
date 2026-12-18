@@ -12,7 +12,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { releaseOwnStateLock, type SchedConfig, type TickResult } from '@ai-dossier/sched';
+import {
+  clearStoppingMarker,
+  releaseOwnStateLock,
+  type SchedConfig,
+  type TickResult,
+} from '@ai-dossier/sched';
+import { describePark, isParkedMessage, type ParkInfo } from './engine-stop-control';
 import type {
   SerializedError,
   TickRequest,
@@ -49,14 +55,25 @@ export function createWorkerTickRunner(
   workerFile: string,
   data: TickWorkerData,
   makeWorker: (file: string, data: TickWorkerData) => Worker = (file, d) =>
-    new Worker(file, { workerData: d })
+    new Worker(file, { workerData: d }),
+  /**
+   * #1301: the worker parked for a stop (`engine-stop-control.ts`) — it will
+   * never answer the pending tick. The engine journals `info` and exits.
+   */
+  onParked?: (info: ParkInfo) => void
 ): TickRunner {
   let worker: Worker | null = null;
   let nextId = 1;
   let unreapedChildren = false;
 
   const ensure = (): Worker => {
-    if (worker === null) worker = makeWorker(workerFile, data);
+    if (worker === null) {
+      const w = makeWorker(workerFile, data);
+      w.on('message', (msg: unknown) => {
+        if (isParkedMessage(msg)) onParked?.(msg.parked);
+      });
+      worker = w;
+    }
     return worker;
   };
 
@@ -81,7 +98,7 @@ export function createWorkerTickRunner(
           }
         };
         const onMessage = (msg: TickResponse) => {
-          if (msg.id !== id) return;
+          if (isParkedMessage(msg) || msg.id !== id) return;
           cleanup();
           if (msg.ok) {
             unreapedChildren = msg.unreapedChildren ?? false;
@@ -113,4 +130,39 @@ export function createWorkerTickRunner(
     },
     hasUnreapedChildren: () => unreapedChildren,
   };
+}
+
+/**
+ * #1301: what `sched start` does when the tick worker parks for a stop — the
+ * worker will never answer its tick, so the engine exits now instead of
+ * waiting out a gate (or its stop-timeout). Journals `engine-exit
+ * signal:<SIG>` naming the gate left for adoption, releases the state lock the
+ * frozen worker may hold (it is this pid's), clears the stopping marker (a
+ * clean stop, not a stop gone wrong) and exits 0 — the process `exit` listener
+ * releases the engine lease. The gate keeps running in its own process group;
+ * the next engine adopts it (#1233).
+ */
+export function exitAfterPark(
+  info: ParkInfo,
+  opts: {
+    logStopExit: (detail: string) => void;
+    stateDir: string;
+    exit?: (code: number) => never;
+  }
+): never {
+  const detail = describePark(info);
+  try {
+    opts.logStopExit(detail);
+  } catch {
+    // the exit must still happen
+  }
+  process.stderr.write(`⏹ sched: ${detail} — exiting\n`);
+  try {
+    releaseOwnStateLock(opts.stateDir);
+    clearStoppingMarker(opts.stateDir);
+  } catch {
+    // best effort: a stale lock/marker of a dead pid is recovered by the next engine
+  }
+  console.log('⏹ Engine stopped');
+  return (opts.exit ?? ((code: number) => process.exit(code)))(0);
 }

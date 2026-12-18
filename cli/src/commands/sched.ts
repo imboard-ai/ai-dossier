@@ -130,6 +130,7 @@ import { type CapabilityManifest, loadCapabilityManifest, timeoutReasonSpent } f
 import { formatCost, formatCount } from '../cost-format';
 import { detectDispatchProfile, type ProfileCandidate } from '../dispatch-detect';
 import { formatAge, formatDurationMs } from '../duration';
+import { createStopControl, type ParkInfo, raiseStop } from '../engine-stop-control';
 import {
   checkCliStaleness,
   checkEngineStaleness,
@@ -171,6 +172,7 @@ import {
 import { serviceStatus, unsupervisedWarning } from '../sched-service';
 import {
   createWorkerTickRunner,
+  exitAfterPark,
   INLINE_TICK_ENV,
   type TickRunner,
   tickWorkerFile,
@@ -2758,7 +2760,25 @@ export function reexecUpdatedCli(execveOverride?: ExecveFn | null): boolean {
  * running from sources). The inline fallback is announced: it is the mode in
  * which a long gate freezes the heartbeat and defers signals.
  */
-function resolveTickRunner(data: TickWorkerData): TickRunner | null {
+/**
+ * #1301: the gates THIS engine launched or is waiting on, one line each — the
+ * `stop-timeout` detail, so a forced stop names what it orphaned.
+ */
+export function describeOwnInFlight(stateDir: string, pid: number = process.pid): string | null {
+  try {
+    const own = listInFlight(inFlightDir(stateDir)).filter(
+      ({ record }) => record.launcher_pid === pid || record.waiter_pid === pid
+    );
+    return own.length > 0 ? own.map(describeInFlight).join('; ') : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveTickRunner(
+  data: TickWorkerData,
+  onParked?: (info: ParkInfo) => void
+): TickRunner | null {
   if (process.env[INLINE_TICK_ENV] === '1') {
     console.error(
       `⚠ sched: ${INLINE_TICK_ENV}=1 — ticks run on the main thread; a long gate freezes the lease heartbeat and defers SIGTERM/SIGINT`
@@ -2772,7 +2792,7 @@ function resolveTickRunner(data: TickWorkerData): TickRunner | null {
     );
     return null;
   }
-  return createWorkerTickRunner(file, data);
+  return createWorkerTickRunner(file, data, undefined, onParked);
 }
 
 /**
@@ -2786,11 +2806,14 @@ export function buildEngineDeps(opts: {
   /** The config snapshot of the tick in progress (the suite runner reads it per run). */
   getTickConfig: () => SchedConfig;
   repoDir?: string;
+  /** #1301: the engine is stopping — the tick starts no new dispatch or batch pass. */
+  stopRequested?: () => boolean;
 }): EngineDeps {
   const { store, journal, anchorRepo, getTickConfig } = opts;
   const repoDir = opts.repoDir ?? process.cwd();
   const gatesInFlightDir = inFlightDir(store.dir);
   return {
+    ...(opts.stopRequested !== undefined ? { stopRequested: opts.stopRequested } : {}),
     store,
     journal,
     groundTruth: createExecGroundTruth(undefined, {
@@ -2936,12 +2959,17 @@ function registerStartSubcommand(cmd: Command): void {
       // startup step can exit unlogged. SIGTERM/SIGINT request a graceful stop
       // (bounded by a hard deadline); SIGHUP is journaled and ignored.
       let stopping = false;
+      // #1301: shared with the tick worker so a stop reaches the tick in flight.
+      const stopControl = createStopControl();
       exitLogger = installEngineExitLogging({
         journal: journalAtStart,
         requestStop: () => {
           stopping = true;
+          raiseStop(stopControl);
           if (!opts.once) console.log('\n⏹ Stopping engine (spawned agents keep running)…');
         },
+        // #1301: a stop-timeout names the gates still in flight, not "wedged tick?".
+        inFlightDetail: () => describeOwnInFlight(store.dir),
         markStopping: (signal) =>
           writeStoppingMarker(store.dir, {
             pid: process.pid,
@@ -3209,11 +3237,26 @@ function registerStartSubcommand(cmd: Command): void {
         // #1233: run each tick in a worker thread so this event loop stays free
         // during a long gate — the lease keeps its heartbeat and SIGTERM/SIGINT
         // are handled (and journaled) instead of piling up behind a spawnSync.
-        const tickRunner = resolveTickRunner({
-          stateDir: store.dir,
-          repoDir: process.cwd(),
-          ...(anchorRepo !== undefined ? { anchorRepo } : {}),
-        });
+        // #1301: the worker parks (never answers the tick) when a stop lands
+        // while it waits on a recorded gate, or before it would launch one.
+        // Exit at once: the gate keeps running in its own process group and
+        // the next engine adopts it (#1233) — never a forced stop-timeout.
+        const onParked = (info: ParkInfo): void => {
+          // The 'exit' listener releases the lease; `finally` never runs.
+          exitAfterPark(info, {
+            logStopExit: (detail) => exitLogger?.logStopExit(detail),
+            stateDir: store.dir,
+          });
+        };
+        const tickRunner = resolveTickRunner(
+          {
+            stateDir: store.dir,
+            repoDir: process.cwd(),
+            ...(anchorRepo !== undefined ? { anchorRepo } : {}),
+            stopControl,
+          },
+          onParked
+        );
         let upgradeHandoff = false;
         let reaperRestart = false;
         await runLoop(
