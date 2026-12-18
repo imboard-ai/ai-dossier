@@ -242,6 +242,12 @@ member reports review-done. It degrades exactly as the vocabulary above implies 
 | `capability-unavailable` | **the check is skipped** and journalled `gate-skipped:<id>`; the member is judged on whatever else is available (#625) |
 | `capability-unavailable` from a command that **exited with its `decline_exit_code`** (a decline; envelope `exit_code` non-null) | **the gate declines the member** — recorded `capability-unavailable` and journalled `gate-skipped-declined:<id>` with the capability's output; the batch gate covers it (#1281). A `sched resume --batch` recheck that declines dissolves the block the same way, so a decline never leaves a batch blocked |
 
+An `ok` can be reused (#1303): if the engine restarts, a step that passed for the same member is not
+run again for 24 h, as long as HEAD, the uncommitted state, the capability's manifest entry and the
+batch variables are unchanged. Git-ignored files (`.env`, `node_modules`) and anything outside the
+worktree are not compared, so a capability whose result depends on them can be answered by an
+earlier pass. Rules: `packages/sched/README.md`, "Gate lifecycle and verification checkpoints".
+
 Member-gate commands (live gate and `sched resume --batch` recheck) run with:
 
 | Variable | Value |

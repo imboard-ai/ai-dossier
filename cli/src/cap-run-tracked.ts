@@ -16,7 +16,11 @@
  *     and on its timeout kills the whole process group;
  *   - on entry, ADOPTS a recorded run for the same worktree + capability: a
  *     live one is waited for (never duplicated), a finished one is consumed
- *     when it ran against the same HEAD; anything else is discarded;
+ *     when it ran against the same HEAD; anything else — including a KNOWN
+ *     change of the uncommitted state, the capability's declaration or the
+ *     batch variables (#1303) — is discarded;
+ *   - #1303: journals every step of the gate's life when the caller passes a
+ *     journal (`gate-launched` … `gate-finished`);
  *   - #1301: inside the engine's tick worker it honours the engine's stop
  *     (`engine-stop-control.ts`, installed per thread by the worker): once a
  *     stop is raised no new gate launches (the worker parks `launch-refused`),
@@ -32,17 +36,24 @@
  * and a timeout kills the gate's whole process group, not just `cap run`.
  */
 
-import { type SpawnSyncReturns, spawn, spawnSync } from 'node:child_process';
+import { type SpawnSyncReturns, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   ensureInFlightDir,
+  type GateDiscardReason,
+  type GateIdentity,
+  gateIdentityMismatch,
+  gateResultFresh,
   IN_FLIGHT_RUN_DIR_PREFIX,
   IN_FLIGHT_RUN_FILES,
   type InFlightCapRun,
   inFlightAlive,
   inFlightFinished,
+  type Journal,
+  type JournalEvent,
+  type JournalEventName,
   pidExists,
   procStartTime,
   readInFlight,
@@ -58,6 +69,7 @@ import {
   stopRequested,
   waitOrStop,
 } from './engine-stop-control';
+import { readGateIdentity, type WorktreeIdentity } from './gate-identity';
 
 /** Poll cadence while waiting for a gate. */
 export const TRACKED_POLL_MS = 500;
@@ -65,10 +77,6 @@ export const TRACKED_POLL_MS = 500;
 export const TRACKED_KILL_GRACE_MS = 5_000;
 /** Poll cadence inside that grace. */
 const KILL_GRACE_POLL_MS = 100;
-/** A finished-but-unconsumed run older than this is not adopted. */
-export const ADOPT_FINISHED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-/** Budget for the `git rev-parse HEAD` identity probe. */
-const GIT_HEAD_TIMEOUT_MS = 10_000;
 
 /** `sh` exit code for "command not found". */
 const SH_NOT_FOUND = 127;
@@ -98,8 +106,29 @@ export interface TrackedCapRun {
   envelopeFile: string;
   /** Adoption / launch notes for the caller's diagnostics. */
   notes: string[];
+  /** Journal the verdict (#1303). Call BEFORE {@link release}, so a crash in between loses nothing. */
+  settle: (verdict: GateVerdictRecord) => void;
   /** Remove the in-flight record and run directory — call once the envelope has been read. */
   release: () => void;
+}
+
+/** What {@link TrackedCapRun.settle} journals about a finished gate. */
+export interface GateVerdictRecord {
+  outcome: NonNullable<JournalEvent['outcome']>;
+  durationMs?: number | null;
+  /** Why the gate did not pass — the run directory is deleted right after. */
+  detail?: string;
+}
+
+/** Where a gate's lifecycle is journaled, and who the gate is for (#1303). */
+export interface GateJournal {
+  journal: Pick<Journal, 'append'>;
+  unit?: string;
+  issue?: number;
+  /** Hash of the batch variables this caller runs the gate with. */
+  contextHash?: string;
+  /** Extra detail for the launch record. */
+  launchDetail?: string;
 }
 
 interface TrackedOpts {
@@ -107,20 +136,51 @@ interface TrackedOpts {
   env?: NodeJS.ProcessEnv;
   inFlightDir: string;
   maxBuffer: number;
+  gate?: GateJournal;
+  /** The verdict in a finished run, for a gate that is discarded unread (#1303). */
+  outcomeOf?: (spawned: SpawnSyncReturns<string>, envelopeFile: string) => JournalEvent['outcome'];
 }
 
-function gitHead(cwd: string): string | null {
-  try {
-    const r = spawnSync('git', ['rev-parse', 'HEAD'], {
-      cwd,
-      encoding: 'utf-8',
-      timeout: GIT_HEAD_TIMEOUT_MS,
-    });
-    const sha = typeof r.stdout === 'string' ? r.stdout.trim() : '';
-    return r.status === 0 && /^[0-9a-f]{7,64}$/.test(sha) ? sha : null;
-  } catch {
-    return null;
-  }
+/** Journal one lifecycle event of `record`'s gate. */
+function journalGate(
+  gate: GateJournal | undefined,
+  event: JournalEventName,
+  record: InFlightCapRun,
+  extra: Partial<JournalEvent> = {}
+): void {
+  gate?.journal.append({
+    event,
+    ...(gate.unit !== undefined ? { unit: gate.unit } : {}),
+    ...(gate.issue !== undefined ? { issue: gate.issue } : {}),
+    capability: record.capability,
+    cwd: record.cwd,
+    pid: record.pid,
+    launcher_pid: record.launcher_pid,
+    started_at: record.started_at,
+    head: record.head,
+    outcome: null,
+    ...extra,
+  });
+}
+
+/** `context_hash` of a gate that is given no batch variables: known, not unknown. */
+const NO_CONTEXT = 'none';
+
+/** The worktree's identity now, as a gate run for `gate` would be recorded. */
+function currentIdentity(
+  capabilityId: string,
+  worktree: string,
+  gate: GateJournal | undefined
+): WorktreeIdentity & GateIdentity {
+  return {
+    ...readGateIdentity(capabilityId, worktree),
+    context_hash: gate?.contextHash ?? NO_CONTEXT,
+  };
+}
+
+/** `atLaunch` when it was still the same at the end, else null (unknown). */
+function stable(atLaunch: string | null | undefined, atEnd: string | null): string | null {
+  return atLaunch === atEnd ? (atLaunch ?? null) : null;
 }
 
 /** Last `maxBytes` of a file ('' when absent), and whether it was cut. */
@@ -279,18 +339,51 @@ function collect(
 
 function trackedResult(
   record: InFlightCapRun,
-  timedOut: boolean,
   opts: TrackedOpts,
-  notes: string[],
-  release: () => void
+  run: {
+    timedOut: boolean;
+    notes: string[];
+    release: () => void;
+    /** The worktree's identity once the gate was over. */
+    after: WorktreeIdentity;
+  }
 ): TrackedCapRun {
-  const spawned = collect(record, timedOut, opts.maxBuffer, notes);
+  const { timedOut, notes, release, after } = run;
   return {
-    spawned,
+    spawned: collect(record, timedOut, opts.maxBuffer, notes),
     envelopeFile: path.join(record.run_dir, IN_FLIGHT_RUN_FILES.envelope),
     notes,
+    settle: (verdict) => {
+      if (timedOut) {
+        journalTimeout(opts.gate, record);
+        return;
+      }
+      const context_hash = record.context_hash ?? null;
+      const change = gateIdentityMismatch(record, { ...after, context_hash }, { strict: false });
+      const cause = after.treeUnknown !== undefined ? ` (${after.treeUnknown})` : '';
+      const details = [
+        verdict.detail,
+        change !== null ? `${change}${cause} while the gate ran — not reusable` : undefined,
+      ].filter((d) => d !== undefined);
+      journalGate(opts.gate, 'gate-finished', record, {
+        head: stable(record.head, after.head),
+        tree: stable(record.tree, after.tree),
+        capability_hash: stable(record.capability_hash, after.capability_hash),
+        context_hash,
+        outcome: verdict.outcome,
+        duration_ms: verdict.durationMs ?? null,
+        ...(details.length > 0 ? { detail: details.join('; ') } : {}),
+      });
+    },
     release,
   };
+}
+
+function journalTimeout(gate: GateJournal | undefined, record: InFlightCapRun): void {
+  journalGate(gate, 'gate-timeout', record, {
+    outcome: 'no-verdict',
+    detail: `killed after its ${record.timeout_ms} ms budget`,
+  });
 }
 
 /**
@@ -302,65 +395,142 @@ function releaseAdopted(dir: string, record: InFlightCapRun): void {
   if (!otherProcessAlive(record.launcher_pid)) removeInFlight(dir, record);
 }
 
+/** Drop a recorded run whose verdict does not apply, saying why. */
+function discardExisting(
+  existing: InFlightCapRun,
+  reason: GateDiscardReason,
+  current: GateIdentity,
+  opts: TrackedOpts,
+  notes: string[]
+): void {
+  const finished = inFlightFinished(existing);
+  const heads = `launched against HEAD ${existing.head ?? 'unknown'}, now ${current.head ?? 'unknown'}`;
+  notes.push(
+    `discarded ${finished ? 'stale finished' : 'dead'} in-flight record (pid ${existing.pid}, started ${existing.started_at}): ${reason}, ${heads}`
+  );
+  let outcome: JournalEvent['outcome'] = 'no-verdict';
+  if (finished && opts.outcomeOf !== undefined) {
+    // Its run directory goes next: this is the last chance to say what it found.
+    const envelope = path.join(existing.run_dir, IN_FLIGHT_RUN_FILES.envelope);
+    outcome = opts.outcomeOf(collect(existing, false, opts.maxBuffer, []), envelope);
+  }
+  journalGate(opts.gate, 'gate-discarded', existing, { reason, outcome, detail: heads });
+  releaseAdopted(opts.inFlightDir, existing);
+}
+
+/**
+ * Wait for a gate that is still running — never launch a duplicate next to it
+ * (#1233) — and take its verdict if it still applies; null when it does not.
+ */
+function adoptLive(
+  existing: InFlightCapRun,
+  worktree: string,
+  opts: TrackedOpts,
+  notes: string[]
+): TrackedCapRun | null {
+  const { capability } = existing;
+  notes.push(
+    `adopted in-flight ${capability} pid ${existing.pid} started ${existing.started_at} by pid ${existing.launcher_pid}`
+  );
+  process.stderr.write(
+    `▶ sched: adopting in-flight ${capability} (pid ${existing.pid}, started ${existing.started_at}) in ${worktree} instead of launching a duplicate\n`
+  );
+  try {
+    // Say so in the record: the in-tick heartbeat keys on it.
+    writeInFlight(opts.inFlightDir, { ...existing, waiter_pid: process.pid });
+  } catch {
+    // advisory: only the in-tick heartbeat reads waiter_pid
+  }
+  journalGate(opts.gate, 'gate-adopted', existing, { reason: 'live' });
+  const { timedOut } = waitForRun(existing, Date.parse(existing.started_at) + existing.timeout_ms, {
+    parkable: true,
+  });
+  // Read after the wait, which can be long.
+  const after = currentIdentity(capability, worktree, opts.gate);
+  const mismatch = gateIdentityMismatch(existing, after, { strict: false });
+  // A killed gate may leave a half-written tree behind; its timeout vouches for nothing anyway.
+  if (mismatch === null || (timedOut && mismatch.startsWith('tree-'))) {
+    return trackedResult(existing, opts, {
+      timedOut,
+      notes,
+      after,
+      release: () => releaseAdopted(opts.inFlightDir, existing),
+    });
+  }
+  if (timedOut) journalTimeout(opts.gate, existing);
+  discardExisting(existing, mismatch, after, opts, notes);
+  return null;
+}
+
 /**
  * The adoption half of {@link runTrackedCapRun}: a result when a recorded run
  * for this worktree + capability supplied the verdict, else null (launch fresh).
  */
 function adoptExisting(
   existing: InFlightCapRun,
-  capabilityId: string,
   worktree: string,
-  head: string | null,
   opts: TrackedOpts,
   notes: string[]
 ): TrackedCapRun | null {
-  const dir = opts.inFlightDir;
   const finished = inFlightFinished(existing);
-  const alive = !finished && inFlightAlive(existing);
-  if (alive) {
-    // Never launch a duplicate next to a live gate (#1233) — wait for it, and
-    // say so in the record (the in-tick heartbeat keys on it).
-    notes.push(
-      `adopted in-flight ${capabilityId} pid ${existing.pid} started ${existing.started_at} by pid ${existing.launcher_pid}`
-    );
-    process.stderr.write(
-      `▶ sched: adopting in-flight ${capabilityId} (pid ${existing.pid}, started ${existing.started_at}) in ${worktree} instead of launching a duplicate\n`
-    );
-    try {
-      writeInFlight(dir, { ...existing, waiter_pid: process.pid });
-    } catch {
-      // advisory: only the in-tick heartbeat reads waiter_pid
-    }
-    const { timedOut } = waitForRun(
-      existing,
-      Date.parse(existing.started_at) + existing.timeout_ms,
-      { parkable: true }
-    );
-    if (head !== null && existing.head === head) {
-      return trackedResult(existing, timedOut, opts, notes, () => releaseAdopted(dir, existing));
-    }
-    notes.push(
-      `adopted run was against HEAD ${existing.head ?? 'unknown'}, now ${head ?? 'unknown'} — re-running`
-    );
-    releaseAdopted(dir, existing);
+  if (!finished && inFlightAlive(existing)) return adoptLive(existing, worktree, opts, notes);
+  const current = currentIdentity(existing.capability, worktree, opts.gate);
+  const unusable = !finished
+    ? 'dead'
+    : gateResultFresh(existing.started_at)
+      ? gateIdentityMismatch(existing, current, { strict: false })
+      : 'expired';
+  if (unusable !== null) {
+    discardExisting(existing, unusable, current, opts, notes);
     return null;
   }
-  if (
-    finished &&
-    head !== null &&
-    existing.head === head &&
-    Date.now() - Date.parse(existing.started_at) < ADOPT_FINISHED_MAX_AGE_MS
-  ) {
-    notes.push(
-      `adopted finished ${capabilityId} pid ${existing.pid} (started ${existing.started_at}) for the same HEAD`
-    );
-    return trackedResult(existing, false, opts, notes, () => releaseAdopted(dir, existing));
-  }
   notes.push(
-    `discarded ${finished ? 'stale finished' : 'dead'} in-flight record (pid ${existing.pid}, started ${existing.started_at})`
+    `adopted finished ${existing.capability} pid ${existing.pid} (started ${existing.started_at}) for the same HEAD`
   );
-  releaseAdopted(dir, existing);
-  return null;
+  journalGate(opts.gate, 'gate-adopted', existing, { reason: 'finished' });
+  return trackedResult(existing, opts, {
+    timedOut: false,
+    notes,
+    after: current,
+    release: () => releaseAdopted(opts.inFlightDir, existing),
+  });
+}
+
+/** The result of a gate whose process could not be started at all. */
+function launchFailed(
+  capabilityId: string,
+  worktree: string,
+  error: Error,
+  opts: TrackedOpts,
+  notes: string[]
+): TrackedCapRun {
+  const { gate } = opts;
+  gate?.journal.append({
+    event: 'gate-finished',
+    ...(gate.unit !== undefined ? { unit: gate.unit } : {}),
+    ...(gate.issue !== undefined ? { issue: gate.issue } : {}),
+    capability: capabilityId,
+    cwd: worktree,
+    launcher_pid: process.pid,
+    reason: 'launch-failed',
+    outcome: 'no-verdict',
+    detail: error.message,
+  });
+  return {
+    spawned: {
+      pid: 0,
+      output: [null, '', ''],
+      stdout: '',
+      stderr: '',
+      status: null,
+      signal: null,
+      error,
+    },
+    envelopeFile: '',
+    notes,
+    settle: () => {},
+    release: () => {},
+  };
 }
 
 /**
@@ -377,12 +547,11 @@ export function runTrackedCapRun(
 ): TrackedCapRun {
   const notes: string[] = [];
   const worktree = path.resolve(cwd);
-  const head = gitHead(worktree);
   const dir = opts.inFlightDir;
 
   const existing = readInFlight(dir, worktree, capabilityId);
   if (existing !== null) {
-    const adopted = adoptExisting(existing, capabilityId, worktree, head, opts, notes);
+    const adopted = adoptExisting(existing, worktree, opts, notes);
     if (adopted !== null) return adopted;
   }
 
@@ -402,30 +571,31 @@ export function runTrackedCapRun(
     timeoutMs: opts.timeoutMs,
     env: opts.env,
     inFlightDir: dir,
-    head,
+    ...currentIdentity(capabilityId, worktree, opts.gate),
   });
   if ('error' in launched) {
-    return {
-      spawned: {
-        pid: 0,
-        output: [null, '', ''],
-        stdout: '',
-        stderr: '',
-        status: null,
-        signal: null,
-        error: launched.error,
-      },
-      envelopeFile: '',
-      notes,
-      release: () => {},
-    };
+    return launchFailed(capabilityId, worktree, launched.error, opts, notes);
   }
   const { record } = launched;
   if (launched.note !== undefined) notes.push(launched.note);
+  journalGate(opts.gate, launched.recorded ? 'gate-launched' : 'gate-untracked', record, {
+    detail: [
+      launched.note,
+      opts.gate?.launchDetail,
+      `budget ${record.timeout_ms} ms, logs ${record.run_dir}`,
+    ]
+      .filter((d) => d !== undefined)
+      .join('; '),
+  });
   const { timedOut } = waitForRun(record, Date.now() + opts.timeoutMs, {
     parkable: launched.recorded,
   });
-  return trackedResult(record, timedOut, opts, notes, () => removeInFlight(dir, record));
+  return trackedResult(record, opts, {
+    timedOut,
+    notes,
+    after: currentIdentity(capabilityId, worktree, opts.gate),
+    release: () => removeInFlight(dir, record),
+  });
 }
 
 /**
@@ -437,7 +607,12 @@ export function runTrackedCapRun(
 export function launchTrackedCapRun(
   capabilityId: string,
   worktree: string,
-  opts: { timeoutMs: number; env?: NodeJS.ProcessEnv; inFlightDir: string; head: string | null }
+  opts: {
+    timeoutMs: number;
+    env?: NodeJS.ProcessEnv;
+    inFlightDir: string;
+  } & Pick<GateIdentity, 'head'> &
+    Partial<GateIdentity>
 ):
   | {
       record: InFlightCapRun;
@@ -500,6 +675,9 @@ export function launchTrackedCapRun(
     launcher_pid: process.pid,
     run_dir: runDir,
     head: opts.head,
+    tree: opts.tree,
+    capability_hash: opts.capability_hash,
+    context_hash: opts.context_hash,
   };
   let note: string | undefined;
   try {

@@ -64,8 +64,12 @@ export interface InFlightCapRun {
   waiter_pid?: number;
   /** Private directory holding the run's status/stdout/stderr/envelope files. */
   run_dir: string;
-  /** `git rev-parse HEAD` of `cwd` at launch — a finished verdict is only adopted for the same HEAD. */
+  /** `git rev-parse HEAD` of `cwd` at launch — a verdict is only adopted for the same HEAD, and (#1303) unchanged in the fields below. */
   head: string | null;
+  /** #1303: the rest of what the gate judges, at launch. `null` when unknown, absent on older records. */
+  tree?: string | null;
+  capability_hash?: string | null;
+  context_hash?: string | null;
 }
 
 export interface InFlightListing {
@@ -88,6 +92,11 @@ function recordFile(dir: string, cwd: string, capability: string): string {
     .digest('hex')
     .slice(0, 16);
   return path.join(dir, `${capability.replace(/[^a-z0-9.-]/gi, '_')}-${key}.json`);
+}
+
+/** An identity field as recorded; a malformed value counts as unknown, not as absent. */
+function identityField(key: 'tree' | 'capability_hash' | 'context_hash', value: unknown) {
+  return value === undefined ? {} : { [key]: typeof value === 'string' ? value : null };
 }
 
 /**
@@ -135,6 +144,9 @@ function parseRecord(raw: unknown, dir: string): InFlightCapRun | null {
     ...(typeof r.waiter_pid === 'number' ? { waiter_pid: r.waiter_pid } : {}),
     run_dir: runDir,
     head: typeof r.head === 'string' ? r.head : null,
+    ...identityField('tree', r.tree),
+    ...identityField('capability_hash', r.capability_hash),
+    ...identityField('context_hash', r.context_hash),
   };
 }
 

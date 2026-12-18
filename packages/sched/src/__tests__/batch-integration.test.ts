@@ -2037,6 +2037,9 @@ describe('integration #523: batch dispatch (real git worktree, real spawned fake
         batchId: 'b-decline',
         integrationRef: batch?.branch,
         forkPoint: call.mergeBase,
+        // #1303: the live member gate may reuse a recorded pass of the same step.
+        issue: 2161,
+        resumable: true,
       });
     }
     expect(batch?.branch).toMatch(/^batch\//);
@@ -2176,7 +2179,8 @@ describe('integration #523: batch dispatch (real git worktree, real spawned fake
     expect(skipped.at(-1)?.reason).toBe('gate-skipped-declined:test.focused');
     // The recheck names the batch but NOT the integration ref: the member may
     // already have landed, so merge-base(<ref>, HEAD) would be an empty diff.
-    expect(recheckCtx.at(-1)).toEqual({ batchId: 'b-resume-decline' });
+    // #1303: and never `resumable` — an operator's recheck always runs the gate.
+    expect(recheckCtx.at(-1)).toEqual({ batchId: 'b-resume-decline', issue: 2181 });
   }, 60_000);
 
   it('#583 AC4: sched resume --batch re-runs the gate — still inconclusive stays blocked, then a passing recheck completes the member', async () => {

@@ -38,18 +38,23 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   type BatchSuiteContext,
+  batchUnit,
+  type CapabilityGateContext,
   type FailingTest,
   isReadableVitestReport,
+  type Journal,
   parseVitestJson,
   type SchedConfig,
   type SuiteResult,
 } from '@ai-dossier/sched';
 import { readPoolFileConfig, resolveProjectDir } from '@ai-dossier/worktree-pool';
 import { envelopeFields, spawnCapRun } from './cap-envelope';
+import type { GateJournal } from './cap-run-tracked';
 import { type CapabilityManifest, loadCapabilityManifest, timeoutReasonSpent } from './capability';
 import { canPark, parkForStop, stopRequested } from './engine-stop-control';
 
@@ -68,7 +73,32 @@ export const FULL_SUITE_CAPABILITY = 'test.full';
 function suiteEnv(ctx: BatchSuiteContext | undefined): NodeJS.ProcessEnv {
   const inherited = withoutBatchEnv();
   if (ctx === undefined) return inherited;
-  return { ...inherited, DOSSIER_BATCH_ID: ctx.batchId, DOSSIER_BATCH_BASE: ctx.baseRef };
+  return { ...inherited, ...batchSuiteVars(ctx) };
+}
+
+/** The `DOSSIER_BATCH_*` variables a suite command runs with. */
+function batchSuiteVars(ctx: BatchSuiteContext): Record<string, string> {
+  return { DOSSIER_BATCH_ID: ctx.batchId, DOSSIER_BATCH_BASE: ctx.baseRef };
+}
+
+/** Hash of the batch variables a gate runs with, as its record carries it (#1303). */
+export function gateContextHash(vars: Record<string, string>): string {
+  return createHash('sha256').update(JSON.stringify(vars)).digest('hex');
+}
+
+/**
+ * The `DOSSIER_BATCH_*` variables a member-gate capability runs with. The one
+ * list both the run's environment and its recorded context hash (#1303) come
+ * from: a variable missing from the hash would let a stale result be reused.
+ */
+export function batchGateVars(ctx: CapabilityGateContext): Record<string, string> {
+  return {
+    DOSSIER_BATCH_ID: ctx.batchId,
+    ...(ctx.integrationRef !== undefined
+      ? { DOSSIER_BATCH_INTEGRATION_REF: ctx.integrationRef }
+      : {}),
+    ...(ctx.forkPoint !== undefined ? { DOSSIER_BATCH_FORK_POINT: ctx.forkPoint } : {}),
+  };
 }
 
 /** Prefix shared by every batch variable the scheduler exports to a capability. */
@@ -247,7 +277,8 @@ function runCapabilitySuite(
   worktree: string,
   capabilityTimeoutMs: number,
   env?: NodeJS.ProcessEnv,
-  inFlightDir?: string
+  inFlightDir?: string,
+  gate?: GateJournal
 ): RunOutcome | 'unavailable' {
   const source = `cap run ${capabilityId}`;
   const start = Date.now();
@@ -261,6 +292,7 @@ function runCapabilitySuite(
     timeoutMs: capabilityTimeoutMs + CAP_RUN_SETUP_GRACE_MS,
     env,
     ...(inFlightDir !== undefined ? { inFlightDir } : {}),
+    ...(gate !== undefined ? { gate } : {}),
   });
   const { spawned } = run;
   if (spawned.error && !run.exitedWithVerdict) {
@@ -418,6 +450,8 @@ export function createBatchSuiteRunner(
     timeoutMs?: number;
     /** #1233: track engine gates in the sched state's in-flight registry (adopt, never duplicate). */
     inFlightDir?: string;
+    /** #1303: journal the gate's lifecycle. The suite's result is never reused. */
+    journal?: Pick<Journal, 'append'>;
   } = {}
 ): (worktree: string, ctx?: BatchSuiteContext) => SuiteResult {
   const defaultTimeoutMs = opts.timeoutMs ?? BATCH_SUITE_TIMEOUT_MS;
@@ -427,6 +461,18 @@ export function createBatchSuiteRunner(
     const config = typeof configSource === 'function' ? configSource() : configSource;
     const manifest = tryLoadManifest(worktree);
     const env = suiteEnv(ctx);
+    const gate: GateJournal | undefined =
+      opts.journal !== undefined
+        ? {
+            journal: opts.journal,
+            ...(ctx !== undefined
+              ? {
+                  unit: batchUnit(ctx.batchId),
+                  contextHash: gateContextHash(batchSuiteVars(ctx)),
+                }
+              : {}),
+          }
+        : undefined;
     let primary: RunOutcome;
     // Tier 0 (#777): only attempted when the manifest DECLARES an active
     // gate.batch — a repo without one pays exactly the pre-#777 spawns.
@@ -437,7 +483,8 @@ export function createBatchSuiteRunner(
         worktree,
         capabilityTimeout(manifest, BATCH_GATE_CAPABILITY, defaultTimeoutMs),
         env,
-        opts.inFlightDir
+        opts.inFlightDir,
+        gate
       );
       // #793: the manifest declares the batch gate active but the capability
       // layer cannot see it (older `ai-dossier` on PATH, stale shadow copy).
@@ -461,7 +508,8 @@ export function createBatchSuiteRunner(
         worktree,
         capabilityTimeout(manifest, FULL_SUITE_CAPABILITY, defaultTimeoutMs),
         env,
-        opts.inFlightDir
+        opts.inFlightDir,
+        gate
       );
     }
     if (cap !== 'unavailable') {

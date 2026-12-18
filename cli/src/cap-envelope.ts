@@ -31,7 +31,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runTrackedCapRun } from './cap-run-tracked';
+import { type GateJournal, type GateVerdictRecord, runTrackedCapRun } from './cap-run-tracked';
 import {
   CAP_ENVELOPE_FILE_ENV,
   CAPABILITY_EXIT_CODES,
@@ -196,7 +196,9 @@ export interface CapRunSpawn {
  * {@link CAP_RUN_MAX_BUFFER_BYTES} caps only the stdout/stderr TAIL read back
  * (no ENOBUFS), a timeout kills the whole process group, and a live or
  * same-HEAD finished run already recorded for this worktree + capability is
- * adopted instead of re-launched.
+ * adopted instead of re-launched, unless the uncommitted state, the
+ * capability's declaration or the batch variables are known to have changed
+ * since it was launched (#1303).
  */
 export function spawnCapRun(
   capabilityId: string,
@@ -212,6 +214,8 @@ export function spawnCapRun(
      * `cap-run-tracked.ts`. Unset → the plain `spawnSync` path.
      */
     inFlightDir?: string;
+    /** #1303: journal the tracked run's lifecycle. Ignored without `inFlightDir`. */
+    gate?: GateJournal;
   }
 ): CapRunSpawn {
   // Windows has no process groups / `/bin/sh`: the tracked launcher is POSIX-only,
@@ -222,9 +226,13 @@ export function spawnCapRun(
       env: opts.env,
       inFlightDir: opts.inFlightDir,
       maxBuffer: CAP_RUN_MAX_BUFFER_BYTES,
+      ...(opts.gate !== undefined ? { gate: opts.gate } : {}),
+      outcomeOf: (spawned, file) =>
+        verdictRecord(resolveVerdict(spawned, readCapEnvelopeFile(file))).outcome,
     });
     try {
       const verdict = resolveVerdict(tracked.spawned, readCapEnvelopeFile(tracked.envelopeFile));
+      tracked.settle(verdictRecord(verdict));
       return tracked.notes.length > 0
         ? { ...verdict, diagnostics: `${verdict.diagnostics}; ${tracked.notes.join('; ')}` }
         : verdict;
@@ -250,6 +258,29 @@ export function spawnCapRun(
       // Best effort — a leftover private temp dir is harmless.
     }
   }
+}
+
+/** Longest failure detail journaled for a gate. */
+const GATE_DETAIL_MAX_CHARS = 500;
+
+/** A run's verdict as its `gate-finished` event records it (#1303). */
+function verdictRecord(run: CapRunSpawn): GateVerdictRecord {
+  const fields = run.envelope !== null ? envelopeFields(run.envelope) : null;
+  const outcome = (run.exitedWithVerdict ? fields?.outcome : null) ?? 'no-verdict';
+  const { status, signal } = run.spawned;
+  return {
+    outcome,
+    durationMs: fields?.durationMs,
+    ...(outcome !== 'ok'
+      ? {
+          detail:
+            `exit ${status ?? 'none'}, signal ${signal ?? 'none'}; ${fields?.reason ?? run.diagnostics}`.slice(
+              0,
+              GATE_DETAIL_MAX_CHARS
+            ),
+        }
+      : {}),
+  };
 }
 
 function resolveVerdict(

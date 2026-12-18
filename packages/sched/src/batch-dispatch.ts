@@ -304,7 +304,9 @@ export interface BatchDispatchDeps {
    *   should never be silently second-guessed by a fallback underneath it).
    *
    * `ctx` (#1281) names the batch and its integration branch on the member
-   * gate (live and recheck); batch-setup's warm step passes none.
+   * gate (live and recheck); batch-setup's warm step passes none. When
+   * `ctx.resumable` (#1303, live member gate only) the runner may return a
+   * recorded pass of the same step on the same state instead of running it.
    */
   runCapability?: (
     worktree: string,
@@ -3218,6 +3220,11 @@ function evaluateIncrementalGate(
     batchId,
     ...(integrationRef !== null ? { integrationRef } : {}),
     ...(forkPoint !== null ? { forkPoint } : {}),
+    issue: memberIssue,
+    // #1303: a step that already passed on this exact state is not repeated
+    // after an engine restart. Without a fork point the capability's diff scope
+    // is unknown, so it always runs.
+    ...(forkPoint !== null ? { resumable: true } : {}),
   };
   const gateResults = ['typecheck.run', 'test.focused'].map((id) => ({
     id,
@@ -3547,7 +3554,7 @@ export function resumeBlockedGate(
     // blocking, so on a recheck its fork point may already equal HEAD and a
     // script scoping to `merge-base(<ref>, HEAD)` would see an empty diff and
     // pass trivially. Without it the script keeps its own default scope.
-    { batchId }
+    { batchId, issue: memberIssue }
   );
   const result = emptyResult();
   const excerpt = gateDetailExcerpt(recheck.outputTail, recheck.reason);

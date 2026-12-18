@@ -193,6 +193,16 @@ export {
   takeoverLabelFor,
 } from './fence';
 export {
+  findGateCheckpoint,
+  type GateCheckpointKey,
+  type GateCheckpointLookup,
+  type GateCheckpointMiss,
+  type GateDiscardReason,
+  type GateIdentityMismatch,
+  gateIdentityMismatch,
+  gateResultFresh,
+} from './gate-checkpoint';
+export {
   type BatchPrCandidateVerdict,
   type BatchPrCheck,
   batchPhaseBlockedReason,
@@ -403,6 +413,7 @@ export {
   allowedBatchTransitions,
   appendEvictions,
   batchMemberUnit,
+  batchUnit,
   createBatch,
   createEmptyState,
   distinctEvictions,
@@ -491,6 +502,7 @@ export {
   type FailureEvidence,
   FIX_ATTEMPT_TIER,
   type FixAttemptRecord,
+  type GateIdentity,
   IllegalTransitionError,
   type IssueStatus,
   JOURNAL_DEDUP_REANNOUNCE_TICKS,

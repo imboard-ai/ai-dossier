@@ -37,16 +37,26 @@ function probeEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+/** Overrides of repo/user settings that would hide a change from the probe, or add noise to it. */
+const GIT_CONFIG = [
+  'core.fsmonitor=false',
+  'core.fileMode=true',
+  'core.trustctime=true',
+  'core.checkStat=default',
+  'status.showStash=false',
+];
+
 type GitResult =
   | { ok: true; stdout: string }
   | { ok: false; kind: 'timeout' | 'error' | 'exit'; detail: string };
 
-function git(cwd: string, args: string[], deadline: number): GitResult {
+/** One hardened read-only git call in `cwd`; also used by `gate-identity.ts` (#1303). */
+export function git(cwd: string, args: string[], deadline: number): GitResult {
   const remaining = deadline - Date.now();
   if (remaining <= 0) return { ok: false, kind: 'timeout', detail: 'probe budget exhausted' };
   const res = spawnSync(
     'git',
-    ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.fileMode=true', ...args],
+    ['--no-optional-locks', ...GIT_CONFIG.flatMap((setting) => ['-c', setting]), ...args],
     {
       cwd,
       env: probeEnv(),
@@ -70,7 +80,7 @@ function git(cwd: string, args: string[], deadline: number): GitResult {
 }
 
 /** `ls-files -v` tags: lowercase = assume-unchanged, `S`/`s` = skip-worktree. */
-function hasHiddenIndexFlags(lsFilesV: string): boolean {
+export function hasHiddenIndexFlags(lsFilesV: string): boolean {
   return lsFilesV.split('\0').some((entry) => /^[a-zS]/.test(entry));
 }
 
