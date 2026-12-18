@@ -1975,7 +1975,7 @@ export type JournalEventName =
   | 'engine-sighted'
   // #1306: a watcher outside the engine (`sched status --alert`) raised the
   // alert for a blind engine with its own `gh` — once per blind episode.
-  // `pid` (the engine), `reason` (why it is blind), `detail` (the message).
+  // `pid` and `gh_path` are the ENGINE's, `reason` why it is blind, `detail` the message.
   | 'engine-blind-alert'
   | 'engine-exit'
   // #1301: a stopping tick skipped work it would have STARTED (dispatch, the
@@ -2248,7 +2248,8 @@ export interface JournalEvent {
   /** `engine-started` (#1300): what restarts this engine if it dies. */
   supervised?: 'systemd' | 'cron' | 'none';
   /**
-   * `engine-started` / `engine-blind` / `engine-sighted` (#1300): the `gh`
+   * `engine-started` / `engine-blind` / `engine-sighted` (#1300) /
+   * `engine-blind-alert` (#1306): the `gh`
    * executable the engine's own PATH resolves (`null` when none) — the field
    * that would have named #1299's cause (`/usr/bin/gh` instead of the
    * authenticated `~/.local/agent-bin/gh`) on the first line.

@@ -15,6 +15,10 @@
  *    → `engine-restarted-after-crash` (or `engine-restarted-after-stop-timeout`
  *    when the previous engine had begun a graceful stop first).
  *
+ * `engine-blind` is raised by the CLI — `sched-blind.ts` in the engine,
+ * `sched-blind-alert.ts` from outside it (#1306) — with `claimAlertEpisode` /
+ * `clearAlertEpisodes` from here.
+ *
  * A watcher runs unattended: an unwritable store or journal downgrades to a
  * stderr warning (and possibly a repeat alert) — it never throws.
  */
@@ -68,8 +72,8 @@ export type StaleLeaseAlertOutcome =
   | 'alerted';
 
 /** Episode ids come from lease ids (`pid-ms-random`); keep the marker name filesystem-safe. */
-function markerName(prefix: string, episode: string): string {
-  return `${prefix}${episode.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+export function alertMarkerPath(dir: string, prefix: string, episode: string): string {
+  return path.join(dir, `${prefix}${episode.replace(/[^A-Za-z0-9._-]/g, '_')}`);
 }
 
 /** Forget every episode remembered under `prefix`, so the next one alerts again. */
@@ -90,18 +94,13 @@ function clearMarkers(dir: string): void {
 
 /**
  * True when this caller won the episode (marker created); false when it already
- * existed. Throws only on an unwritable store. A watcher with its own clearing
- * rule must use its own `prefix`: `checkStaleLeaseAlert` clears
- * `ALERT_MARKER_PREFIX` whenever the engine is alive.
+ * existed. Throws only on an unwritable store. A new watcher needs its own
+ * `prefix`: `checkStaleLeaseAlert` clears `.alerted-*` whenever the engine is alive.
  */
-export function claimAlertEpisode(
-  dir: string,
-  episode: string,
-  prefix: string = ALERT_MARKER_PREFIX
-): boolean {
+export function claimAlertEpisode(dir: string, prefix: string, episode: string): boolean {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
-    fs.closeSync(fs.openSync(path.join(dir, markerName(prefix, episode)), 'wx', 0o600));
+    fs.closeSync(fs.openSync(alertMarkerPath(dir, prefix, episode), 'wx', 0o600));
     return true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
@@ -141,7 +140,7 @@ export function checkStaleLeaseAlert(
   const baseEpisode = lease.id ?? `pid-${lease.pid}`;
   const episode = hung ? `${baseEpisode}-hung` : baseEpisode;
   try {
-    if (!claimAlertEpisode(store.dir, episode)) return 'already-alerted';
+    if (!claimAlertEpisode(store.dir, ALERT_MARKER_PREFIX, episode)) return 'already-alerted';
   } catch (err) {
     // Cannot remember the episode: still alert (a repeat beats silence).
     process.stderr.write(

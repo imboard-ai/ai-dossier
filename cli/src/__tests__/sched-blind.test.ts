@@ -18,6 +18,7 @@ import {
   probeGhAuth,
   readBlindState,
   resolveGhPath,
+  stderrTail,
 } from '../sched-blind';
 import { engineSupervision, type ServiceStatus } from '../sched-service';
 
@@ -379,5 +380,12 @@ describe('blindCheckEnabled (#1300)', () => {
     expect(blindCheckEnabled({})).toBe(true);
     expect(blindCheckEnabled({ DOSSIER_SCHED_BLIND_CHECK: 'OFF' })).toBe(false);
     expect(blindCheckEnabled({ DOSSIER_SCHED_BLIND_CHECK: '0' })).toBe(true);
+  });
+});
+
+describe('stderrTail redaction (#1306)', () => {
+  it('redacts a home path before cutting, so no fragment of it survives the cut', () => {
+    const tail = stderrTail(`/home/alice/work/some/long/path ${'x'.repeat(380)}`);
+    expect(tail).not.toContain('alice');
   });
 });

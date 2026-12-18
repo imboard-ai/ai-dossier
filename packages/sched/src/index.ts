@@ -150,6 +150,7 @@ export {
 } from './engine';
 export {
   type AlertNotifier,
+  alertMarkerPath,
   checkStaleLeaseAlert,
   claimAlertEpisode,
   clearAlertEpisodes,

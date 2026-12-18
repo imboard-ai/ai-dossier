@@ -30,6 +30,8 @@ export interface AlertCommentApi {
   create(repo: string, issue: number, body: string): number | null;
   /** Edit an existing comment; false when it no longer exists / the call failed. */
   update(repo: string, commentId: number, body: string): boolean;
+  /** Id of a comment updated since `sinceIso` whose body contains `text`, or null. Throws when it cannot tell. */
+  find(repo: string, issue: number, sinceIso: string, text: string): number | null;
 }
 
 /**
@@ -90,8 +92,13 @@ export interface AlertNotifierOptions {
   stateDir?: string;
   api?: AlertCommentApi;
   now?: () => Date;
-  /** Defaults to `ALERT_EPISODE_GAP_MS`; 0 = always a new comment (the caller dedupes episodes itself). */
-  episodeGapMs?: number;
+  /**
+   * The caller knows the episode: it gets exactly one comment, never an edit of
+   * an earlier episode's. The comment carries `key` invisibly and is looked up
+   * before posting, so a POST that GitHub accepted but `gh` reported as failed
+   * is not repeated by the retry.
+   */
+  episode?: { key: string; since: string };
 }
 
 /**
@@ -107,7 +114,6 @@ export function createAlertNotifier(
   alertIssue: number | undefined,
   opts: AlertNotifierOptions = {}
 ): ReportingAlertNotifier {
-  const episodeGapMs = opts.episodeGapMs ?? ALERT_EPISODE_GAP_MS;
   const api = opts.api ?? ghCommentApi;
   const now = opts.now ?? (() => new Date());
   return (alert) => {
@@ -122,8 +128,9 @@ export function createAlertNotifier(
     }
     const at = now();
     // The tracking issue may be public: no home-directory path reaches it (#1085).
+    const marker = opts.episode ? `<!-- sched-alert ${opts.episode.key} -->` : undefined;
     const body = (count: number, first: string) =>
-      `**sched alert (${alert.kind})** — ${redactHomePaths(alert.message)}${
+      `${marker ? `${marker}\n` : ''}**sched alert (${alert.kind})** — ${redactHomePaths(alert.message)}${
         count > 1 ? `\n\n_Repeated ${count} times since ${first}; latest ${at.toISOString()}._` : ''
       }`;
     try {
@@ -131,14 +138,18 @@ export function createAlertNotifier(
       const prev = episodes[alert.kind];
       if (
         prev &&
-        at.getTime() - Date.parse(prev.last_at) < episodeGapMs &&
+        opts.episode === undefined &&
+        at.getTime() - Date.parse(prev.last_at) < ALERT_EPISODE_GAP_MS &&
         api.update(resolvedRepo, prev.comment_id, body(prev.count + 1, prev.first_at))
       ) {
         episodes[alert.kind] = { ...prev, count: prev.count + 1, last_at: at.toISOString() };
         if (opts.stateDir) writeEpisodes(opts.stateDir, episodes);
         return true;
       }
-      const id = api.create(resolvedRepo, alertIssue, body(1, at.toISOString()));
+      const id =
+        (opts.episode && marker
+          ? api.find(resolvedRepo, alertIssue, opts.episode.since, marker)
+          : null) ?? api.create(resolvedRepo, alertIssue, body(1, at.toISOString()));
       if (id !== null && opts.stateDir) {
         episodes[alert.kind] = {
           comment_id: id,
@@ -159,6 +170,21 @@ export function createAlertNotifier(
 }
 
 const ghCommentApi: AlertCommentApi = {
+  find(repo, issue, sinceIso, text) {
+    const out = execFileSync(
+      'gh',
+      [
+        'api',
+        '--paginate',
+        `repos/${repo}/issues/${issue}/comments?per_page=100&since=${encodeURIComponent(sinceIso)}`,
+        '--jq',
+        `.[] | select(.body | contains(${JSON.stringify(text)})) | .id`,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }
+    );
+    const id = Number(out.trim().split('\n')[0]);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  },
   create(repo, issue, body) {
     const out = execFileSync(
       'gh',

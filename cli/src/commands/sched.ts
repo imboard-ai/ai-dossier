@@ -1612,6 +1612,56 @@ function registerEnqueueSubcommand(cmd: Command): void {
     });
 }
 
+/**
+ * `sched status --alert`: the engine-down (#945) and engine-blind (#1306)
+ * alerts. A watcher must never crash on its own input, so a bad --alert-issue
+ * downgrades to stderr-only alerting and each check fails on its own.
+ */
+function raiseStatusAlerts(store: SchedStore, project: string, issueFlag?: string): void {
+  let alertIssue: number | undefined;
+  try {
+    alertIssue = parseAlertIssue(issueFlag);
+  } catch (err) {
+    process.stderr.write(
+      `⚠ sched status --alert: ${(err as Error).message} — alerting on stderr/journal only\n`
+    );
+  }
+  const journal = new Journal(store.dir);
+  const repo = () => resolveProjectRepo(project, defaultExec) ?? undefined;
+  const guarded = (label: string, check: () => void): void => {
+    try {
+      check();
+    } catch (err) {
+      process.stderr.write(
+        `⚠ sched status --alert: ${label} check failed: ${(err as Error).message}\n`
+      );
+    }
+  };
+  guarded('alert', () =>
+    checkStaleLeaseAlert(
+      store,
+      journal,
+      createAlertNotifier(project, repo, alertIssue, { stateDir: store.dir }),
+      new Date(),
+      {
+        hungAfterMs: resolveHungAfterMs(resolveDispatch(store.loadConfig()).reconcileIntervalMs),
+      }
+    )
+  );
+  // The engine's own `gh` is what is broken while it is blind, so this process
+  // comments with its own.
+  guarded('engine-blind', () =>
+    checkBlindAlert({
+      project,
+      repo,
+      alertIssue,
+      stateDir: store.dir,
+      journal,
+      lease: store.engineLeaseStatus(),
+    })
+  );
+}
+
 function registerStatusSubcommand(cmd: Command): void {
   cmd
     .command('status')
@@ -1631,60 +1681,7 @@ function registerStatusSubcommand(cmd: Command): void {
       async (opts: SchedOptions & { anchors?: boolean; alert?: boolean; alertIssue?: string }) => {
         const { store, project } = resolveStore(opts);
         try {
-          if (opts.alert) {
-            // A watcher must never crash on its own input: a bad --alert-issue
-            // downgrades to stderr-only alerting.
-            let alertIssue: number | undefined;
-            try {
-              alertIssue = parseAlertIssue(opts.alertIssue);
-            } catch (err) {
-              process.stderr.write(
-                `⚠ sched status --alert: ${(err as Error).message} — alerting on stderr/journal only\n`
-              );
-            }
-            try {
-              checkStaleLeaseAlert(
-                store,
-                new Journal(store.dir),
-                createAlertNotifier(
-                  project,
-                  () => resolveProjectRepo(project, defaultExec) ?? undefined,
-                  alertIssue,
-                  { stateDir: store.dir }
-                ),
-                new Date(),
-                {
-                  hungAfterMs: resolveHungAfterMs(
-                    resolveDispatch(store.loadConfig()).reconcileIntervalMs
-                  ),
-                }
-              );
-            } catch (err) {
-              process.stderr.write(
-                `⚠ sched status --alert: alert check failed: ${(err as Error).message}\n`
-              );
-            }
-            // #1306: the engine's own `gh` is what is broken while it is blind,
-            // so this process raises that alert with its own.
-            try {
-              checkBlindAlert({
-                stateDir: store.dir,
-                journal: new Journal(store.dir),
-                lease: store.engineLeaseStatus(),
-                commenting: alertIssue !== undefined,
-                notify: createAlertNotifier(
-                  project,
-                  () => resolveProjectRepo(project, defaultExec) ?? undefined,
-                  alertIssue,
-                  { stateDir: store.dir, episodeGapMs: 0 }
-                ),
-              });
-            } catch (err) {
-              process.stderr.write(
-                `⚠ sched status --alert: engine-blind check failed: ${(err as Error).message}\n`
-              );
-            }
-          }
+          if (opts.alert) raiseStatusAlerts(store, project, opts.alertIssue);
           const report = buildStatusReport(
             store.load(),
             store.loadConfig(),

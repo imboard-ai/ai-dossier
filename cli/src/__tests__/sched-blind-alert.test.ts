@@ -4,8 +4,15 @@ import * as path from 'node:path';
 import { checkStaleLeaseAlert, Journal, SchedStore } from '@ai-dossier/sched';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type AlertCommentApi, createAlertNotifier } from '../sched-alert';
-import { createBlindMonitor, type GhProbeResult } from '../sched-blind';
-import { BLIND_ALERT_AFTER_MS, blindAlertAfterMs, checkBlindAlert } from '../sched-blind-alert';
+import { BLIND_STATE_FILE, createBlindMonitor, type GhProbeResult } from '../sched-blind';
+import {
+  ABANDONED_CLAIM_MS,
+  BLIND_ALERT_AFTER_MS,
+  type BlindAlertOptions,
+  blindAlertAfterMs,
+  checkBlindAlert,
+  UNCONFIRMED_FACTOR,
+} from '../sched-blind-alert';
 
 const MIN = 60_000;
 const ENGINE_PID = 4242;
@@ -61,6 +68,10 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
       updated.push(body);
       return true;
     },
+    find: (_repo, _issue, _since, text) => {
+      const i = created.findIndex((body) => body.includes(text));
+      return i === -1 ? null : 1001 + i;
+    },
   };
   /** The engine's side: the real monitor, whose own comments never get out unless `engineApi` is given. */
   const engineProbe = async (result: GhProbeResult, engineApi?: AlertCommentApi) => {
@@ -79,19 +90,29 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
       pid: ENGINE_PID,
     }).afterTick('');
   };
-  const watch = (issue: number | undefined = 945, alive = true) =>
+  const watch = (over: Partial<BlindAlertOptions> = {}) =>
     checkBlindAlert({
+      project: 'acme-widget',
+      repo: () => 'acme/widget',
+      alertIssue: 945,
       stateDir: dir,
       journal,
-      lease: { pid: ENGINE_PID, alive },
-      commenting: issue !== undefined,
-      notify: createAlertNotifier('p', 'o/r', issue, { stateDir: dir, api, now, episodeGapMs: 0 }),
+      lease: { pid: ENGINE_PID, alive: true },
       now: now(),
+      api,
+      ...over,
     });
+  /** Blind at the onset and confirmed by a recheck — what a live engine records. */
+  const goBlind = async (engineApi?: AlertCommentApi) => {
+    await engineProbe(UNAUTH, engineApi);
+    clock += 10 * MIN;
+    await engineProbe(UNAUTH, engineApi);
+    clock -= 10 * MIN;
+  };
   const alertEvents = () => journal.read().filter((e) => e.event === 'engine-blind-alert');
 
   it('blind past the threshold: exactly one comment, and none per later run while it stays blind', async () => {
-    await engineProbe(UNAUTH);
+    await goBlind();
     expect(watch()).toBe('below-threshold');
     clock += BLIND_ALERT_AFTER_MS - 1;
     expect(watch()).toBe('below-threshold');
@@ -116,7 +137,7 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
   });
 
   it('engine-sighted clears the condition; a later episode alerts again with a NEW comment, even within the hour', async () => {
-    await engineProbe(UNAUTH);
+    await goBlind();
     clock += BLIND_ALERT_AFTER_MS;
     expect(watch()).toBe('alerted');
 
@@ -126,7 +147,7 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
     expect(fs.readdirSync(dir).filter((f) => f.startsWith('.blind-alerted-'))).toEqual([]);
 
     clock += MIN;
-    await engineProbe(UNAUTH);
+    await goBlind();
     expect(watch()).toBe('below-threshold');
     clock += BLIND_ALERT_AFTER_MS;
     expect(watch()).toBe('alerted');
@@ -136,13 +157,13 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
   });
 
   it('a recovery no watcher run saw still separates the two episodes', async () => {
-    await engineProbe(UNAUTH);
+    await goBlind();
     clock += BLIND_ALERT_AFTER_MS;
     watch();
     clock += MIN;
     await engineProbe(SIGHTED);
     clock += MIN;
-    await engineProbe(UNAUTH);
+    await goBlind();
     clock += BLIND_ALERT_AFTER_MS;
     expect(watch()).toBe('alerted');
     expect(created).toHaveLength(2);
@@ -154,7 +175,7 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
       alive: true,
       updated_at: now().toISOString(),
     } as ReturnType<SchedStore['engineLeaseStatus']>);
-    await engineProbe(UNAUTH);
+    await goBlind();
     clock += BLIND_ALERT_AFTER_MS;
     expect(watch()).toBe('alerted');
     expect(
@@ -167,7 +188,7 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
   });
 
   it('a comment that could not be posted is retried until one gets out', async () => {
-    await engineProbe(UNAUTH);
+    await goBlind();
     clock += BLIND_ALERT_AFTER_MS;
     watcherGhWorks = false;
     expect(watch()).toBe('undelivered');
@@ -180,7 +201,7 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
   });
 
   it("does not repeat the engine's own comment when that one did get out", async () => {
-    await engineProbe(UNAUTH, api);
+    await goBlind(api);
     expect(created).toHaveLength(1);
     clock += BLIND_ALERT_AFTER_MS;
     expect(watch()).toBe('already-alerted');
@@ -189,20 +210,75 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
     expect(created).toHaveLength(1);
   });
 
-  it('a run without an alert issue warns once on stderr and leaves the comment for the cron run', async () => {
-    await engineProbe(UNAUTH);
+  it('a POST that GitHub accepted but gh reported as failed is found by the retry, not repeated', async () => {
+    await goBlind();
     clock += BLIND_ALERT_AFTER_MS;
-    stderr = [];
-    expect(
-      checkBlindAlert({
+    const flaky: AlertCommentApi = {
+      ...api,
+      create: (...args) => {
+        api.create(...args);
+        throw new Error('ETIMEDOUT');
+      },
+    };
+    expect(watch({ api: flaky })).toBe('undelivered');
+    expect(watch({ api: flaky })).toBe('alerted');
+    expect(watch({ api: flaky })).toBe('already-alerted');
+    expect(created).toHaveLength(1);
+  });
+
+  it('a watcher killed between claiming and posting does not lose the alert', async () => {
+    await goBlind();
+    clock += BLIND_ALERT_AFTER_MS;
+    const marker = path.join(dir, '.blind-alerted-2026-12-14T10_00_00.000Z-comment');
+    fs.writeFileSync(marker, ''); // claimed, never delivered
+    expect(watch()).toBe('already-alerted'); // could still be running
+    const old = new Date(Date.now() - ABANDONED_CLAIM_MS - MIN);
+    fs.utimesSync(marker, old, old);
+    expect(watch()).toBe('alerted');
+    fs.utimesSync(marker, old, old); // delivered: age no longer matters
+    fs.rmSync(path.join(dir, '.alert-comments.json'));
+    expect(watch()).toBe('already-alerted');
+    expect(created).toHaveLength(1);
+  });
+
+  it('an engine restarted while still blind does not repeat the watcher’s comment', async () => {
+    await goBlind();
+    clock += BLIND_ALERT_AFTER_MS;
+    expect(watch()).toBe('alerted');
+    for (let pid = 1; pid <= 3; pid++) {
+      clock += 61 * MIN;
+      await createBlindMonitor({
         stateDir: dir,
         journal,
-        lease: { pid: ENGINE_PID, alive: true },
-        commenting: false,
-        notify: createAlertNotifier('p', 'o/r', undefined, { stateDir: dir, api, now }),
-        now: now(),
-      })
-    ).toBe('alerted');
+        probe: async () => UNAUTH,
+        notify: createAlertNotifier('acme-widget', 'acme/widget', 945, { stateDir: dir, now, api }),
+        now,
+        pid,
+      }).preflight();
+    }
+    expect(created).toHaveLength(1);
+    expect(updated).toHaveLength(0);
+  });
+
+  it('one unconfirmed probe before a long tick waits longer, but not forever', async () => {
+    await engineProbe(UNAUTH);
+    clock += UNCONFIRMED_FACTOR * BLIND_ALERT_AFTER_MS - 1;
+    expect(watch()).toBe('below-threshold');
+    clock += 1;
+    expect(watch()).toBe('alerted');
+  });
+
+  it('a blind record without a usable onset is ignored', () => {
+    fs.writeFileSync(path.join(dir, BLIND_STATE_FILE), '{"status":"blind","pid":4242}');
+    expect(watch()).toBe('not-blind');
+  });
+
+  it('a run without an alert issue warns once on stderr and leaves the comment for the cron run', async () => {
+    await goBlind();
+    clock += BLIND_ALERT_AFTER_MS;
+    stderr = [];
+    expect(watch({ alertIssue: undefined })).toBe('alerted');
+    expect(watch({ alertIssue: undefined })).toBe('already-alerted');
     expect(stderr.join('')).toContain('engine-blind');
     expect(created).toHaveLength(0);
     expect(watch()).toBe('alerted');
@@ -212,7 +288,7 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
   it("a blind engine that is gone is the stale-lease alert's business", async () => {
     await engineProbe(UNAUTH);
     clock += 24 * 60 * MIN;
-    expect(watch(945, false)).toBe('not-blind');
+    expect(watch({ lease: { pid: ENGINE_PID, alive: false } })).toBe('not-blind');
     expect(created).toHaveLength(0);
   });
 
@@ -220,7 +296,7 @@ describe('engine-blind alert from outside the engine (#1306)', () => {
   it.skipIf(process.getuid?.() === 0)(
     'never comments when it cannot remember the episode (one comment per cron run otherwise)',
     async () => {
-      await engineProbe(UNAUTH);
+      await goBlind();
       clock += BLIND_ALERT_AFTER_MS;
       fs.chmodSync(dir, 0o500);
       try {

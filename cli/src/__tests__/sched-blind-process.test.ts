@@ -25,9 +25,26 @@ describe('blind engine, real process (#1300)', () => {
       return [];
     }
   };
-  const waitFor = async (event: string) => {
-    for (let n = 0; n < 200 && !events().some((e) => e.event === event); n++) await delay(50);
-    return events().filter((e) => e.event === event);
+  const startEngine = () =>
+    spawn(
+      process.execPath,
+      [CLI, 'sched', 'start', '--project', 'acme-widget', '--interval', '1', '--unsupervised'],
+      { env, cwd: dir, stdio: 'ignore' }
+    );
+  const waitFor = async (event: string, count = 1) => {
+    const seen = () => events().filter((e) => e.event === event);
+    for (let n = 0; n < 200 && seen().length < count; n++) await delay(50);
+    return seen();
+  };
+  /** Until the engine's recheck has confirmed the current blind episode. */
+  const blindConfirmed = async () => {
+    const file = path.join(dir, '.dossier/sched/acme-widget/engine-blind.json');
+    for (let n = 0; n < 200; n++) {
+      const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (s.status === 'blind' && s.checked_at > s.since) return;
+      await delay(50);
+    }
+    throw new Error('blind state never confirmed');
   };
   const status = (sub: string[]) =>
     spawnSync(process.execPath, [CLI, 'sched', ...sub, '--project', 'acme-widget'], {
@@ -67,11 +84,7 @@ exit 4
 
   it('journals engine-blind at start, shows the BLIND line, and recovers without a restart', async () => {
     if (process.platform === 'win32' || !fs.existsSync(CLI)) return;
-    engine = spawn(
-      process.execPath,
-      [CLI, 'sched', 'start', '--project', 'acme-widget', '--interval', '1', '--unsupervised'],
-      { env, cwd: dir, stdio: 'ignore' }
-    );
+    engine = startEngine();
 
     const blind = await waitFor('engine-blind');
     expect(blind).toHaveLength(1);
@@ -141,19 +154,11 @@ esac
       );
     const comments = () =>
       fs.existsSync(posted) ? fs.readFileSync(posted, 'utf8').split('\n').filter(Boolean) : [];
-    const waitForCount = async (event: string, count: number) => {
-      for (let n = 0; n < 200 && events().filter((e) => e.event === event).length < count; n++)
-        await delay(50);
-      expect(events().filter((e) => e.event === event)).toHaveLength(count);
-    };
 
-    engine = spawn(
-      process.execPath,
-      [CLI, 'sched', 'start', '--project', 'acme-widget', '--interval', '1', '--unsupervised'],
-      { env, cwd: dir, stdio: 'ignore' }
-    );
-    await waitForCount('engine-blind', 1);
-    await delay(400);
+    engine = startEngine();
+    expect(await waitFor('engine-blind')).toHaveLength(1);
+    await blindConfirmed();
+    await delay(300);
     const first = alert();
     expect(first.stderr).toContain('engine-blind: ENGINE BLIND');
     expect(JSON.parse(first.stdout).engine_blind.status).toBe('blind'); // stdout stays JSON
@@ -163,13 +168,14 @@ esac
     expect(comments()).toHaveLength(1);
 
     fs.writeFileSync(path.join(dir, 'authed'), '');
-    await waitForCount('engine-sighted', 1);
+    expect(await waitFor('engine-sighted')).toHaveLength(1);
     alert();
     expect(comments()).toHaveLength(1);
 
     fs.rmSync(path.join(dir, 'authed'));
-    await waitForCount('engine-blind', 2);
-    await delay(400);
+    expect(await waitFor('engine-blind', 2)).toHaveLength(2);
+    await blindConfirmed();
+    await delay(300);
     alert();
     alert();
     expect(comments()).toEqual([
