@@ -263,6 +263,7 @@ per-project. Most subcommands also take `--json` for machine-readable output.
 | Check queue/slots/batches/blocked/failed | `ai-dossier sched status` |
 | Stop new assignments (live units keep running) | `ai-dossier sched pause` |
 | Resume assignments | `ai-dossier sched resume` |
+| Resume a blocked batch (inconclusive or unreadable gate, or blocked over landed work) | `ai-dossier sched resume --batch b1` |
 | Fail one issue | `ai-dossier sched abandon --issue 42 --reason "operator abort"` |
 | Dissolve a batch (members requeue full-cycle) | `ai-dossier sched abandon --batch b1` |
 | Record a blocked batch's own MERGED PR by hand (resolves `pr-detect-ambiguous`, #824; verified same-repo/head/base, never closes the anchor) | `ai-dossier sched attach-pr --batch b1 4270` |

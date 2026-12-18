@@ -304,10 +304,10 @@ export interface FixAttemptRecord {
  *              → evicting(revert range) → validating
  *   evictions > ⅓ OR revert-conflict → dissolving → members requeued
  *   validating → blocked(suite-unreadable, after the fallback retry when one
- *              applied) → validating (nothing requeued or reverted; the
- *              `validating` edge exists for a future `sched resume`-style
- *              verb; exits today: `sched abandon --batch` (#562) or #686's
- *              stale-blocked reconcile when the work demonstrably shipped)
+ *              applied) → validating (nothing requeued or reverted; exits:
+ *              `sched resume --batch` (#1308, re-runs the gate), `sched
+ *              abandon --batch` (#562), or #686's stale-blocked reconcile
+ *              when the work demonstrably shipped)
  *   awaiting-merge: CONFLICTING | auto-merge-blocked → rebasing → re-validating → shipping
  *                   (2nd failure → dissolved)
  * ```

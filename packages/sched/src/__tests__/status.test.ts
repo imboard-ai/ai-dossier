@@ -391,8 +391,28 @@ describe('#810: parked batch members in the status report', () => {
     expect(blockedOn('dissolve-refused:eviction-threshold-suite-red')).toContain(
       'inspect it before shipping'
     );
-    // Any other block reason gets no dissolve-refused note.
-    expect(blockedOn('suite-unreadable')).toBe('suite-unreadable');
+    // #1308: an unreadable gate is resumable over the landed members.
+    const unreadable = blockedOn('suite-unreadable');
+    expect(unreadable).toContain('read its output in the `suite-failed` journal line');
+    expect(unreadable).toContain('landed member(s) #201 are on batch/b1');
+    expect(unreadable).toContain('ai-dossier sched resume --batch b1');
+    // Resume refuses a batch whose PR is recorded, so the note must not offer it.
+    for (const why of ['suite-unreadable', 'dissolve-refused:unattributable-suite-failure']) {
+      const withPr = transitionBatch(
+        patchBatch(state, 'b1', { pr: 77 }, NOW),
+        'b1',
+        'blocked',
+        { blocked_reason: why },
+        NOW
+      );
+      const prNote = buildStatusReport(withPr, { max_slots: 3 }, 'proj').blocked.find(
+        (b) => b.status === 'batch-blocked'
+      )?.reason;
+      expect(prNote).toContain('PR #77 is recorded for it, so it cannot be resumed');
+      expect(prNote).not.toContain('sched resume');
+    }
+    // Any other block reason gets no note.
+    expect(blockedOn('gate-inconclusive:test.focused')).toBe('gate-inconclusive:test.focused');
   });
 });
 

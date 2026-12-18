@@ -1257,7 +1257,7 @@ describe('ai-dossier sched status', () => {
     expect(text).not.toContain('labels last checked');
   });
 
-  it('explains the cost of abandoning a suite-unreadable batch', async () => {
+  it('#1308: names the exit of a suite-unreadable batch with nothing landed', async () => {
     await runSched([
       'sched',
       'enqueue',
@@ -1286,8 +1286,8 @@ describe('ai-dossier sched status', () => {
     await runSched(['sched', 'status', '--project', 'test-proj']);
 
     const text = logs.join('\n');
-    expect(text).toContain('sched abandon --batch <batch-id>');
-    expect(text).toContain('dissolves the batch and requeues its members as full-cycle work');
+    expect(text).toContain('suite-unreadable; nothing is landed');
+    expect(text).toContain('sched abandon --batch b-suite-unreadable');
   });
 
   it('names deps that are not in the queue as blocked, not runnable', async () => {
@@ -2174,6 +2174,99 @@ describe('#810: parked batch members (sched status + sched requeue)', () => {
     ).rejects.toThrow();
     const after = readState() as { batches: Array<Record<string, unknown>> };
     expect(after.batches[0]).toMatchObject({ status: 'blocked' });
+  });
+
+  /** #1308: answer the worktree sync's git calls; `counts` is git's "ahead behind", `head` the result. */
+  function gitAnswers(o: { head: string; counts?: string; status?: string }): string[] {
+    const calls: string[] = [];
+    execHandles((file, args) => {
+      const call = [file, ...(args as string[])].join(' ');
+      calls.push(call);
+      if (call.includes('--abbrev-ref')) return 'batch/bp-20260925';
+      if (call.includes('status --porcelain')) return o.status ?? '';
+      if (call.includes('rev-list')) return o.counts ?? '0\t0';
+      if (call.includes('rev-parse')) return o.head;
+      return '';
+    });
+    return calls;
+  }
+
+  it('#1308: sched resume --batch re-runs an unreadable gate on the branch head', async () => {
+    await parkedFixture();
+    blockOverLanded('suite-unreadable');
+    const head = 'b'.repeat(40);
+    const calls = gitAnswers({ head, counts: '0\t1', status: '?? new.mjs' });
+    logs.length = 0;
+    await runSched(['sched', 'resume', '--batch', 'bp', '--project', 'test-proj', '--json']);
+    expect(calls).toContain(`git merge --ff-only ${head}`);
+    expect(JSON.parse(logs.join(''))).toMatchObject({
+      outcome: 'resumed',
+      from: 'suite-unreadable',
+      landed: [2],
+      head,
+      sync: 'fast-forwarded',
+      untracked: ['new.mjs'],
+    });
+    const state = readState() as { batches: Array<Record<string, unknown>> };
+    expect(state.batches[0]).toMatchObject({ status: 'validating', blocked_reason: null });
+    expect(journalEvents().find((e) => e.event === 'batch-resumed')?.detail).toContain(
+      'gate on bbbbbbbbbbbb (fast-forwarded); untracked in the worktree, so NOT in the PR: new.mjs'
+    );
+
+    // A second resume says the gate is already on its way, not "illegal transition".
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(
+      runSched(['sched', 'resume', '--batch', 'bp', '--project', 'test-proj'])
+    ).rejects.toThrow('process.exit(1)');
+    expect(errors.mock.calls.flat().join(' ')).toContain(
+      'Batch bp is validating, not blocked (its batch gate is already queued or running)'
+    );
+    errors.mockRestore();
+  });
+
+  it('#1308: a resume names the members that have not run yet', async () => {
+    await parkedFixture();
+    blockOverLanded('suite-unreadable');
+    const state = readState() as { batches: Array<{ members: number[] }> };
+    const ran = state.batches[0].members;
+    fs.writeFileSync(
+      statePath(),
+      JSON.stringify({
+        ...state,
+        batches: [{ ...state.batches[0], members: [...ran, 3], executing_member: ran.length }],
+      })
+    );
+    gitAnswers({ head: 'a'.repeat(40) });
+    logs.length = 0;
+    await runSched(['sched', 'resume', '--batch', 'bp', '--project', 'test-proj', '--json']);
+    expect(JSON.parse(logs.join(''))).toMatchObject({ landed: [2], pending: [3] });
+    expect(journalEvents().find((e) => e.event === 'batch-resumed')?.detail).toContain(
+      'member(s) #3 have not run yet'
+    );
+  });
+
+  it('#1308: an uncommitted fix refuses the resume and leaves the batch blocked', async () => {
+    await parkedFixture();
+    blockOverLanded('suite-unreadable');
+    const calls = gitAnswers({ head: 'a'.repeat(40), status: 'M scripts/x.sh' });
+    await expect(
+      runSched(['sched', 'resume', '--batch', 'bp', '--project', 'test-proj'])
+    ).rejects.toThrow('process.exit(1)');
+    expect(calls.some((c) => c.includes('merge'))).toBe(false);
+    expect((readState() as { batches: Array<Record<string, unknown>> }).batches[0]).toMatchObject({
+      status: 'blocked',
+      blocked_reason: 'suite-unreadable',
+    });
+  });
+
+  it('#1308: a suite-unreadable batch with nothing landed is refused before git runs', async () => {
+    await parkedFixture();
+    blockOverLanded('suite-unreadable', 'batched');
+    const calls = gitAnswers({ head: 'a'.repeat(40) });
+    await expect(
+      runSched(['sched', 'resume', '--batch', 'bp', '--project', 'test-proj'])
+    ).rejects.toThrow('process.exit(1)');
+    expect(calls).toEqual([]);
   });
 
   it('sched requeue refuses a member that is not parked', async () => {

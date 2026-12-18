@@ -6609,6 +6609,186 @@ describe('#822 item 1: `sched resume --batch` ships the landed members of a batc
   });
 });
 
+describe('#1308: `sched resume --batch` re-runs an unreadable batch gate', () => {
+  const UNREADABLE: SuiteResult = {
+    ok: false,
+    failing: [],
+    readable: false,
+    detail: 'exit 1, no report',
+  };
+  const GREEN: SuiteResult = { ok: true, failing: [] };
+
+  /** A two-member batch, both landed, blocked `suite-unreadable`; `gate.next` is the next verdict. */
+  async function blockedUnreadable(id: string, anchor: number) {
+    const gate: { next: SuiteResult; heads: string[] } = { next: UNREADABLE, heads: [] };
+    const h = batchHarness(scratchRepo(), ['--mode=batch', '--commit-file=f-{issue}.txt'], {
+      maxSlots: 1,
+      suite: (worktree) => {
+        gate.heads.push(gitAt(['rev-parse', 'HEAD'], worktree).trim());
+        return gate.next;
+      },
+    });
+    const members = [anchor + 1, anchor + 2];
+    h.enqueue([
+      { issue: members[0], mode: 'slot', batch: id, anchor, tier: 'mid' },
+      { issue: members[1], mode: 'slot', batch: id, tier: 'mid' },
+    ]);
+    await tickUntil(h, id, (b) => b.status === 'blocked');
+    const batch = findBatch(h.state(), id);
+    expect(batch?.blocked_reason).toBe('suite-unreadable');
+    return { h, gate, members, worktree: batch?.worktree as string };
+  }
+
+  const resume = (h: BatchHarness, id: string) =>
+    h.store.withLock((state) => {
+      const r = resumeLandedBatch(state, id);
+      return { state: r.state, result: r };
+    });
+
+  /** An operator's fix: one extra commit on the integration branch. */
+  function commitFix(worktree: string, subject: string): string {
+    fs.writeFileSync(path.join(worktree, 'operator-fix.txt'), 'fixed\n');
+    gitAt(['add', 'operator-fix.txt'], worktree);
+    gitAt(['commit', '-m', subject], worktree);
+    return gitAt(['rev-parse', 'HEAD'], worktree).trim();
+  }
+
+  /** Record every prompt the engine spawns an agent with. */
+  function capturePrompts(h: BatchHarness): string[] {
+    const prompts: string[] = [];
+    const real = h.deps.spawnDeps;
+    h.deps.spawnDeps = {
+      ...real,
+      spawn: (cmd, prompt, ...rest) => {
+        prompts.push(prompt);
+        return real.spawn(cmd, prompt, ...rest);
+      },
+    };
+    return prompts;
+  }
+
+  it('gate green on the fixed head → the tail ships the landed members, with the fix commit accepted', async () => {
+    const id = 'b-1308-green';
+    const { h, gate, members, worktree } = await blockedUnreadable(id, 1300);
+    // The subject ends in the ANCHOR's number, not a member's.
+    const fix = commitFix(worktree, 'fix: vendor leak (#1300)');
+    const prompts = capturePrompts(h);
+    gate.next = GREEN;
+
+    expect(resume(h, id)).toMatchObject({ landed: members, pending: [] });
+    h.tick();
+
+    expect(gate.heads.at(-1)).toBe(fix);
+    expect(findBatch(h.state(), id)?.status).toBe('reviewing');
+    expect(prompts.at(-1)).toContain(`never a member of this batch: ${fix.slice(0, 12)} (#1300).`);
+    await tickUntil(h, id, (b) => b.status === 'awaiting-merge');
+    expect(tailMemberLists(h, 1300)).toEqual([members.join(',')]);
+  }, 60_000);
+
+  it('gate still unreadable → blocked again with the same reason; commits and worktree kept, nothing requeued', async () => {
+    const id = 'b-1308-again';
+    const { h, gate, members, worktree } = await blockedUnreadable(id, 1310);
+    const head = gitAt(['rev-parse', 'HEAD'], worktree).trim();
+
+    resume(h, id);
+    const result = h.tick();
+
+    expect(gate.heads).toEqual([head, head]);
+    expect(result.blocked).toEqual([]);
+    expect(findBatch(h.state(), id)).toMatchObject({
+      status: 'blocked',
+      blocked_reason: 'suite-unreadable',
+      members,
+      worktree,
+    });
+    expect(gitAt(['rev-parse', 'HEAD'], worktree).trim()).toBe(head);
+    expect(
+      h
+        .state()
+        .entries.filter((e) => members.includes(e.issue))
+        .map((e) => [e.status, e.mode, e.batch])
+    ).toEqual(members.map(() => ['validated', 'slot', id]));
+    expect(h.deps.journal.read().some((e) => e.event === 'batch-dissolved')).toBe(false);
+    // ...and it can be resumed again.
+    expect(resume(h, id).landed).toEqual(members);
+  }, 60_000);
+
+  it('gate readable and red → the offender is attributed and gets its fix attempt', async () => {
+    const id = 'b-1308-red';
+    const { h, gate, members } = await blockedUnreadable(id, 1320);
+    const file = `f-${members[1]}.txt`;
+    gate.next = { ok: false, failing: [{ file, name: 'breaks', id: `${file}::breaks` }] };
+
+    resume(h, id);
+    h.tick();
+
+    const batch = findBatch(h.state(), id);
+    expect(batch?.status).toBe('fixing');
+    expect(batch?.fix_attempts.map((a) => a.issue)).toEqual([members[1]]);
+  }, 60_000);
+
+  it('a member admitted while the unreadable suite ran is dispatched after the green gate, never skipped', async () => {
+    const id = 'b-1308-late';
+    let verdict = UNREADABLE;
+    let h!: BatchHarness;
+    h = batchHarness(scratchRepo(), ['--mode=batch', '--commit-file=f-{issue}.txt'], {
+      maxSlots: 1,
+      suite: () => {
+        if (!h.state().entries.some((e) => e.issue === 1332)) {
+          h.enqueue([{ issue: 1332, mode: 'slot', batch: id, tier: 'mid' }]);
+        }
+        return verdict;
+      },
+    });
+    h.enqueue([{ issue: 1331, mode: 'slot', batch: id, anchor: 1330, tier: 'mid' }]);
+    await tickUntil(h, id, (b) => b.status === 'blocked');
+    expect(findBatch(h.state(), id)).toMatchObject({ members: [1331, 1332], executing_member: 1 });
+    // A fix commit BEFORE the late member lands: its landing recomputes every member range.
+    commitFix(findBatch(h.state(), id)?.worktree as string, 'fix: vendor leak (#1330)');
+
+    verdict = GREEN;
+    expect(resume(h, id)).toMatchObject({ landed: [1331], pending: [1332] });
+    h.tick();
+    expect(findBatch(h.state(), id)).toMatchObject({ status: 'executing', executing_member: 2 });
+
+    await tickUntil(h, id, (b) => b.status === 'awaiting-merge' || b.status === 'blocked');
+    const batch = findBatch(h.state(), id);
+    expect(batch?.blocked_reason).toBeNull();
+    expect(batch?.ranges.map((r) => r.issue)).toEqual([1331, 1332]);
+    expect(tailMemberLists(h, 1330)).toEqual(['1331,1332']);
+  }, 60_000);
+
+  it('a member not yet run is still dispatched when the gate goes green only after a fix attempt', async () => {
+    const id = 'b-1308-late-fix';
+    const file = 'f-1341.txt';
+    const red: SuiteResult = {
+      ok: false,
+      failing: [{ file, name: 'breaks', id: `${file}::breaks` }],
+    };
+    const verdicts = [UNREADABLE, red];
+    let h!: BatchHarness;
+    h = batchHarness(scratchRepo(), ['--mode=batch', '--commit-file=f-{issue}.txt'], {
+      maxSlots: 1,
+      suite: () => {
+        if (!h.state().entries.some((e) => e.issue === 1342)) {
+          h.enqueue([{ issue: 1342, mode: 'slot', batch: id, tier: 'mid' }]);
+        }
+        return verdicts.shift() ?? GREEN;
+      },
+    });
+    h.enqueue([{ issue: 1341, mode: 'slot', batch: id, anchor: 1340, tier: 'mid' }]);
+    await tickUntil(h, id, (b) => b.status === 'blocked');
+
+    expect(resume(h, id)).toMatchObject({ landed: [1341], pending: [1342] });
+    h.tick();
+    expect(findBatch(h.state(), id)?.status).toBe('fixing');
+
+    await tickUntil(h, id, (b) => b.status === 'awaiting-merge' || b.status === 'blocked');
+    expect(findBatch(h.state(), id)?.blocked_reason).toBeNull();
+    expect(tailMemberLists(h, 1340)).toEqual(['1341,1342']);
+  }, 60_000);
+});
+
 describe('#822 item 5: a member that runs the WRONG PROCEDURE is re-prompted once, then evicted', () => {
   it('serial: a full-cycle-shaped trail is re-prompted once with the directive, and the corrected member lands', async () => {
     const repo = scratchRepo();

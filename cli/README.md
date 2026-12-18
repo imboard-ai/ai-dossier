@@ -1460,7 +1460,7 @@ ai-dossier sched service install [--mode systemd|cron] [--alert-issue <n>] [--no
 ai-dossier sched ensure-running [--disable|--enable]   # the cron watchdog: start the engine if no live one holds the lease
 ai-dossier sched status [--json] [--anchors] [--alert [--alert-issue <n>]]   # --alert: cron-able, raises the engine-down and engine-blind (#1306) alerts (see packages/sched/README.md); ⚠ health warnings: long pause, stale lease, stuck / stale-closed slots (#776), kept worktrees on done batches (#791)
 ai-dossier sched pause | resume
-ai-dossier sched resume --batch <id>   # gate-inconclusive: re-run the gate (#583); blocked over landed work (dissolve-refused / tail-blocked / members-mismatch / respawn-cap:tail): re-run gate + tail over the landed members (#822)
+ai-dossier sched resume --batch <id>   # gate-inconclusive: re-run the gate (#583); blocked over landed work (dissolve-refused / tail-blocked / members-mismatch / respawn-cap:tail / tail-dirty-worktree) or suite-unreadable (#1308): re-run gate + tail over the landed members (#822)
 ai-dossier sched stop (--issue 42 | --batch b1) [--reason "..."]
 ai-dossier sched abandon --issue 42 [--reason "..."] | --batch b1 [--reason "..."]
 ai-dossier sched requeue --issue 42 [--reason "..."]   # parked batch member → full-cycle from its member branch (#810)
