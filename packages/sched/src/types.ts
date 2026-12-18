@@ -177,8 +177,9 @@ export interface CapabilityGateContext {
   issue?: number;
   /**
    * #1303: this is the live member gate, so a recorded pass of the same step
-   * on the same state may stand in for a run. Never set on an operator's
-   * `sched resume --batch` recheck, whose point is to run the gate again.
+   * on the same state may stand in for a run. Needs `issue` and `forkPoint`
+   * (without the latter the diff the capability checks is unknown). Never set
+   * on an operator's `sched resume --batch` recheck.
    */
   resumable?: boolean;
 }
@@ -192,8 +193,10 @@ export interface GateIdentity {
   head: string | null;
   /** Fingerprint of the uncommitted state (`clean` when there is none). */
   tree: string | null;
-  /** Hash of the capability's manifest entry. */
-  command_hash: string | null;
+  /** Hash of the capability's whole manifest entry (not `caps.jsonl`'s `command_hash`). */
+  capability_hash: string | null;
+  /** Hash of the batch variables the gate is run with; they can change what it checks. */
+  context_hash: string | null;
 }
 
 // --- F.2/F.8/F.9 batch failure recovery records (#472) ---
@@ -1884,6 +1887,8 @@ export type JournalEventName =
   // #1303: the life of one tracked gate run, written by the CLI's launcher.
   // `gate-finished ok` is also the checkpoint a restarted engine resumes
   // member verification from; `gate-reused` records that it did.
+  // `gate-timeout` is the launcher's own deadline only: a capability that hits
+  // its manifest `timeout_ms` is a `gate-finished automation-broken`.
   | 'gate-launched'
   | 'gate-untracked'
   | 'gate-adopted'
@@ -2004,6 +2009,10 @@ export type JournalEventName =
   // again), never per tick. `reason`, `gh_path`, `detail` (stderr tail).
   | 'engine-blind'
   | 'engine-sighted'
+  // #1306: a watcher outside the engine (`sched status --alert`) raised the
+  // alert for a blind engine with its own `gh` — once per blind episode.
+  // `pid` and `gh_path` are the ENGINE's, `reason` why it is blind, `detail` the message.
+  | 'engine-blind-alert'
   | 'engine-exit'
   // #1301: a stopping tick skipped work it would have STARTED (dispatch, the
   // batch pass) — once per tick, so a deferred step is told apart from an idle one.
@@ -2140,10 +2149,11 @@ export interface JournalEvent extends Partial<GateIdentity> {
   cwd?: string;
   launcher_pid?: number;
   started_at?: string;
-  /** Hash of the batch variables the gate was given. */
-  context_hash?: string | null;
-  /** `gate-finished` / `gate-reused`; `no-verdict` when the gate died or its envelope was not trusted. */
-  outcome?: CapOutcome | 'no-verdict';
+  /**
+   * The gate's verdict: `null` while there is none yet, `no-verdict` when it
+   * died, was killed, never started, or its envelope was not trusted.
+   */
+  outcome?: CapOutcome | 'no-verdict' | null;
   duration_ms?: number | null;
   detail?: string;
   /**
@@ -2154,7 +2164,8 @@ export interface JournalEvent extends Partial<GateIdentity> {
    * `Record<string, unknown>` the way `engine.ts`'s local `journal()`
    * wrapper already does for every pre-#507 use of this field. Since #525
    * `slot-released` also uses this field, for the closed `SlotReleaseReason`
-   * vocabulary above rather than `QueueEntry.reason`'s.
+   * vocabulary above rather than `QueueEntry.reason`'s. `gate-adopted` uses
+   * `live` / `finished`, and `gate-discarded` uses `GateDiscardReason` (#1303).
    */
   reason?: string;
   /**
@@ -2290,7 +2301,8 @@ export interface JournalEvent extends Partial<GateIdentity> {
   /** `engine-started` (#1300): what restarts this engine if it dies. */
   supervised?: 'systemd' | 'cron' | 'none';
   /**
-   * `engine-started` / `engine-blind` / `engine-sighted` (#1300): the `gh`
+   * `engine-started` / `engine-blind` / `engine-sighted` (#1300) /
+   * `engine-blind-alert` (#1306): the `gh`
    * executable the engine's own PATH resolves (`null` when none) — the field
    * that would have named #1299's cause (`/usr/bin/gh` instead of the
    * authenticated `~/.local/agent-bin/gh`) on the first line.

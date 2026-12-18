@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CLEAN_TREE, knownIdentityChange, readGateIdentity } from '../gate-identity';
+import { CLEAN_TREE, readGateIdentity } from '../gate-identity';
 
 const CAP = 'typecheck.run';
 
@@ -40,7 +40,7 @@ describe('gate identity (#1303)', () => {
   it('a clean worktree is stable, and ignored files do not disturb it', () => {
     const first = read();
     expect(first).toMatchObject({ head: git('rev-parse', 'HEAD').trim(), tree: CLEAN_TREE });
-    expect(first.command_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.capability_hash).toMatch(/^[0-9a-f]{64}$/);
     write('ignored/out.js', 'x');
     expect(read()).toEqual(first);
   });
@@ -98,30 +98,88 @@ describe('gate identity (#1303)', () => {
   });
 
   it('the command hash follows the manifest entry; no entry or a broken manifest is unknown', () => {
-    const before = read().command_hash;
+    const before = read().capability_hash;
     manifest('make typecheck-fast');
-    expect(read().command_hash).not.toBe(before);
-    expect(readGateIdentity('test.focused', dir).command_hash).toBeNull();
+    expect(read().capability_hash).not.toBe(before);
+    expect(readGateIdentity('test.focused', dir).capability_hash).toBeNull();
     write('.dossier/automation/manifest.yaml', 'capabilities: [');
-    expect(read().command_hash).toBeNull();
+    expect(read().capability_hash).toBeNull();
   });
 
   it('outside a git repository everything about the code is unknown', () => {
     const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-identity-none-'));
     try {
-      expect(readGateIdentity(CAP, bare)).toEqual({ head: null, tree: null, command_hash: null });
+      expect(readGateIdentity(CAP, bare)).toEqual({
+        head: null,
+        tree: null,
+        capability_hash: null,
+        treeUnknown: 'git-failed',
+      });
     } finally {
       fs.rmSync(bare, { recursive: true, force: true });
     }
   });
 
-  it('knownIdentityChange: HEAD must be known; other unknown parts are not a difference', () => {
-    const id = { head: 'h', tree: 't', command_hash: 'c' };
-    expect(knownIdentityChange(id, id)).toBeNull();
-    expect(knownIdentityChange(id, { ...id, head: 'x' })).toBe('head-changed');
-    expect(knownIdentityChange({ ...id, head: null }, { ...id, head: null })).toBe('head-unknown');
-    expect(knownIdentityChange(id, { ...id, tree: 'x' })).toBe('tree-changed');
-    expect(knownIdentityChange(id, { ...id, command_hash: 'x' })).toBe('command-changed');
-    expect(knownIdentityChange(id, { ...id, tree: null, command_hash: null })).toBeNull();
+  it('covers the index flags of a submodule, and a dirty submodule is unknown', () => {
+    const lib = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-identity-sub-'));
+    try {
+      const sub = (...args: string[]) =>
+        execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: lib });
+      sub('init', '-q');
+      fs.writeFileSync(path.join(lib, 's.txt'), 'one\n');
+      sub('add', '-A');
+      sub('commit', '-qm', 'x');
+      git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib, 'sub');
+      git('commit', '-qm', 'sub');
+      expect(read().tree).toBe(CLEAN_TREE);
+      write('sub/s.txt', 'two\n');
+      expect(read()).toMatchObject({ tree: null, treeUnknown: 'dirty-submodule' });
+      execFileSync('git', ['update-index', '--assume-unchanged', 's.txt'], {
+        cwd: path.join(dir, 'sub'),
+      });
+      expect(read()).toMatchObject({ tree: null, treeUnknown: 'hidden-index-flags' });
+    } finally {
+      fs.rmSync(lib, { recursive: true, force: true });
+    }
+  });
+
+  it('a mode change is seen even with core.fileMode=false', () => {
+    git('config', 'core.fileMode', 'false');
+    const before = read().tree;
+    fs.chmodSync(path.join(dir, 'a.txt'), 0o755);
+    expect(read().tree).not.toBe(before);
+  });
+
+  it('hashes the bytes on disk, not what git normalizes them to', () => {
+    write('.gitattributes', '* text=auto\n');
+    git('add', '-A');
+    git('commit', '-qm', 'attrs');
+    write('a.txt', 'two\nthree\n');
+    const lf = read().tree;
+    write('a.txt', 'two\r\nthree\r\n');
+    expect(read().tree).not.toBe(lf);
+  });
+
+  it('a rename is tracked by its new path', () => {
+    git('mv', 'a.txt', 'b c.txt');
+    const renamed = read().tree;
+    expect(renamed).toMatch(/^[0-9a-f]{64}$/);
+    write('b c.txt', 'two\n');
+    expect(read().tree).not.toBe(renamed);
+  });
+
+  it('ignores inherited GIT_* variables that point at another repository', () => {
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-identity-other-'));
+    const before = read();
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: other });
+      process.env.GIT_DIR = path.join(other, '.git');
+      process.env.GIT_WORK_TREE = other;
+      expect(read()).toEqual(before);
+    } finally {
+      delete process.env.GIT_DIR;
+      delete process.env.GIT_WORK_TREE;
+      fs.rmSync(other, { recursive: true, force: true });
+    }
   });
 });

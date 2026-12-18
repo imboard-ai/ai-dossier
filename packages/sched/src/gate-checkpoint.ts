@@ -12,16 +12,17 @@
  */
 
 import * as fs from 'node:fs';
+import { readDispatchLog } from './run-log';
 import type { GateIdentity, JournalEvent, JournalEventName } from './types';
 
 /** A finished gate result older than this is neither adopted nor reused. */
-export const GATE_RESULT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const GATE_RESULT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * How much of the journal's end is searched. The journal is never rotated
  * (tens of MB on a busy project); a record further back reads as absent.
  */
-export const GATE_JOURNAL_TAIL_BYTES = 16 * 1024 * 1024;
+const GATE_JOURNAL_TAIL_BYTES = 16 * 1024 * 1024;
 
 /** Every event the launcher writes about one gate run. */
 const GATE_LIFECYCLE_EVENTS: ReadonlySet<JournalEventName> = new Set<JournalEventName>([
@@ -34,45 +35,90 @@ const GATE_LIFECYCLE_EVENTS: ReadonlySet<JournalEventName> = new Set<JournalEven
   'gate-reused',
 ]);
 
-/** What a caller needs verified, and for whom. */
-export interface GateCheckpointQuery extends GateIdentity {
+type GateIdentityPart = 'head' | 'tree' | 'capability' | 'context';
+export type GateIdentityMismatch = `${GateIdentityPart}-${'changed' | 'unknown'}`;
+
+/** `gate-discarded`'s `reason`. */
+export type GateDiscardReason = 'dead' | 'expired' | GateIdentityMismatch;
+
+/** Typed over every field, so a new part of the identity cannot be forgotten here. */
+const IDENTITY_PARTS: Record<keyof GateIdentity, GateIdentityPart> = {
+  head: 'head',
+  tree: 'tree',
+  capability_hash: 'capability',
+  context_hash: 'context',
+};
+
+/**
+ * The first part on which `current` does not match what was `recorded`, or null.
+ *
+ * `strict` (reuse) also rejects a part the record does not know. Otherwise
+ * (adoption) only HEAD must be known on both sides: an in-flight record from an
+ * older engine carries nothing else. A part that was known and no longer can be
+ * established counts as changed.
+ */
+export function gateIdentityMismatch(
+  recorded: Partial<GateIdentity>,
+  current: GateIdentity,
+  opts: { strict: boolean }
+): GateIdentityMismatch | null {
+  for (const key of Object.keys(IDENTITY_PARTS) as Array<keyof GateIdentity>) {
+    const part = IDENTITY_PARTS[key];
+    const [was, is] = [recorded[key], current[key]];
+    const required = opts.strict || key === 'head';
+    if (typeof was !== 'string') {
+      if (required) return `${part}-unknown`;
+      continue;
+    }
+    if (typeof is !== 'string' && required) return `${part}-unknown`;
+    if (was !== is) return `${part}-changed`;
+  }
+  return null;
+}
+
+/** Whether a result of a gate started at `startedAt` is recent enough to count. */
+export function gateResultFresh(startedAt: string | undefined, now: Date = new Date()): boolean {
+  const age = now.getTime() - Date.parse(startedAt ?? '');
+  return age >= 0 && age < GATE_RESULT_MAX_AGE_MS;
+}
+
+/** Which verification step, and for whom. */
+export interface GateCheckpointKey {
   capability: string;
   /** Absolute worktree path. */
   cwd: string;
   unit: string;
   issue: number;
-  context_hash: string | null;
 }
+
+/** Why a recorded result was not reused. `no-record`: this step has no history here at all. */
+export type GateCheckpointMiss =
+  | 'no-record'
+  | 'journal-unreadable'
+  | `latest-${JournalEventName}`
+  | 'not-ok'
+  | 'other-member'
+  | 'expired'
+  | GateIdentityMismatch;
 
 export type GateCheckpointLookup =
   | { found: true; event: JournalEvent }
-  /** `reason` is a slug; `no-record` means this step has no history here at all. */
-  | { found: false; reason: string };
+  | { found: false; reason: GateCheckpointMiss };
 
-/** Gate lifecycle events in the last `maxBytes` of a journal, oldest first. */
+/**
+ * Gate lifecycle events in the last `maxBytes` of a journal, oldest first;
+ * null when the journal exists but cannot be read.
+ */
 export function readGateEvents(
   file: string,
   maxBytes: number = GATE_JOURNAL_TAIL_BYTES
-): JournalEvent[] {
-  let text: string;
-  try {
-    const fd = fs.openSync(file, 'r');
-    try {
-      const size = fs.fstatSync(fd).size;
-      const start = Math.max(0, size - maxBytes);
-      const buf = Buffer.alloc(size - start);
-      const read = fs.readSync(fd, buf, 0, buf.length, start);
-      text = buf.subarray(0, read).toString('utf8');
-      // The first line of a partial read is cut short.
-      if (start > 0) text = text.slice(text.indexOf('\n') + 1);
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return [];
-  }
+): JournalEvent[] | null {
+  if (!fs.existsSync(file)) return [];
+  const text = readDispatchLog(file, 0, maxBytes);
+  if (text === null) return null;
   const out: JournalEvent[] = [];
   for (const line of text.split('\n')) {
+    // Most of the journal is not about gates: skip it before parsing.
     if (!line.includes('"gate-')) continue;
     try {
       const event = JSON.parse(line) as JournalEvent | null;
@@ -84,46 +130,33 @@ export function readGateEvents(
   return out;
 }
 
-/** The first part of the identity that is unknown or differs, or null when all match. */
-function identityMismatch(event: JournalEvent, want: GateCheckpointQuery): string | null {
-  const parts = [
-    ['head', event.head, want.head],
-    ['tree', event.tree, want.tree],
-    ['command', event.command_hash, want.command_hash],
-    ['context', event.context_hash, want.context_hash],
-  ] as const;
-  for (const [name, recorded, current] of parts) {
-    if (typeof recorded !== 'string' || typeof current !== 'string') return `${name}-unknown`;
-    if (recorded !== current) return `${name}-changed`;
-  }
-  return null;
-}
-
 /**
- * The passing result that already verified exactly `want`, if the journal holds
- * one. A later launch, discard, timeout or non-`ok` finish of the same gate in
- * the same worktree supersedes it.
+ * The passing result that already verified exactly this step on this state, if
+ * the journal holds one. A later launch, discard, timeout or non-`ok` finish of
+ * the same gate in the same worktree supersedes it. `readIdentity` (git probes)
+ * is only called when there is a candidate.
  */
 export function findGateCheckpoint(
   file: string,
-  want: GateCheckpointQuery,
+  key: GateCheckpointKey,
+  readIdentity: () => GateIdentity,
   now: Date = new Date()
 ): GateCheckpointLookup {
-  const latest = readGateEvents(file)
+  const miss = (reason: GateCheckpointMiss): GateCheckpointLookup => ({ found: false, reason });
+  const events = readGateEvents(file);
+  if (events === null) return miss('journal-unreadable');
+  const latest = events
     // `gate-reused` repeats an earlier result; that result is the evidence.
     .filter(
-      (e) => e.event !== 'gate-reused' && e.capability === want.capability && e.cwd === want.cwd
+      (e) => e.event !== 'gate-reused' && e.capability === key.capability && e.cwd === key.cwd
     )
     .at(-1);
-  if (latest === undefined) return { found: false, reason: 'no-record' };
-  if (latest.event !== 'gate-finished') return { found: false, reason: `latest-${latest.event}` };
-  if (latest.outcome !== 'ok') return { found: false, reason: 'not-ok' };
-  if (latest.unit !== want.unit || latest.issue !== want.issue) {
-    return { found: false, reason: 'other-member' };
-  }
-  const mismatch = identityMismatch(latest, want);
-  if (mismatch !== null) return { found: false, reason: mismatch };
-  const age = now.getTime() - Date.parse(latest.ts);
-  if (!(age >= 0 && age < GATE_RESULT_MAX_AGE_MS)) return { found: false, reason: 'expired' };
-  return { found: true, event: latest };
+  if (latest === undefined) return miss('no-record');
+  if (latest.event !== 'gate-finished') return miss(`latest-${latest.event}`);
+  if (latest.outcome !== 'ok') return miss('not-ok');
+  if (latest.unit !== key.unit || latest.issue !== key.issue) return miss('other-member');
+  // From the gate's start, not from when its verdict was consumed.
+  if (!gateResultFresh(latest.started_at, now)) return miss('expired');
+  const mismatch = gateIdentityMismatch(latest, readIdentity(), { strict: true });
+  return mismatch === null ? { found: true, event: latest } : miss(mismatch);
 }

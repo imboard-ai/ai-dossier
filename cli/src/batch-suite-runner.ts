@@ -42,6 +42,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   type BatchSuiteContext,
+  batchUnit,
+  type CapabilityGateContext,
   type FailingTest,
   isReadableVitestReport,
   type Journal,
@@ -71,6 +73,21 @@ function suiteEnv(ctx: BatchSuiteContext | undefined): NodeJS.ProcessEnv {
   const inherited = withoutBatchEnv();
   if (ctx === undefined) return inherited;
   return { ...inherited, DOSSIER_BATCH_ID: ctx.batchId, DOSSIER_BATCH_BASE: ctx.baseRef };
+}
+
+/**
+ * The `DOSSIER_BATCH_*` variables a member-gate capability runs with. The one
+ * list both the run's environment and its recorded context hash (#1303) come
+ * from: a variable missing from the hash would let a stale result be reused.
+ */
+export function batchGateVars(ctx: CapabilityGateContext): Record<string, string> {
+  return {
+    DOSSIER_BATCH_ID: ctx.batchId,
+    ...(ctx.integrationRef !== undefined
+      ? { DOSSIER_BATCH_INTEGRATION_REF: ctx.integrationRef }
+      : {}),
+    ...(ctx.forkPoint !== undefined ? { DOSSIER_BATCH_FORK_POINT: ctx.forkPoint } : {}),
+  };
 }
 
 /** Prefix shared by every batch variable the scheduler exports to a capability. */
@@ -435,7 +452,7 @@ export function createBatchSuiteRunner(
     const env = suiteEnv(ctx);
     const gate: GateJournal | undefined =
       opts.journal !== undefined
-        ? { journal: opts.journal, ...(ctx !== undefined ? { unit: `batch:${ctx.batchId}` } : {}) }
+        ? { journal: opts.journal, ...(ctx !== undefined ? { unit: batchUnit(ctx.batchId) } : {}) }
         : undefined;
     let primary: RunOutcome;
     // Tier 0 (#777): only attempted when the manifest DECLARES an active

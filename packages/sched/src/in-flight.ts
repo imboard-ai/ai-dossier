@@ -28,7 +28,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { procStartTime, procStatFields } from './dispatch';
 import { writeAtomic } from './persist';
-import type { GateIdentity } from './types';
 
 export const IN_FLIGHT_DIR = 'in-flight';
 
@@ -65,12 +64,11 @@ export interface InFlightCapRun {
   waiter_pid?: number;
   /** Private directory holding the run's status/stdout/stderr/envelope files. */
   run_dir: string;
-  /** `git rev-parse HEAD` of `cwd` at launch — a finished verdict is only adopted for the same HEAD. */
+  /** `git rev-parse HEAD` of `cwd` at launch — a verdict is only adopted for the same HEAD, and (#1303) with no known change of the fields below. */
   head: string | null;
-  /** #1303: the rest of what the gate judges, at launch. Absent on older records. */
-  tree?: GateIdentity['tree'];
-  command_hash?: GateIdentity['command_hash'];
-  /** #1303: hash of the batch variables the gate was launched with. */
+  /** #1303: the rest of what the gate judges, at launch. Absent when unknown and on older records. */
+  tree?: string | null;
+  capability_hash?: string | null;
   context_hash?: string | null;
 }
 
@@ -142,7 +140,7 @@ function parseRecord(raw: unknown, dir: string): InFlightCapRun | null {
     run_dir: runDir,
     head: typeof r.head === 'string' ? r.head : null,
     ...(typeof r.tree === 'string' ? { tree: r.tree } : {}),
-    ...(typeof r.command_hash === 'string' ? { command_hash: r.command_hash } : {}),
+    ...(typeof r.capability_hash === 'string' ? { capability_hash: r.capability_hash } : {}),
     ...(typeof r.context_hash === 'string' ? { context_hash: r.context_hash } : {}),
   };
 }

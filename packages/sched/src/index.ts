@@ -150,7 +150,10 @@ export {
 } from './engine';
 export {
   type AlertNotifier,
+  alertMarkerPath,
   checkStaleLeaseAlert,
+  claimAlertEpisode,
+  clearAlertEpisodes,
   type EngineAlert,
   reportCrashRestart,
   SIGKILL_SUSPECTS_HINT,
@@ -191,11 +194,13 @@ export {
 } from './fence';
 export {
   findGateCheckpoint,
-  GATE_JOURNAL_TAIL_BYTES,
-  GATE_RESULT_MAX_AGE_MS,
+  type GateCheckpointKey,
   type GateCheckpointLookup,
-  type GateCheckpointQuery,
-  readGateEvents,
+  type GateCheckpointMiss,
+  type GateDiscardReason,
+  type GateIdentityMismatch,
+  gateIdentityMismatch,
+  gateResultFresh,
 } from './gate-checkpoint';
 export {
   type BatchPrCandidateVerdict,
@@ -406,6 +411,7 @@ export {
   allowedBatchTransitions,
   appendEvictions,
   batchMemberUnit,
+  batchUnit,
   createBatch,
   createEmptyState,
   distinctEvictions,

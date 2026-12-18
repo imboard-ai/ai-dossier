@@ -302,7 +302,9 @@ export interface BatchDispatchDeps {
    *   should never be silently second-guessed by a fallback underneath it).
    *
    * `ctx` (#1281) names the batch and its integration branch on the member
-   * gate (live and recheck); batch-setup's warm step passes none.
+   * gate (live and recheck); batch-setup's warm step passes none. When
+   * `ctx.resumable` (#1303, live member gate only) the runner may return a
+   * recorded pass of the same step on the same state instead of running it.
    */
   runCapability?: (
     worktree: string,

@@ -1458,7 +1458,7 @@ ai-dossier sched enqueue --from-manifest batch-prep.json [--repo owner/name]
 ai-dossier sched start [--interval <seconds>] [--once] [--auto-upgrade] [--alert-issue <n>] [--unsupervised] [--json]
 ai-dossier sched service install [--mode systemd|cron] [--alert-issue <n>] [--no-auto-upgrade] | uninstall | status   # THE way to run the engine (#945): systemd user unit or cron watchdog, restarts it by itself
 ai-dossier sched ensure-running [--disable|--enable]   # the cron watchdog: start the engine if no live one holds the lease
-ai-dossier sched status [--json] [--anchors] [--alert]   # ⚠ health warnings: long pause, stale lease, stuck / stale-closed slots (#776), kept worktrees on done batches (#791)
+ai-dossier sched status [--json] [--anchors] [--alert [--alert-issue <n>]]   # --alert: cron-able, raises the engine-down and engine-blind (#1306) alerts (see packages/sched/README.md); ⚠ health warnings: long pause, stale lease, stuck / stale-closed slots (#776), kept worktrees on done batches (#791)
 ai-dossier sched pause | resume
 ai-dossier sched resume --batch <id>   # gate-inconclusive: re-run the gate (#583); blocked over landed work (dissolve-refused / tail-blocked / members-mismatch / respawn-cap:tail): re-run gate + tail over the landed members (#822)
 ai-dossier sched stop (--issue 42 | --batch b1) [--reason "..."]
@@ -1681,10 +1681,12 @@ per running parallel member) and stops unfinished members atomically. `abandon` 
   before the engine waits on it; when the engine dies mid-gate the gate keeps running,
   `status` lists it as `Gate in flight: … (STILL RUNNING)`, and the next engine (or
   `sched resume --batch`) waits for it and adopts its verdict instead of launching a
-  duplicate. **Restart between verification steps (#1303):** each gate's life is journaled
+  duplicate, unless HEAD, the uncommitted state, the capability's declaration or the batch
+  variables changed meanwhile. **Restart between verification steps (#1303):** each gate's life is journaled
   (`gate-launched`, `gate-finished`, …), and a new engine skips a member's `typecheck.run` or
-  `test.focused` that already passed on the same HEAD, uncommitted state and command
-  (`gate-reused`); any change or doubt runs it again. **Host process reapers:** an unattended engine is a long-lived, TTY-less
+  `test.focused` that already passed on the same HEAD, uncommitted state, declaration and
+  batch variables (`gate-reused`). Any change git can see, or any doubt, runs it again;
+  git-ignored files are not compared. **Host process reapers:** an unattended engine is a long-lived, TTY-less
   `node` process — exactly what "kill orphaned node processes older than N hours" cron
   jobs target. Allowlist `ai-dossier sched` and `ai-dossier cap run` in any such reaper,
   and run the engine under `sched service install` so it is restarted; `start` warns when

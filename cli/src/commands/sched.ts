@@ -121,11 +121,13 @@ import type { Command } from 'commander';
 import {
   BATCH_SUITE_TIMEOUT_MS,
   batchGateRefusal,
+  batchGateVars,
   createBatchSuiteRunner,
   withoutBatchEnv,
 } from '../batch-suite-runner';
 import { envelopeFields, spawnCapRun } from '../cap-envelope';
 import { gateGapWarning, SKIP_GATE_CHECK_ENV } from '../cap-init';
+import type { GateJournal } from '../cap-run-tracked';
 import { type CapabilityManifest, loadCapabilityManifest, timeoutReasonSpent } from '../capability';
 import { formatCost, formatCount } from '../cost-format';
 import { detectDispatchProfile, type ProfileCandidate } from '../dispatch-detect';
@@ -138,7 +140,7 @@ import {
   formatEngineStaleWarning,
   readReexecTargetVersions,
 } from '../engine-version';
-import { gateJournalFor, reuseRecordedGate } from '../gate-checkpoint';
+import { prepareGate } from '../gate-checkpoint';
 import {
   isIssueNumber,
   parseGhJson,
@@ -169,6 +171,7 @@ import {
   readBlindState,
   resolveGhPath,
 } from '../sched-blind';
+import { checkBlindAlert } from '../sched-blind-alert';
 import {
   aggregateRunLogEntries,
   type BatchAmortizationSummary,
@@ -227,14 +230,7 @@ import { registerSchedServiceCommands, serviceIo } from './sched-service';
 export function batchCapabilityEnv(ctx: CapabilityGateContext | undefined): NodeJS.ProcessEnv {
   const inherited = withoutBatchEnv();
   if (ctx === undefined) return inherited;
-  return {
-    ...inherited,
-    DOSSIER_BATCH_ID: ctx.batchId,
-    ...(ctx.integrationRef !== undefined
-      ? { DOSSIER_BATCH_INTEGRATION_REF: ctx.integrationRef }
-      : {}),
-    ...(ctx.forkPoint !== undefined ? { DOSSIER_BATCH_FORK_POINT: ctx.forkPoint } : {}),
-  };
+  return { ...inherited, ...batchGateVars(ctx) };
 }
 
 /**
@@ -277,24 +273,17 @@ export function createBatchCapabilityRunner(opts?: {
   const inFlightDir = opts?.inFlightDir;
   const journal = opts?.journal;
   return (worktree, capabilityId, ctx) => {
-    let launchDetail: string | undefined;
+    let gate: GateJournal | undefined;
     if (inFlightDir !== undefined && journal !== undefined) {
-      const reuse = reuseRecordedGate(worktree, capabilityId, ctx, { inFlightDir, journal });
-      if ('result' in reuse) return reuse.result;
-      if (reuse.miss !== null) launchDetail = `recorded result not reusable: ${reuse.miss}`;
+      const prepared = prepareGate(worktree, capabilityId, ctx, { inFlightDir, journal });
+      if ('reused' in prepared) return prepared.reused;
+      gate = prepared.gate;
     }
     const run = spawnCapRun(capabilityId, worktree, {
       timeoutMs,
       env: batchCapabilityEnv(ctx),
       ...(inFlightDir !== undefined ? { inFlightDir } : {}),
-      ...(journal !== undefined
-        ? {
-            gate: {
-              ...gateJournalFor(journal, ctx),
-              ...(launchDetail !== undefined ? { launchDetail } : {}),
-            },
-          }
-        : {}),
+      ...(gate !== undefined ? { gate } : {}),
     });
     const result = run.spawned;
     // Captured subprocess output — the evidence fallback on every path below.
@@ -1629,6 +1618,56 @@ function registerEnqueueSubcommand(cmd: Command): void {
     });
 }
 
+/**
+ * `sched status --alert`: the engine-down (#945) and engine-blind (#1306)
+ * alerts. A watcher must never crash on its own input, so a bad --alert-issue
+ * downgrades to stderr-only alerting and each check fails on its own.
+ */
+function raiseStatusAlerts(store: SchedStore, project: string, issueFlag?: string): void {
+  let alertIssue: number | undefined;
+  try {
+    alertIssue = parseAlertIssue(issueFlag);
+  } catch (err) {
+    process.stderr.write(
+      `⚠ sched status --alert: ${(err as Error).message} — alerting on stderr/journal only\n`
+    );
+  }
+  const journal = new Journal(store.dir);
+  const repo = () => resolveProjectRepo(project, defaultExec) ?? undefined;
+  const guarded = (label: string, check: () => void): void => {
+    try {
+      check();
+    } catch (err) {
+      process.stderr.write(
+        `⚠ sched status --alert: ${label} check failed: ${(err as Error).message}\n`
+      );
+    }
+  };
+  guarded('alert', () =>
+    checkStaleLeaseAlert(
+      store,
+      journal,
+      createAlertNotifier(project, repo, alertIssue, { stateDir: store.dir }),
+      new Date(),
+      {
+        hungAfterMs: resolveHungAfterMs(resolveDispatch(store.loadConfig()).reconcileIntervalMs),
+      }
+    )
+  );
+  // The engine's own `gh` is what is broken while it is blind, so this process
+  // comments with its own.
+  guarded('engine-blind', () =>
+    checkBlindAlert({
+      project,
+      repo,
+      alertIssue,
+      stateDir: store.dir,
+      journal,
+      lease: store.engineLeaseStatus(),
+    })
+  );
+}
+
 function registerStatusSubcommand(cmd: Command): void {
   cmd
     .command('status')
@@ -1637,7 +1676,7 @@ function registerStatusSubcommand(cmd: Command): void {
     .option('--json', 'Output the report as JSON')
     .option(
       '--alert',
-      'Also raise the engine-down alert (once per stale episode) when the lease is stale with unfinished work — cron-able (#945); comments on --alert-issue / $DOSSIER_SCHED_ALERT_ISSUE if set'
+      "Also raise the engine-down alert (stale lease with unfinished work, #945) and the engine-blind alert (the engine cannot read GitHub for 30+ min, #1306), once per episode — cron-able; comments on --alert-issue / $DOSSIER_SCHED_ALERT_ISSUE if set, with the gh on this command's PATH"
     )
     .option('--alert-issue <n>', 'Tracking issue for --alert comments')
     .option(
@@ -1648,40 +1687,7 @@ function registerStatusSubcommand(cmd: Command): void {
       async (opts: SchedOptions & { anchors?: boolean; alert?: boolean; alertIssue?: string }) => {
         const { store, project } = resolveStore(opts);
         try {
-          if (opts.alert) {
-            // A watcher must never crash on its own input: a bad --alert-issue
-            // downgrades to stderr-only alerting.
-            let alertIssue: number | undefined;
-            try {
-              alertIssue = parseAlertIssue(opts.alertIssue);
-            } catch (err) {
-              process.stderr.write(
-                `⚠ sched status --alert: ${(err as Error).message} — alerting on stderr/journal only\n`
-              );
-            }
-            try {
-              checkStaleLeaseAlert(
-                store,
-                new Journal(store.dir),
-                createAlertNotifier(
-                  project,
-                  () => resolveProjectRepo(project, defaultExec) ?? undefined,
-                  alertIssue,
-                  { stateDir: store.dir }
-                ),
-                new Date(),
-                {
-                  hungAfterMs: resolveHungAfterMs(
-                    resolveDispatch(store.loadConfig()).reconcileIntervalMs
-                  ),
-                }
-              );
-            } catch (err) {
-              process.stderr.write(
-                `⚠ sched status --alert: alert check failed: ${(err as Error).message}\n`
-              );
-            }
-          }
+          if (opts.alert) raiseStatusAlerts(store, project, opts.alertIssue);
           const report = buildStatusReport(
             store.load(),
             store.loadConfig(),

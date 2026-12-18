@@ -9,7 +9,8 @@
  * environment — at start (preflight), every `recheckMs`, and on the first
  * `ground-truth-unreachable` a tick journals while sighted. It journals
  * `engine-blind` / `engine-sighted` on TRANSITIONS only, raises the alert on
- * going blind, and persists its state to `engine-blind.json` in the store dir
+ * going blind (its comment usually fails with the same `gh`, so
+ * `sched-blind-alert.ts` raises it again from outside the engine, #1306), and persists its state to `engine-blind.json` in the store dir
  * so `sched status` / `sched service status` (other processes) can print the
  * BLIND line. The engine keeps running while blind: dispatch-only work still
  * has value.
@@ -18,7 +19,9 @@
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { redactHomePaths } from '@ai-dossier/core';
 import type { AlertNotifier, Journal } from '@ai-dossier/sched';
+import { alertCommentedSince } from './sched-alert';
 
 export const BLIND_STATE_FILE = 'engine-blind.json';
 /** Default periodic recheck (#1300: "about 10 minutes"). */
@@ -26,9 +29,13 @@ export const BLIND_RECHECK_MS = 10 * 60 * 1000;
 /** Operator/test override of `BLIND_RECHECK_MS` (milliseconds, positive integer). */
 export const BLIND_RECHECK_ENV = 'DOSSIER_SCHED_BLIND_RECHECK_MS';
 
+export function positiveIntEnv(name: string, fallback: number, env: NodeJS.ProcessEnv): number {
+  const n = Number(env[name]);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
 export function blindRecheckMs(env: NodeJS.ProcessEnv = process.env): number {
-  const n = Number(env[BLIND_RECHECK_ENV]);
-  return Number.isInteger(n) && n > 0 ? n : BLIND_RECHECK_MS;
+  return positiveIntEnv(BLIND_RECHECK_ENV, BLIND_RECHECK_MS, env);
 }
 /**
  * `off` disables the probe entirely — for a project with no GitHub remote, or
@@ -105,7 +112,8 @@ export function classifyGhFailure(stderr: string, opts: { timedOut?: boolean } =
 }
 
 export function stderrTail(stderr: string): string {
-  const trimmed = stderr.trim().replace(/\s+/g, ' ');
+  // Redact first: a cut inside a home path leaves a fragment no redactor recognises.
+  const trimmed = redactHomePaths(stderr).trim().replace(/\s+/g, ' ');
   return trimmed.length > STDERR_TAIL_CHARS ? `…${trimmed.slice(-STDERR_TAIL_CHARS)}` : trimmed;
 }
 
@@ -227,7 +235,9 @@ export function readBlindState(stateDir: string): BlindState | null {
     const raw = JSON.parse(fs.readFileSync(path.join(stateDir, BLIND_STATE_FILE), 'utf8'));
     return raw !== null &&
       typeof raw === 'object' &&
-      (raw.status === 'blind' || raw.status === 'sighted')
+      (raw.status === 'blind' || raw.status === 'sighted') &&
+      Number.isFinite(Date.parse(raw.since)) &&
+      Number.isFinite(Date.parse(raw.checked_at))
       ? (raw as BlindState)
       : null;
   } catch {
@@ -405,10 +415,13 @@ export function createBlindMonitor(opts: BlindMonitorOptions): BlindMonitor {
         const line = blindStatusLine(state) as string;
         process.stderr.write(`⚠ sched: ${line}\n`);
         try {
-          opts.notify?.({
-            kind: 'engine-blind',
-            message: `${line}. gh stderr: ${res.stderrTail}`,
-          });
+          // A restart into the same episode does not repeat a comment already made for it (#1306).
+          if (!(carried && alertCommentedSince(opts.stateDir, 'engine-blind', state.since))) {
+            opts.notify?.({
+              kind: 'engine-blind',
+              message: `${line}. gh stderr: ${res.stderrTail}`,
+            });
+          }
         } catch {
           // The alert is advisory; a blind engine's own gh comment will often fail too.
         }

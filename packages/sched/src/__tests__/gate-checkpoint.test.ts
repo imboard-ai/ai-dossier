@@ -1,27 +1,31 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   findGateCheckpoint,
-  GATE_RESULT_MAX_AGE_MS,
-  type GateCheckpointQuery,
+  type GateCheckpointKey,
+  gateIdentityMismatch,
+  gateResultFresh,
   readGateEvents,
 } from '../gate-checkpoint';
 import { Journal } from '../journal';
-import type { JournalEvent } from '../types';
+import type { GateIdentity, JournalEvent } from '../types';
 
 const NOW = new Date('2026-12-18T07:41:50.000Z');
 const FINISHED = new Date('2026-12-18T07:38:32.000Z');
 
-const WANT: GateCheckpointQuery = {
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+type Want = GateCheckpointKey & GateIdentity;
+const WANT: Want = {
   capability: 'typecheck.run',
   cwd: '/w/member',
   unit: 'batch:b1',
   issue: 42,
   head: 'a'.repeat(40),
   tree: 'clean',
-  command_hash: 'cmd',
+  capability_hash: 'cap',
   context_hash: 'ctx',
 };
 
@@ -29,6 +33,7 @@ const finished = (extra: Partial<JournalEvent> = {}): Omit<JournalEvent, 'ts'> =
   ...WANT,
   event: 'gate-finished',
   outcome: 'ok',
+  started_at: FINISHED.toISOString(),
   ...extra,
 });
 
@@ -42,9 +47,9 @@ describe('gate checkpoints (#1303)', () => {
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  const look = (want: Partial<GateCheckpointQuery> = {}, now = NOW) =>
-    findGateCheckpoint(journal.filePath, { ...WANT, ...want }, now);
-  const missReason = (want: Partial<GateCheckpointQuery> = {}, now = NOW) => {
+  const look = (want: Partial<Want> = {}, now = NOW) =>
+    findGateCheckpoint(journal.filePath, { ...WANT, ...want }, () => ({ ...WANT, ...want }), now);
+  const missReason = (want: Partial<Want> = {}, now = NOW) => {
     const found = look(want, now);
     return found.found ? 'FOUND' : found.reason;
   };
@@ -64,7 +69,7 @@ describe('gate checkpoints (#1303)', () => {
   it.each([
     ['head', 'b'.repeat(40), 'head-changed'],
     ['tree', 'dirty-hash', 'tree-changed'],
-    ['command_hash', 'other', 'command-changed'],
+    ['capability_hash', 'other', 'capability-changed'],
     ['context_hash', 'other', 'context-changed'],
     ['unit', 'batch:b2', 'other-member'],
     ['issue', 43, 'other-member'],
@@ -76,7 +81,7 @@ describe('gate checkpoints (#1303)', () => {
   it.each([
     ['head', 'head-unknown'],
     ['tree', 'tree-unknown'],
-    ['command_hash', 'command-unknown'],
+    ['capability_hash', 'capability-unknown'],
     ['context_hash', 'context-unknown'],
   ])('an unknown %s never matches, recorded or current — not even another unknown', (key, reason) => {
     journal.append(finished(), FINISHED);
@@ -117,12 +122,45 @@ describe('gate checkpoints (#1303)', () => {
     expect(look().found).toBe(true);
   });
 
-  it('expires, and distrusts a record from the future', () => {
-    journal.append(finished(), FINISHED);
+  it('expires a day after the gate STARTED, and distrusts a missing or future start', () => {
+    // Adopted and journaled a day after it ran: the record is new, the evidence is not.
+    journal.append(finished(), new Date(FINISHED.getTime() + DAY_MS));
     const at = (ms: number) => new Date(FINISHED.getTime() + ms);
-    expect(missReason({}, at(GATE_RESULT_MAX_AGE_MS - 1))).toBe('FOUND');
-    expect(missReason({}, at(GATE_RESULT_MAX_AGE_MS))).toBe('expired');
+    expect(missReason({}, at(DAY_MS - 1))).toBe('FOUND');
+    expect(missReason({}, at(DAY_MS))).toBe('expired');
     expect(missReason({}, at(-1))).toBe('expired');
+    expect(gateResultFresh(undefined)).toBe(false);
+    expect(gateResultFresh('not a date')).toBe(false);
+  });
+
+  it('probes the worktree only when there is a candidate', () => {
+    const probe = vi.fn(() => WANT);
+    findGateCheckpoint(journal.filePath, WANT, probe, NOW);
+    journal.append(finished({ outcome: 'task-failed' }), FINISHED);
+    findGateCheckpoint(journal.filePath, WANT, probe, NOW);
+    expect(probe).not.toHaveBeenCalled();
+    journal.append(finished(), FINISHED);
+    findGateCheckpoint(journal.filePath, WANT, probe, NOW);
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so when the journal exists but cannot be read', () => {
+    fs.mkdirSync(journal.filePath);
+    expect(missReason()).toBe('journal-unreadable');
+  });
+
+  it('the lenient comparison (adoption) tolerates only what the RECORD does not know, HEAD excepted', () => {
+    const lenient = (was: Partial<GateIdentity>, is: Partial<GateIdentity>) =>
+      gateIdentityMismatch(was, { ...WANT, ...is }, { strict: false });
+    expect(lenient(WANT, {})).toBeNull();
+    expect(lenient({ head: WANT.head }, {})).toBeNull();
+    expect(lenient({ ...WANT, head: null }, {})).toBe('head-unknown');
+    expect(lenient(WANT, { head: null })).toBe('head-unknown');
+    expect(lenient(WANT, { head: 'x' })).toBe('head-changed');
+    expect(lenient(WANT, { tree: 'x' })).toBe('tree-changed');
+    expect(lenient(WANT, { tree: null })).toBe('tree-changed');
+    expect(lenient(WANT, { capability_hash: null })).toBe('capability-changed');
+    expect(lenient(WANT, { context_hash: 'x' })).toBe('context-changed');
   });
 
   it('reads only the journal tail, dropping the cut first line and torn lines', () => {
@@ -132,8 +170,8 @@ describe('gate checkpoints (#1303)', () => {
     journal.append({ event: 'tick-failed', detail: '"gate-' }, FINISHED);
     journal.append(finished({ issue: 2 }), FINISHED);
     const total = fs.statSync(journal.filePath).size;
-    expect(readGateEvents(journal.filePath).map((e) => e.issue)).toEqual([1, 2]);
-    expect(readGateEvents(journal.filePath, total - first + 5).map((e) => e.issue)).toEqual([2]);
+    expect(readGateEvents(journal.filePath)?.map((e) => e.issue)).toEqual([1, 2]);
+    expect(readGateEvents(journal.filePath, total - first + 5)?.map((e) => e.issue)).toEqual([2]);
     // A tail that starts inside the only line holds no complete record.
     expect(readGateEvents(journal.filePath, 5)).toEqual([]);
   });

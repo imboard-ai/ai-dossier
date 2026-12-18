@@ -566,6 +566,8 @@ journaled, printed to stderr, and posted as a comment when a tracking issue is g
 - Since #1233 these alerts name the SIGKILL suspects (`SIGKILL_SUSPECTS_HINT`: oom-kill,
   host process reapers) and list the gates recorded in `<state>/in-flight/`
   (`describeInFlight`), which the next engine adopts instead of relaunching.
+- `engine-blind-alert`: the engine is alive but cannot read GitHub — see
+  [Blind engine detection](#blind-engine-detection-1300).
 
 ### Gate lifecycle and verification checkpoints (#1303)
 
@@ -577,22 +579,36 @@ life to `events.jsonl`:
 | `gate-launched` | started and recorded in `<state>/in-flight/`; `detail` says why a recorded result was not reused, if there was one |
 | `gate-untracked` | started, but the in-flight record could not be written |
 | `gate-adopted` | a gate another engine launched was taken over; `reason` is `live` or `finished` |
-| `gate-discarded` | such a gate was not used; `reason` is `dead`, `expired`, `head-changed`, `head-unknown`, `tree-changed` or `command-changed` |
-| `gate-finished` | the verdict, in `outcome` (`no-verdict` when the gate died or its envelope was not trusted) |
-| `gate-timeout` | killed at its budget |
+| `gate-discarded` | such a gate was not used; `reason` is `dead`, `expired`, `head-unknown`, or `head-`, `tree-`, `capability-` or `context-changed` |
+| `gate-finished` | the verdict, in `outcome`: one of `cap run`'s four, or `no-verdict` when the gate died, could not be started (`reason: launch-failed`) or its envelope was not trusted. `detail` says why it did not pass |
+| `gate-timeout` | killed by the scheduler at its own deadline. A capability that hits its manifest `timeout_ms` is a `gate-finished` with `automation-broken` |
 | `gate-reused` | a member verification step was not run, because the same step already passed on the same state |
 
-Each carries `capability`, `cwd`, `pid`, `launcher_pid`, `started_at` and `head`, plus `unit` and
-`issue` when known.
+Each carries `capability`, `cwd`, `pid`, `launcher_pid`, `started_at`, `head` and `outcome` (`null`
+until there is one), plus `unit` and `issue` when known. A gate that could not be started has no
+`pid`, `started_at` or `head`.
 
-A restarted engine resumes a member's verification (`typecheck.run`, then `test.focused`) at the
+After a restart, a member's verification (`typecheck.run`, then `test.focused`) resumes at the
 first step without a result. A step is skipped only when the latest lifecycle event for that
-worktree and capability is a `gate-finished` with `outcome: ok`, for the same batch and member,
-under 24 h old, and all of these are known and unchanged: HEAD, the uncommitted state (tracked and
-untracked files), the capability's manifest entry, and the batch variables it runs with. The state
-must also have been the same before and after the recorded run. Anything else runs the step again.
-Git-ignored files (`node_modules`, build output, `.env`) are not compared. The batch gate and
-`sched resume --batch` always run.
+worktree and capability, other than `gate-reused`, is a `gate-finished` with `outcome: ok`, for the
+same batch and member, whose gate started under 24 h ago, and all of these are known and unchanged:
+HEAD, the uncommitted state (tracked and untracked files), the capability's manifest entry, and the
+batch variables it runs with. The state must also have been the same before and after the recorded
+run. Anything else runs the step again, including:
+
+- a member whose fork point cannot be resolved, or that runs in the shared batch worktree;
+- a worktree whose state git cannot vouch for (assume-unchanged or skip-worktree files, a dirty
+  submodule, more than 2,000 files or 64 MiB of changes); `detail` names the cause;
+- a record further back than the last 16 MiB of the journal.
+
+Not compared: git-ignored files (`node_modules`, build output, `.env`), anything outside the
+worktree, and a rewrite git itself treats as no change (line endings under `text=auto`, a lossy
+clean filter).
+
+The batch gate and `sched resume --batch` never reuse a journaled result. They can still adopt a
+gate recorded in `<state>/in-flight/`. Adoption needs the same HEAD and no known change of the other
+three parts since the launch, so after a restart a gate that writes non-ignored files into its own
+worktree is waited for and then run again.
 
 ### Blind engine detection (#1300)
 
@@ -615,8 +631,36 @@ stale line. A new engine that starts still blind journals `engine-blind` once mo
 (15 s timeout, SIGKILL), so it never blocks the event loop; a `gh` killed by an outside
 signal (e.g. `systemctl stop`) is inconclusive, not blind. The engine keeps running:
 dispatch-only work still has value. The `--alert-issue` comment usually cannot be posted —
-the engine's `gh` is the thing that is broken — so the stderr line, the journal and the
-status line are the dependable signals.
+the engine's `gh` is the thing that is broken — so a watcher outside the
+engine raises it instead:
+
+**`sched status --alert` (#1306)** reads `engine-blind.json` and, once the running engine has
+been blind for 30 min (`$DOSSIER_SCHED_BLIND_ALERT_AFTER_MS`), raises the alert with the
+**caller's** `gh` and journals `engine-blind-alert`. Until a second probe confirms the first
+(the engine rechecks only between ticks, and a gate can hold one for an hour) it waits 4x as long.
+
+- One comment per blind episode, however often it runs: the episode is the onset (`since`), so
+  rechecks and engine restarts do not repeat it. `engine-sighted` ends it; the next episode
+  opens a new comment.
+- A comment that could not be posted is retried on the next run, after looking for one that
+  GitHub accepted anyway.
+- If the engine's own comment did get out in this episode, the watcher stays silent and journals
+  nothing.
+- A run without an alert issue warns on stderr once per episode and leaves the comment to a run
+  that has one.
+
+Nothing schedules this for you. Neither `sched service install` mode runs it (the cron
+watchdog `sched ensure-running` only looks for a dead engine), so add it to the host:
+
+```cron
+*/5 * * * * cd <project checkout> && PATH=<dir of an authenticated gh>:<dir of node and ai-dossier>:/usr/bin:/bin ai-dossier sched status --project <owner-repo> --alert --alert-issue <n> >/dev/null
+```
+
+The `cd` is required: the comment is posted only when the current directory is the project's
+repository. So is `--project`, the same slug the engine runs with: without it a failing `gh`
+makes either side fall back to the directory name and use another state directory. Use a `gh`
+login that does not share the engine's failure.
+
 `engine-started` carries `tick_mode` (`worker`/`inline`), `supervised`
 (`systemd`/`cron`/`none`) and `gh_path`.
 
@@ -1109,7 +1153,9 @@ failure rails: executing → dissolving (a member self-reports blocked)
   runner is handed a `CapabilityGateContext` (`batchId`; on the live gate also
   `integrationRef` = the integration branch and `forkPoint` = the member's merge-base SHA,
   #1284), which the CLI exports as `DOSSIER_BATCH_ID` / `DOSSIER_BATCH_INTEGRATION_REF` /
-  `DOSSIER_BATCH_FORK_POINT`.
+  `DOSSIER_BATCH_FORK_POINT`. It also gets `issue` (live and recheck) and, on the live gate with
+  a known fork point, `resumable`: the runner may then return a recorded pass instead of running
+  the step (#1303).
 - **The batch's own slot is claimed FRESH for each live step** (a serial member, the tail
   agent, the report agent, a bounded fix agent) — never held across a wait; parallel
   members hold their own member slots instead. The aggregate
@@ -1465,9 +1511,10 @@ import {
   inFlightAlive, inFlightFinished, inFlightDir, ensureInFlightDir, describeInFlight,
   waitingOnLiveGate, pidExists, IN_FLIGHT_RUN_FILES, IN_FLIGHT_RUN_DIR_PREFIX,
   type InFlightCapRun, type InFlightListing,
-  findGateCheckpoint, readGateEvents,  // #1303: a recorded pass for one verification step; gate events from the journal tail
-  GATE_RESULT_MAX_AGE_MS, GATE_JOURNAL_TAIL_BYTES,
-  type GateIdentity, type GateCheckpointQuery, type GateCheckpointLookup,
+  findGateCheckpoint,                  // #1303: the recorded pass for one verification step, or why there is none
+  gateIdentityMismatch, gateResultFresh, batchUnit,
+  type GateIdentity, type GateIdentityMismatch, type GateDiscardReason,
+  type GateCheckpointKey, type GateCheckpointLookup, type GateCheckpointMiss,
   SIGKILL_SUSPECTS_HINT, // #1233: alert text naming oom-kill / host reapers
   releaseOwnStateLock,   // #1233: free a state lock a dead tick worker left naming this pid
   procStatFields,        // /proc/<pid>/stat post-comm fields (state, pgrp, starttime)
