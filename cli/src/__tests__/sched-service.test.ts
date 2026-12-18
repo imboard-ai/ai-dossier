@@ -21,14 +21,22 @@ import {
   renderSystemdUnit,
   type ServiceIo,
   type ServiceSpec,
-  serviceEnvPath,
   serviceStatus,
   stripCronBlock,
+  takeOverAndInstall,
   uninstallService,
   unitName,
   upsertCronBlock,
   validateServicePaths,
 } from '../sched-service';
+import {
+  normalizePathPrepend,
+  readPathPrepend,
+  serviceEnvPath,
+  writePathPrepend,
+} from '../sched-service-path';
+import { readStandbyRecord, type StandbyRecord, writeStandbyRecord } from '../sched-standby';
+import { type ProcessOps, refuseHolder, stopHolder } from '../sched-takeover';
 
 const spec: ServiceSpec = {
   project: 'imboard-ai-ai-dossier',
@@ -116,13 +124,80 @@ describe('systemd unit rendering (#945 AC1)', () => {
 
 describe('serviceEnvPath', () => {
   it('drops relative entries and duplicates, keeps order', () => {
-    expect(serviceEnvPath('./node_modules/.bin:/a/bin:relative:/b/bin:/a/bin:')).toBe(
-      '/a/bin:/b/bin'
-    );
+    expect(serviceEnvPath('./node_modules/.bin:/a/bin:relative:/b/bin:/a/bin:')).toEqual({
+      envPath: '/a/bin:/b/bin',
+      dropped: [],
+    });
   });
   it('falls back to the system dirs when nothing absolute remains', () => {
-    expect(serviceEnvPath(undefined)).toBe('/usr/local/bin:/usr/bin:/bin');
-    expect(serviceEnvPath('.:rel')).toBe('/usr/local/bin:/usr/bin:/bin');
+    expect(serviceEnvPath(undefined).envPath).toBe('/usr/local/bin:/usr/bin:/bin');
+    expect(serviceEnvPath('.:rel').envPath).toBe('/usr/local/bin:/usr/bin:/bin');
+    expect(serviceEnvPath('.:rel', { prepend: ['/p'] }).envPath).toBe(
+      '/p:/usr/local/bin:/usr/bin:/bin'
+    );
+  });
+  it('#1302 puts --path-prepend first, once', () => {
+    expect(serviceEnvPath('/a/bin:/p:/b/bin', { prepend: ['/p', '/q'] }).envPath).toBe(
+      '/p:/q:/a/bin:/b/bin'
+    );
+  });
+  it('#1302 leaves per-session directories out and names them; durable ones stay', () => {
+    const session = [
+      '/home/u/.claude/rm-guard/7552772b1c24e09812798a0621772175',
+      '/home/u/.claude/plugins/cache/x/1.0.0/bin',
+      '/run/user/1000/fnm_multishells/123_456/bin',
+      '/tmp/claude-1000/bin',
+      '/var/scratch/x',
+      '/home/u/p/worktrees/feat-x/node_modules/.bin',
+      '/opt/sessions/0b1c2d3e-1111-2222-3333-444455556666/bin',
+    ];
+    const durable = [
+      '/home/u/.local/agent-bin',
+      '/home/u/.claude/local',
+      '/home/u/.nvm/versions/node/v22.1.0/bin',
+      '/usr/bin',
+    ];
+    const r = serviceEnvPath([...session, ...durable].join(':'), {
+      tmp: '/var/scratch',
+      nodeDir: '/opt/node/bin',
+    });
+    expect(r.dropped).toEqual(session);
+    expect(r.envPath).toBe([...durable, '/opt/node/bin'].join(':'));
+  });
+});
+
+describe('--path-prepend storage (#1302)', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-path-'));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('round-trips; absent means none; an unreadable file throws instead of dropping the list', () => {
+    const state = path.join(dir, 'state');
+    expect(readPathPrepend(state)).toEqual([]);
+    writePathPrepend(state, ['/usr/bin']);
+    expect(readPathPrepend(state)).toEqual(['/usr/bin']);
+    for (const bad of [
+      '{',
+      '{}',
+      'null',
+      '{"path_prepend":["rel"]}',
+      '{"path_prepend":["/a:/b"]}',
+    ]) {
+      fs.writeFileSync(path.join(state, 'service.json'), bad);
+      expect(() => readPathPrepend(state)).toThrow(/service\.json/);
+    }
+  });
+  it('accepts existing durable directories only', () => {
+    expect(normalizePathPrepend(['/usr/bin/', '/usr/bin', '/usr/lib'], '/x')).toEqual([
+      '/usr/bin',
+      '/usr/lib',
+    ]);
+    expect(() => normalizePathPrepend(['bin'], '/x')).toThrow(/absolute/);
+    expect(() => normalizePathPrepend(['/usr/bin:/evil'], '/x')).toThrow(/":"/);
+    expect(() => normalizePathPrepend(['/no/such/dir'], '/x')).toThrow(/existing directory/);
+    expect(() => normalizePathPrepend([dir], os.tmpdir())).toThrow(/will not survive/);
   });
 });
 
@@ -467,6 +542,248 @@ describe('systemd readiness (#1243)', () => {
       kind === 'failed' ? 'result=exit-code' : 'Failed to connect to bus'
     );
     expect(clock).toBe(kind === 'failed' ? 0 : 500);
+  });
+});
+
+describe('standby unit (#1302)', () => {
+  let dir: string;
+  let io: ServiceIo;
+  let show: string;
+  const record: StandbyRecord = { pid: 700, invocation_id: 'inv1', holder_pid: 99, at: 'x' };
+  const lease = { alive: true, pid: 99 };
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'service-standby-'));
+    show =
+      'LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nResult=success\nMainPID=0\nExecMainPID=700\nInvocationID=inv1';
+    io = {
+      run: (_f, args) => (args.includes('show') ? show : args.includes('is-active') ? null : ''),
+      unitDir: dir,
+      readCrontab: () => '',
+      writeCrontab: () => true,
+      render: false,
+    };
+    installService(spec, 'systemd', { ...io, render: true });
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('is supervised when the last run was refused the lease, naming the current holder', () => {
+    expect(serviceStatus(spec.project, io, { lease, standby: record })).toMatchObject({
+      supervised: true,
+      standby: { holder_pid: 99 },
+    });
+    // systemd >= 254 has a second auto-restart substate; an unreported InvocationID is not a mismatch.
+    show = show.replace('=auto-restart', '=auto-restart-queued').replace('InvocationID=inv1', '');
+    expect(serviceStatus(spec.project, io, { lease, standby: record }).supervised).toBe(true);
+    expect(serviceStatus(spec.project, io, { lease: null, standby: record })).toMatchObject({
+      supervised: true,
+      standby: { holder_pid: null },
+    });
+  });
+
+  it.each([
+    ['no record (a crash loop)', () => null, (s: string) => s],
+    ['a record of an earlier run', () => ({ ...record, pid: 1 }), (s: string) => s],
+    [
+      'a record from another invocation',
+      () => ({ ...record, invocation_id: 'z' }),
+      (s: string) => s,
+    ],
+    ['a failed unit', () => record, (s: string) => s.replace('activating', 'failed')],
+    ['a unit still starting', () => record, (s: string) => s.replace('auto-restart', 'start')],
+  ])('is NOT supervised with %s', (_name, standby, mutate) => {
+    show = mutate(show);
+    const status = serviceStatus(spec.project, io, { lease, standby: standby() });
+    expect(status.supervised).toBe(false);
+    expect(status.standby).toBeUndefined();
+  });
+
+  it('round-trips the record; junk reads as none', () => {
+    writeStandbyRecord(dir, record);
+    expect(readStandbyRecord(dir)).toEqual(record);
+    for (const junk of ['{', 'null', '{"pid":"7"}']) {
+      fs.writeFileSync(path.join(dir, 'engine-standby.json'), junk);
+      expect(readStandbyRecord(dir)).toBeNull();
+    }
+  });
+});
+
+describe('--takeover (#1302)', () => {
+  // A fake process table: nothing here ever signals a real pid.
+  const FOREIGN = 99_000_001;
+  let dir: string;
+  let clock: number;
+  let calls: string[];
+  let procs: Map<number, { start: number; state: string; argv: string[] }>;
+  let lease: { alive: boolean; pid: number; pid_start: number | null } | null;
+  let mainPid: number;
+  let io: ServiceIo;
+  let ops: ProcessOps;
+  let exitsOnTerm: boolean;
+  const engineArgv = ['/n/node', '/n/ai-dossier', 'sched', 'start', '--project', spec.project];
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'service-takeover-'));
+    clock = 0;
+    calls = [];
+    mainPid = 0;
+    exitsOnTerm = true;
+    procs = new Map([[FOREIGN, { start: 5, state: 'S', argv: engineArgv }]]);
+    lease = { alive: true, pid: FOREIGN, pid_start: 5 };
+    io = {
+      run: (_f, args) => {
+        if (args.includes('show'))
+          return `LoadState=loaded\nActiveState=${mainPid ? 'active' : 'inactive'}\nMainPID=${mainPid}\nResult=success`;
+        calls.push(args[1]);
+        if (args[1] === 'start' || args[1] === 'restart') {
+          mainPid = 42;
+          if (!procs.has(FOREIGN)) lease = { alive: true, pid: 42, pid_start: 9 };
+        }
+        return '';
+      },
+      unitDir: dir,
+      readCrontab: () => '',
+      writeCrontab: () => true,
+      render: false,
+    };
+    ops = {
+      stat: (pid) => procs.get(pid) ?? null,
+      argv: (pid) => procs.get(pid)?.argv ?? null,
+      cwdProject: () => null,
+      terminate: (pid) => {
+        calls.push(`SIGTERM ${pid}`);
+        if (exitsOnTerm) {
+          procs.delete(pid);
+          lease = null;
+        }
+      },
+    };
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sleep = async (ms: number) => {
+    clock += ms;
+  };
+  const takeOver = () =>
+    takeOverAndInstall(
+      spec,
+      io,
+      { lease: () => lease, now: () => clock, sleep, timeoutMs: 500 },
+      ops
+    );
+
+  it('stops the foreign engine, then starts the unit, which ends up holding the lease', async () => {
+    expect(await takeOver()).toMatchObject({ ok: true, activated: true });
+    expect(calls).toEqual([
+      'daemon-reload',
+      'enable',
+      `SIGTERM ${FOREIGN}`,
+      'reset-failed',
+      'start',
+    ]);
+    expect(lease).toMatchObject({ pid: mainPid });
+  });
+
+  it('restarts a unit that was already installed', async () => {
+    installService(spec, 'systemd', { ...io, render: true });
+    expect((await takeOver()).ok).toBe(true);
+    expect(calls.at(-1)).toBe('restart');
+  });
+
+  it("signals nothing when the lease is free or already the unit's", async () => {
+    procs.clear();
+    lease = null;
+    expect((await takeOver()).ok).toBe(true);
+    expect((await takeOver()).ok).toBe(true); // now held by MainPID 42
+    expect(calls.filter((c) => c.startsWith('SIGTERM'))).toEqual([]);
+  });
+
+  it.each([
+    [
+      'a reused pid',
+      () => procs.set(FOREIGN, { start: 6, state: 'S', argv: engineArgv }),
+      /reused/,
+    ],
+    ['no recorded start time', () => Object.assign(lease ?? {}, { pid_start: null }), /start time/],
+    ['an uninspectable pid', () => procs.clear(), /cannot be inspected/],
+    [
+      'a process that is not an engine',
+      () => procs.set(FOREIGN, { start: 5, state: 'S', argv: ['vim', 'sched', 'notes', 'start'] }),
+      /not a `sched start`/,
+    ],
+    [
+      "another project's engine",
+      () =>
+        procs.set(FOREIGN, { start: 5, state: 'S', argv: [...engineArgv.slice(0, -1), 'other'] }),
+      /project 'other'/,
+    ],
+    [
+      'an engine whose project cannot be resolved',
+      () => procs.set(FOREIGN, { start: 5, state: 'S', argv: engineArgv.slice(0, 4) }),
+      /unknown project/,
+    ],
+  ])('refuses %s: no signal, no unit written, no systemctl change', async (_name, arrange, why) => {
+    arrange();
+    const result = await takeOver();
+    expect(result).toMatchObject({ ok: false, activated: false, changed: false });
+    expect(result.notes.join(' ')).toMatch(why);
+    expect(calls).toEqual([]);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('an engine that does not exit: one SIGTERM, reported, and the unit still started as a standby', async () => {
+    exitsOnTerm = false;
+    const result = await takeOver();
+    expect(result).toMatchObject({ ok: false, activated: false });
+    expect(result.notes.join(' ')).toMatch(/did not exit within 130s.*standby/);
+    expect(calls.filter((c) => c.startsWith('SIGTERM'))).toHaveLength(1);
+    expect(calls.at(-1)).toBe('start');
+  });
+
+  it('resolves the project of an engine started without --project from its cwd; accepts --project=', () => {
+    const holder = { pid: FOREIGN, pid_start: 5 };
+    procs.set(FOREIGN, { start: 5, state: 'S', argv: engineArgv.slice(0, 4) });
+    expect(
+      refuseHolder(holder, spec.project, { ...ops, cwdProject: () => spec.project })
+    ).toBeNull();
+    expect(refuseHolder(holder, spec.project, { ...ops, cwdProject: () => 'x' })).toMatch(/'x'/);
+    procs.set(FOREIGN, {
+      start: 5,
+      state: 'S',
+      argv: [...engineArgv.slice(0, 4), `--project=${spec.project}`],
+    });
+    expect(refuseHolder(holder, spec.project, ops)).toBeNull();
+    expect(refuseHolder({ pid: process.pid, pid_start: 5 }, spec.project, ops)).toMatch(
+      /not an engine/
+    );
+    expect(refuseHolder({ pid: 1, pid_start: 5 }, spec.project, ops)).toMatch(/not an engine/);
+  });
+
+  it('re-checks identity at the signal: a pid reused since the first check is left alone', async () => {
+    procs.set(FOREIGN, { start: 6, state: 'S', argv: ['/usr/bin/postgres'] });
+    const timing = { now: () => clock, sleep };
+    expect(await stopHolder({ pid: FOREIGN, pid_start: 5 }, spec.project, timing, ops)).toEqual({
+      stopped: true,
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('counts a zombie as exited; reports a failed signal', async () => {
+    const holder = { pid: FOREIGN, pid_start: 5 };
+    const timing = { now: () => clock, sleep };
+    ops.terminate = (pid) => {
+      (procs.get(pid) as { state: string }).state = 'Z';
+    };
+    expect(await stopHolder(holder, spec.project, timing, ops)).toEqual({ stopped: true });
+    procs.set(FOREIGN, { start: 5, state: 'S', argv: engineArgv });
+    const throwing = (code: string) => () => {
+      throw Object.assign(new Error(code), { code });
+    };
+    ops.terminate = throwing('EPERM');
+    expect(await stopHolder(holder, spec.project, timing, ops)).toMatchObject({
+      stopped: false,
+      signalled: false,
+    });
+    ops.terminate = throwing('ESRCH');
+    expect(await stopHolder(holder, spec.project, timing, ops)).toEqual({ stopped: true });
   });
 });
 

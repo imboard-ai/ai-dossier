@@ -179,7 +179,13 @@ import {
   type IssueCost,
   summarizeBatchJournal,
 } from '../sched-run-stats';
-import { engineSupervision, serviceStatus, unsupervisedWarning } from '../sched-service';
+import {
+  engineSupervision,
+  SYSTEMD_INVOCATION_ENV,
+  serviceStatus,
+  unsupervisedWarning,
+} from '../sched-service';
+import { readStandbyRecord, writeStandbyRecord } from '../sched-standby';
 import {
   createWorkerTickRunner,
   GracefulStop,
@@ -2964,6 +2970,16 @@ function registerStartSubcommand(cmd: Command): void {
       if (!acquisition.acquired) {
         // Timer overlap is expected: --once must produce no human or JSON noise.
         if (!opts.once) {
+          // #1302: systemd retries this unit, so it is a standby, not a crash loop.
+          const invocationId = process.env[SYSTEMD_INVOCATION_ENV];
+          if (invocationId) {
+            writeStandbyRecord(store.dir, {
+              pid: process.pid,
+              invocation_id: invocationId,
+              holder_pid: acquisition.holder?.pid ?? null,
+              at: new Date().toISOString(),
+            });
+          }
           console.log(
             acquisition.holder === null
               ? 'Scheduler engine is already starting for this project.'
@@ -3013,7 +3029,10 @@ function registerStartSubcommand(cmd: Command): void {
       // #1300: the line names how the engine runs — the facts #1299 had to dig out.
       let supervisionStatus: ReturnType<typeof serviceStatus> | undefined;
       const getServiceStatus = () => {
-        supervisionStatus ??= serviceStatus(project, serviceIo());
+        supervisionStatus ??= serviceStatus(project, serviceIo(), {
+          lease: store.engineLeaseStatus(),
+          standby: readStandbyRecord(store.dir),
+        });
         return supervisionStatus;
       };
       if (!opts.once) {

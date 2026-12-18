@@ -316,6 +316,9 @@ describe('engineSupervision (#1300 engine-started.supervised)', () => {
     expect(engineSupervision(() => status(true), { INVOCATION_ID: 'x' })).toBe('systemd');
     expect(engineSupervision(() => status(true), {})).toBe('cron');
     expect(engineSupervision(() => status(false), {})).toBe('none');
+    // #1302: the project's unit stands by, so systemd takes over when this engine dies.
+    const standby = { ...status(false), standby: { holder_pid: 1 } };
+    expect(engineSupervision(() => standby, {})).toBe('systemd');
     expect(
       engineSupervision(() => {
         throw new Error('no systemctl');

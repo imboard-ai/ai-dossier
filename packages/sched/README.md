@@ -413,6 +413,8 @@ what makes it come back by itself, so no session ever has to start, stop or baby
 
 ```bash
 ai-dossier sched service install [--alert-issue <n>]   # systemd user unit; cron watchdog if no systemd
+ai-dossier sched service install --path-prepend <dir>   # put <dir> first on the service PATH, and remember it
+ai-dossier sched service install --takeover             # move an engine started by hand under the unit
 ai-dossier sched service status                         # supervised? engine live? heartbeat? gates in flight (#1233)?
 ai-dossier sched service uninstall
 ```
@@ -426,7 +428,7 @@ ai-dossier sched service uninstall
   (`ENGINE_SERVICE_STOP_TIMEOUT_SEC`: the engine's own 45 s stop deadline plus a 15 s margin, so its
   `stop-timeout` line is journaled before systemd's SIGKILL, #1301), `WorkingDirectory` = the project's
   **main checkout** (never a linked worktree; validated against `--project`, override with
-  `--repo-dir`), and the node/nvm `PATH` at install time (absolute entries only). Install refuses
+  `--repo-dir`), and the service `PATH` (see **Service PATH** below). Install refuses
   node / entry-point / repo paths that are missing, relative, or under a temp or `worktrees/`
   directory, and warns that an nvm node path must be re-pinned (re-run `install`) after a node
   upgrade. It runs `sched start --auto-upgrade` (opt out with `--no-auto-upgrade`); after a
@@ -448,6 +450,30 @@ ai-dossier sched service uninstall
   ordinary interior spaces are supported. `service status` exposes load state and load errors
   in human output and in JSON (`systemd.loadState`, `loadError`, `error`). Cron and render-only
   installs do not perform the engine-readiness check.
+- **Service PATH** (#1302, systemd and cron): the installing shell's PATH, absolute entries only,
+  minus directories that will not outlive that shell: anything under the temp directory, `/tmp`,
+  `/run/user/` or a `worktrees/` directory, `~/.claude/*` (except `~/.claude/local`), and any path
+  with a directory named by a bare hash or UUID. Install prints what it left out. To put a directory
+  first (a `gh` wrapper, for example), use `--path-prepend <dir>` (repeatable). It is stored in
+  `<sched-dir>/service.json`, so a later `install` from any shell keeps it, and `uninstall` leaves it
+  there. Passing the option again replaces the stored list; `--no-path-prepend` clears it. `--print`
+  shows the result without storing anything. A systemd drop-in that sets `PATH` still overrides the unit.
+- **Standby** (#1302): while an engine outside the unit holds the lease, each start of the unit exits
+  0 with `already running (pid N)` and systemd retries it, so the unit takes over when that engine
+  exits. `service status` and the `sched start` notice report this as
+  `supervised (standby; pid N holds the lease)` (`standby.holder_pid` in `--json`). The refused start
+  records itself in `<sched-dir>/engine-standby.json`. Only a unit in `auto-restart` whose last run is
+  the recorded one counts, so a crash-looping unit is still reported as NOT supervised. On
+  systemd < 254 the retries stay 10 s apart and reach `StartLimitBurst`, which leaves the unit
+  `failed` and not supervised.
+- **Takeover** (#1302): `install --takeover` sends SIGTERM to the engine that holds the lease outside
+  the unit, waits up to 130 s for it to exit (its agents and gates keep running), starts the unit, then
+  runs the readiness check, so success means the lease belongs to the unit's MainPID. It signals only a
+  process confirmed as this project's engine: the pid's start time matches the lease (a reused pid is
+  refused), its command line is `sched start`, and its `--project` (or its cwd's repository) is this
+  project. Otherwise it exits nonzero before writing the unit or signalling anything. It never sends SIGKILL:
+  if the engine does not exit, install fails and the unit is left running as a standby. systemd
+  installs on Linux only.
 - **cron fallback** (no systemd): a tagged crontab block with `@reboot` and a per-minute
   `sched ensure-running` watchdog (`%` is escaped for cron). The watchdog starts a detached engine
   (output to `<sched-dir>/engine.log`) when no live engine holds the lease, after raising the
@@ -1676,6 +1702,8 @@ telemetry" below.
 │                  # dissolve_policy — #563, default_batch_priority — #565,
 │                  # max_full_review_members — #771, member_parallelism — #809
 ├── events.jsonl   # append-only event journal (the operator's flight recorder)
+├── service.json   # `service install --path-prepend` directories (#1302)
+├── engine-standby.json  # the unit's last start that found the lease taken (#1302)
 ├── runs/          # per-unit agent output logs (issue-<n>.log)
 └── .sched-lock/   # cross-process directory mutex (pid; stolen from dead holders)
 ```

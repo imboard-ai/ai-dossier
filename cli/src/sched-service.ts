@@ -25,6 +25,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ENGINE_SERVICE_STOP_TIMEOUT_SEC } from '@ai-dossier/sched';
+import { isEphemeralPath } from './sched-service-path';
+import type { StandbyRecord } from './sched-standby';
+import { type LeaseHolder, type ProcessOps, refuseHolder, stopHolder } from './sched-takeover';
 
 export type ServiceMode = 'systemd' | 'cron';
 
@@ -36,23 +39,10 @@ export interface ServiceSpec {
   cliPath: string;
   /** The project's checkout: WorkingDirectory / cron `cd`. */
   repoDir: string;
-  /** PATH captured at install time (nvm's node dir, gh, git, claude). */
+  /** PATH built at install time by `serviceEnvPath` (nvm's node dir, gh, git, claude). */
   envPath: string;
   autoUpgrade: boolean;
   alertIssue?: number;
-}
-
-/**
- * PATH for a long-lived service: absolute entries only (a relative one such as
- * `./node_modules/.bin` would resolve against the service's cwd — the project
- * checkout — letting a repo's files shadow `git`/`gh`), de-duplicated in order.
- */
-export function serviceEnvPath(raw: string | undefined): string {
-  const seen = new Set<string>();
-  for (const entry of (raw ?? '').split(':')) {
-    if (entry.startsWith('/') && !seen.has(entry)) seen.add(entry);
-  }
-  return seen.size > 0 ? [...seen].join(':') : '/usr/local/bin:/usr/bin:/bin';
 }
 
 export const SERVICE_PREFIX = 'dossier-sched-';
@@ -215,8 +205,6 @@ export function validateServicePaths(
 ): { errors: string[]; warnings: string[] } {
   const errors: string[] = [];
   const warnings: string[] = [];
-  const ephemeral = (p: string) =>
-    p === tmp || p.startsWith(`${tmp}${path.sep}`) || p.split(path.sep).includes('worktrees');
   for (const [label, p] of [
     ['node binary', spec.nodePath],
     ['ai-dossier entry point', spec.cliPath],
@@ -224,7 +212,7 @@ export function validateServicePaths(
   ] as const) {
     if (!path.isAbsolute(p)) errors.push(`${label} is not an absolute path: ${p}`);
     else if (!exists(p)) errors.push(`${label} does not exist: ${p}`);
-    else if (ephemeral(p)) {
+    else if (isEphemeralPath(p, tmp)) {
       errors.push(
         `${label} is under a temporary or worktree directory (${p}) — it will not survive; install from the project's main checkout with a global ai-dossier`
       );
@@ -280,7 +268,28 @@ export interface InstallResult {
   notes: string[];
 }
 
-export function installService(spec: ServiceSpec, mode: ServiceMode, io: ServiceIo): InstallResult {
+/** `systemctl --user <args>`; on failure records why in `notes`. */
+function systemctl(io: ServiceIo, args: string[], notes: string[]): boolean {
+  if (io.run('systemctl', ['--user', ...args], 90_000) !== null) return true;
+  const error = io.lastError?.();
+  notes.push(`systemctl --user ${args.join(' ')} failed${error ? `: ${error}` : ''}`);
+  return false;
+}
+
+/** Start a newly written unit, or restart one that already existed. */
+function startUnit(project: string, existed: boolean, io: ServiceIo, notes: string[]): boolean {
+  if (!systemctl(io, [existed ? 'restart' : 'start', unitName(project)], notes)) return false;
+  if (existed) notes.push('unit restarted (agents keep running — KillMode=process)');
+  return true;
+}
+
+export function installService(
+  spec: ServiceSpec,
+  mode: ServiceMode,
+  io: ServiceIo,
+  /** False: write and enable the unit but leave starting it to the caller (`--takeover`). */
+  start = true
+): InstallResult {
   const notes: string[] = [];
   let ok = true;
   const activated = !io.render;
@@ -301,20 +310,10 @@ export function installService(spec: ServiceSpec, mode: ServiceMode, io: Service
     if (!io.render) {
       const unit = unitName(spec.project);
       // Always reload: an earlier render-only install may already have written identical bytes.
-      for (const args of [
-        ['--user', 'daemon-reload'],
-        ['--user', 'enable', unit],
-        ['--user', previous !== null ? 'restart' : 'start', unit],
-      ]) {
-        if (io.run('systemctl', args, 90_000) === null) {
-          ok = false;
-          const error = io.lastError?.();
-          notes.push(`systemctl ${args.join(' ')} failed${error ? `: ${error}` : ''}`);
-          break;
-        }
-      }
-      if (ok && previous !== null)
-        notes.push('unit restarted (agents keep running — KillMode=process)');
+      ok =
+        systemctl(io, ['daemon-reload'], notes) &&
+        systemctl(io, ['enable', unit], notes) &&
+        (!start || startUnit(spec.project, previous !== null, io, notes));
       notes.push(
         'Run `loginctl enable-linger $USER` once so the service starts at boot without a login session.'
       );
@@ -391,6 +390,38 @@ export interface ServiceStatus {
   };
   cron: { installed: boolean; error?: string };
   supervised: boolean;
+  /**
+   * #1302: set when the unit is a standby — its last start found another engine
+   * holding the lease, and systemd keeps retrying it. `holder_pid` is the live
+   * holder, or null when the lease is free and the next retry takes it.
+   */
+  standby?: { holder_pid: number | null };
+}
+
+/** What the project's state directory says, for telling a standby from a crash loop. */
+export interface EngineEvidence {
+  lease: { alive: boolean; pid: number } | null;
+  standby: StandbyRecord | null;
+}
+
+/**
+ * A unit waiting for its next restart whose LAST run was refused the lease. The
+ * record must name exactly that run: `INVOCATION_ID` alone is inherited by the
+ * agents an engine spawns, and a crash loop must never pass for a standby.
+ */
+function standbyOf(
+  state: ReturnType<typeof unitState> | null,
+  { lease, standby }: EngineEvidence
+): ServiceStatus['standby'] {
+  if (
+    state?.active !== 'activating' ||
+    !state.subState?.startsWith('auto-restart') ||
+    standby === null ||
+    standby.pid !== state.lastPid ||
+    (state.invocationId !== null && standby.invocation_id !== state.invocationId)
+  )
+    return undefined;
+  return { holder_pid: lease?.alive ? lease.pid : null };
 }
 
 function unitState(project: string, io: ServiceIo, timeoutMs = 5000) {
@@ -400,7 +431,7 @@ function unitState(project: string, io: ServiceIo, timeoutMs = 5000) {
       '--user',
       'show',
       unitName(project),
-      '--property=LoadState,LoadError,ActiveState,SubState,Result,MainPID',
+      '--property=LoadState,LoadError,ActiveState,SubState,Result,MainPID,ExecMainPID,InvocationID',
     ],
     timeoutMs
   );
@@ -420,8 +451,94 @@ function unitState(project: string, io: ServiceIo, timeoutMs = 5000) {
     subState: values.get('SubState') ?? null,
     result: values.get('Result') ?? null,
     pid: Number(values.get('MainPID')),
+    /** The last main process, kept after it exits. */
+    lastPid: Number(values.get('ExecMainPID')),
+    invocationId: values.get('InvocationID') || null,
     error: output === null ? (io.lastError?.() ?? 'systemctl show failed') : null,
   };
+}
+
+export interface Readiness {
+  lease: () => ({ alive: boolean } & LeaseHolder) | null;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+}
+
+const readinessClock = (readiness: Readiness) => ({
+  now: readiness.now ?? (() => performance.now()),
+  sleep: readiness.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))),
+});
+
+/**
+ * `service install --takeover` (#1302): stop the engine that holds the lease
+ * outside the unit, then install as usual, so the lease ends up with the unit's
+ * MainPID. The holder is confirmed BEFORE anything is written — a refusal
+ * leaves the host as it was — and again right before the signal.
+ */
+export async function takeOverAndInstall(
+  spec: ServiceSpec,
+  io: ServiceIo,
+  readiness: Readiness,
+  ops?: ProcessOps,
+  onWait: (pid: number) => void = () => {}
+): Promise<InstallResult> {
+  const { project } = spec;
+  const foreignHolder = (): LeaseHolder | null => {
+    const lease = readiness.lease();
+    if (!lease?.alive) return null;
+    const state = unitState(project, io);
+    if (state.error) throw new Error(`cannot read the unit's state: ${state.error}`);
+    return lease.pid === state.pid ? null : lease;
+  };
+  const failed = (notes: string[], changed = false): InstallResult => ({
+    mode: 'systemd',
+    changed,
+    ok: false,
+    activated: false,
+    notes,
+  });
+  try {
+    const holder = foreignHolder();
+    const refusal = holder && refuseHolder(holder, project, ops);
+    if (refusal)
+      return failed([`takeover refused, nothing was signalled or installed: ${refusal}`]);
+  } catch (err) {
+    return failed([
+      `takeover refused, nothing was signalled or installed: ${(err as Error).message}`,
+    ]);
+  }
+
+  const existed = fs.existsSync(path.join(io.unitDir, unitName(project)));
+  const result = installService(spec, 'systemd', io, false);
+  if (!result.ok) return result;
+
+  // Re-read: the lease may have moved while the unit was being written.
+  let problem: string | null = null;
+  try {
+    const holder = foreignHolder();
+    if (holder === null) {
+      result.notes.push('takeover: no engine outside the unit holds the lease');
+    } else {
+      onWait(holder.pid);
+      const outcome = await stopHolder(holder, project, readinessClock(readiness), ops);
+      if (outcome.stopped) result.notes.push(`takeover: engine pid ${holder.pid} stopped`);
+      else problem = outcome.reason;
+    }
+  } catch (err) {
+    problem = (err as Error).message;
+  }
+  // A standby's retries count against StartLimitBurst; clear them so this start is not refused.
+  io.run('systemctl', ['--user', 'reset-failed', unitName(project)]);
+  // Started even when the holder did not stop: the unit then stands by and takes
+  // over when it exits, instead of leaving the project with no engine at all.
+  const started = startUnit(project, existed, io, result.notes);
+  if (problem !== null) {
+    const next = started ? '; the unit is running as a standby and takes over when it exits' : '';
+    return failed([...result.notes, `takeover failed: ${problem}${next}`], result.changed);
+  }
+  if (!started) return failed(result.notes, result.changed);
+  return verifyService(result, project, io, readiness);
 }
 
 /** Activating systemd installs require an active unit and matching live lease within 10s.
@@ -431,28 +548,27 @@ export async function installAndVerifyService(
   spec: ServiceSpec,
   mode: ServiceMode,
   io: ServiceIo,
-  readiness: {
-    lease: () => { alive: boolean; pid: number } | null;
-    now?: () => number;
-    sleep?: (ms: number) => Promise<void>;
-    timeoutMs?: number;
-  }
+  readiness: Readiness
 ): Promise<InstallResult> {
   const result = installService(spec, mode, io);
   if (!result.ok || io.render || mode !== 'systemd') return result;
-  const now = readiness.now ?? (() => performance.now());
-  const sleep = readiness.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  return verifyService(result, spec.project, io, readiness);
+}
+
+async function verifyService(
+  result: InstallResult,
+  project: string,
+  io: ServiceIo,
+  readiness: Readiness
+): Promise<InstallResult> {
+  const { now, sleep } = readinessClock(readiness);
   const timeout = readiness.timeoutMs ?? 10_000;
   const deadline = now() + timeout;
   let detail = 'no live engine lease';
   let observed = false;
   do {
     if (deadline - now() < 1) break;
-    const state = unitState(
-      spec.project,
-      io,
-      Math.max(1, Math.floor(Math.min(1000, deadline - now())))
-    );
+    const state = unitState(project, io, Math.max(1, Math.floor(Math.min(1000, deadline - now()))));
     const lease = readiness.lease();
     if (
       state.loadState === 'loaded' &&
@@ -465,7 +581,7 @@ export async function installAndVerifyService(
     )
       return result;
     if (!state.error || !observed)
-      detail = `load=${state.loadState ?? 'unknown'}, active=${state.active ?? 'unknown'}, sub=${state.subState ?? 'unknown'}, result=${state.result ?? 'unknown'}; ${state.loadError ?? state.error ?? (lease?.alive ? `engine lease PID ${lease.pid} does not match service MainPID ${state.pid}; stop the competing engine and reinstall` : 'no live engine lease')}`;
+      detail = `load=${state.loadState ?? 'unknown'}, active=${state.active ?? 'unknown'}, sub=${state.subState ?? 'unknown'}, result=${state.result ?? 'unknown'}; ${state.loadError ?? state.error ?? (lease?.alive ? `engine lease PID ${lease.pid} does not match service MainPID ${state.pid}; re-run with --takeover to stop that engine and move the lease to the service` : 'no live engine lease')}`;
     if (!state.error) observed = true;
     if (
       state.loadError ||
@@ -485,7 +601,11 @@ export async function installAndVerifyService(
   };
 }
 
-export function serviceStatus(project: string, io: ServiceIo): ServiceStatus {
+export function serviceStatus(
+  project: string,
+  io: ServiceIo,
+  evidence: EngineEvidence = { lease: null, standby: null }
+): ServiceStatus {
   const unitPath = path.join(io.unitDir, unitName(project));
   const installed = fs.existsSync(unitPath);
   const enabled =
@@ -497,6 +617,7 @@ export function serviceStatus(project: string, io: ServiceIo): ServiceStatus {
       ? io.run('systemctl', ['--user', 'is-active', unitName(project)])
       : null;
   const state = installed && !io.render ? unitState(project, io) : null;
+  const standby = standbyOf(state, evidence);
   let cronInstalled = false;
   let cronError: string | undefined;
   if (!io.render) {
@@ -523,24 +644,27 @@ export function serviceStatus(project: string, io: ServiceIo): ServiceStatus {
         !state?.error &&
         !state?.loadError &&
         (state?.loadState == null || state.loadState === 'loaded') &&
-        ((state?.active ?? active) === 'active' || io.render)) ||
+        ((state?.active ?? active) === 'active' || standby !== undefined || io.render)) ||
       cronInstalled,
+    ...(standby ? { standby } : {}),
   };
 }
 
-/**
- * #1233: the warning `sched start` prints when nothing would restart the
- * engine — no active systemd unit, no cron watchdog, and not itself running
- * under systemd (`INVOCATION_ID`). Null when supervised, or when supervision
- * cannot be determined (never block a start on the probe).
- */
+/** `supervised (standby; …)` — the one wording for status output and the `sched start` notice. */
+export function describeStandby(standby: NonNullable<ServiceStatus['standby']>): string {
+  return standby.holder_pid === null
+    ? 'supervised (standby; the lease is free, the next restart takes it)'
+    : `supervised (standby; pid ${standby.holder_pid} holds the lease)`;
+}
+
 /** Set by systemd for every unit it runs — present means the engine IS supervised. */
-const SYSTEMD_INVOCATION_ENV = 'INVOCATION_ID';
+export const SYSTEMD_INVOCATION_ENV = 'INVOCATION_ID';
 
 /**
  * #1300: what restarts this engine if it dies, for the `engine-started` line —
- * `systemd` when systemd runs this very process (`INVOCATION_ID`), else `cron`
- * when the watchdog is installed, else `none`. A failed probe reads `none`.
+ * `systemd` when systemd runs this very process (`INVOCATION_ID`) or its unit
+ * stands by to take over (#1302), else `cron` when the watchdog is installed,
+ * else `none`. A failed probe reads `none`.
  */
 export function engineSupervision(
   getStatus: () => ServiceStatus,
@@ -548,12 +672,21 @@ export function engineSupervision(
 ): 'systemd' | 'cron' | 'none' {
   if (env[SYSTEMD_INVOCATION_ENV]) return 'systemd';
   try {
-    return getStatus().cron.installed ? 'cron' : 'none';
+    const status = getStatus();
+    if (status.standby) return 'systemd';
+    return status.cron.installed ? 'cron' : 'none';
   } catch {
     return 'none';
   }
 }
 
+/**
+ * #1233: the warning `sched start` prints when nothing would restart the
+ * engine — no active systemd unit, no cron watchdog, and not itself running
+ * under systemd (`INVOCATION_ID`). Null when supervised, or when supervision
+ * cannot be determined (never block a start on the probe). #1302: an engine
+ * whose unit stands by IS supervised, but not by the unit running it — say that.
+ */
 export function unsupervisedWarning(
   project: string,
   getStatus: () => ServiceStatus,
@@ -567,6 +700,12 @@ export function unsupervisedWarning(
     return null;
   }
   if (status.systemd.error && !status.cron.installed) return null;
+  if (status.standby) {
+    return (
+      `ℹ sched: the engine for ${project} is ${describeStandby(status.standby)}: systemd starts ${unitName(project)} when this engine exits. ` +
+      'To move it under systemd now, run `ai-dossier sched service install --takeover`.'
+    );
+  }
   if (status.supervised) return null;
   return (
     `⚠ sched: the engine for ${project} is NOT supervised (systemd unit: ${status.systemd.installed ? `installed, ${status.systemd.active ?? 'unknown'}` : 'not installed'}; cron watchdog: ${status.cron.installed ? 'installed' : 'not installed'}). ` +

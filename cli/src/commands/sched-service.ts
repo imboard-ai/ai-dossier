@@ -7,6 +7,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import {
   defaultExec,
   describeInFlight,
@@ -25,18 +26,27 @@ import { blindStatusLine, currentBlindState, readBlindState } from '../sched-bli
 import { ensureRunning, setEnsureDisabled } from '../sched-ensure';
 import {
   defaultUnitDir,
+  describeStandby,
   installAndVerifyService,
   renderCronBlock,
   renderSystemdUnit,
   type ServiceIo,
   type ServiceMode,
   type ServiceSpec,
-  serviceEnvPath,
   serviceStatus,
   systemdUserAvailable,
+  takeOverAndInstall,
   uninstallService,
   validateServicePaths,
 } from '../sched-service';
+import {
+  normalizePathPrepend,
+  readPathPrepend,
+  SERVICE_CONFIG_FILE,
+  serviceEnvPath,
+  writePathPrepend,
+} from '../sched-service-path';
+import { readStandbyRecord } from '../sched-standby';
 
 interface ServiceOptions {
   project?: string;
@@ -48,6 +58,9 @@ interface ServiceOptions {
   activate?: boolean;
   print?: boolean;
   json?: boolean;
+  /** Absent: keep the remembered list; `false` (`--no-path-prepend`): clear it. */
+  pathPrepend?: string[] | false;
+  takeover?: boolean;
 }
 
 const run = (file: string, args: string[]): string | null => {
@@ -128,7 +141,10 @@ function mainCheckout(cwd: string): string | null {
   return run('git', ['rev-parse', '--show-toplevel']) ?? cwd;
 }
 
-function buildSpec(opts: ServiceOptions, project: string): ServiceSpec {
+function buildSpec(
+  opts: ServiceOptions,
+  project: string
+): { spec: ServiceSpec; pathPrepend: string[] } {
   const repoDir = opts.repoDir ?? mainCheckout(process.cwd()) ?? process.cwd();
   const repoProject = resolveProjectSlug(defaultExec, repoDir);
   if (repoProject !== project) {
@@ -144,20 +160,37 @@ function buildSpec(opts: ServiceOptions, project: string): ServiceSpec {
   } catch (err) {
     fail([(err as Error).message]);
   }
+  let pathPrepend: string[] = [];
+  try {
+    if (opts.pathPrepend === undefined) pathPrepend = readPathPrepend(schedStateDir(project));
+    else if (opts.pathPrepend !== false) pathPrepend = normalizePathPrepend(opts.pathPrepend);
+  } catch (err) {
+    fail([(err as Error).message]);
+  }
+  const { envPath, dropped } = serviceEnvPath(process.env.PATH, {
+    prepend: pathPrepend,
+    nodeDir: path.dirname(process.execPath),
+  });
   const spec: ServiceSpec = {
     project,
     nodePath: process.execPath,
     cliPath,
     repoDir,
-    envPath: serviceEnvPath(process.env.PATH),
+    envPath,
     // The service default is self-upgrading (#945): a supervised engine that never upgrades drifts.
     autoUpgrade: opts.autoUpgrade !== false,
     ...(alertIssue !== undefined ? { alertIssue } : {}),
   };
   const { errors, warnings } = validateServicePaths(spec);
   if (errors.length > 0) fail(errors);
+  if (dropped.length > 0) {
+    warnings.push(`left out of the service PATH (temporary or per-session): ${dropped.join(', ')}`);
+  }
+  for (const dir of pathPrepend) {
+    if (!fs.existsSync(dir)) warnings.push(`--path-prepend directory no longer exists: ${dir}`);
+  }
   for (const w of warnings) process.stderr.write(`⚠ ${w}\n`);
-  return spec;
+  return { spec, pathPrepend };
 }
 
 function chooseMode(raw: string | undefined, io: ServiceIo): ServiceMode {
@@ -198,15 +231,30 @@ export function registerSchedServiceCommands(sched: Command): void {
       "The project's main checkout (default: the main worktree of the current repository, never a linked worktree)"
     )
     .option(
+      '--path-prepend <dir>',
+      'Put <dir> first on the service PATH (repeatable). Remembered: a later install from any shell keeps it; given again, it replaces the remembered list',
+      (dir: string, prev: string[] | false | undefined) => [...(prev || []), dir]
+    )
+    .option('--no-path-prepend', 'Forget the remembered --path-prepend directories')
+    .option(
+      '--takeover',
+      'If an engine outside the unit holds the lease, stop it (SIGTERM; its agents keep running) and start the unit in its place (systemd only)'
+    )
+    .option(
       '--no-activate',
       'Only write the unit / render the cron block — never call systemctl or crontab'
     )
     .option('--print', 'Print the unit / cron block instead of installing anything')
     .action(async (opts: ServiceOptions) => {
       const project = projectOf(opts);
-      const spec = buildSpec(opts, project);
+      const { spec, pathPrepend } = buildSpec(opts, project);
       const io = serviceIo(opts);
       const mode = chooseMode(opts.mode, io);
+      if (opts.takeover && (mode !== 'systemd' || io.render || opts.print)) {
+        fail([
+          '--takeover needs an activating systemd install (not cron, --no-activate or --print)',
+        ]);
+      }
       if (mode === 'systemd') {
         try {
           renderSystemdUnit(spec);
@@ -219,9 +267,21 @@ export function registerSchedServiceCommands(sched: Command): void {
         return;
       }
       const store = new SchedStore(schedStateDir(project));
-      const result = await installAndVerifyService(spec, mode, io, {
-        lease: () => store.engineLeaseStatus(),
-      });
+      // Before the install: the choice stands even if activation fails and is retried.
+      if (opts.pathPrepend !== undefined) writePathPrepend(store.dir, pathPrepend);
+      if (pathPrepend.length > 0) {
+        console.log(
+          `[${project}] service PATH starts with ${pathPrepend.join(':')} (${path.join(store.dir, SERVICE_CONFIG_FILE)})`
+        );
+      }
+      const readiness = { lease: () => store.engineLeaseStatus() };
+      const result = opts.takeover
+        ? await takeOverAndInstall(spec, io, readiness, undefined, (pid) =>
+            console.log(
+              `[${project}] takeover: stopping engine pid ${pid} and waiting for it to exit…`
+            )
+          )
+        : await installAndVerifyService(spec, mode, io, readiness);
       if (result.ok) setEnsureDisabled(store, false);
       if (!result.ok) {
         console.error(
@@ -279,8 +339,11 @@ export function registerSchedServiceCommands(sched: Command): void {
     .option('--json', 'Output as JSON')
     .action((opts: ServiceOptions) => {
       const project = projectOf(opts);
-      const status = serviceStatus(project, serviceIo(opts));
       const lease = new SchedStore(schedStateDir(project)).engineLeaseStatus();
+      const status = serviceStatus(project, serviceIo(opts), {
+        lease,
+        standby: readStandbyRecord(schedStateDir(project)),
+      });
       // #1300: a blind engine heartbeats like a healthy one — say so first.
       const blind = currentBlindState(readBlindState(schedStateDir(project)), lease);
       if (opts.json) {
@@ -317,6 +380,7 @@ export function registerSchedServiceCommands(sched: Command): void {
       for (const g of listInFlight(inFlightDir(schedStateDir(project)))) {
         console.log(`gate in flight: ${describeInFlight(g)}`);
       }
+      if (status.standby) console.log(`supervision: ${describeStandby(status.standby)}`);
       if (!status.supervised) {
         console.log(
           '⚠ NOT supervised — a crash or reboot leaves the queue unattended. Run `ai-dossier sched service install`.'

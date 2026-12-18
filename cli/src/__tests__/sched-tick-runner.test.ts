@@ -113,6 +113,17 @@ describe('unsupervised sched start warning (#1233)', () => {
     expect(msg).toContain('--unsupervised');
   });
 
+  it('#1302: a unit standing by is reported as supervised, with the holder and how to move the engine', () => {
+    const msg = unsupervisedWarning(
+      'p',
+      () => status({ supervised: true, standby: { holder_pid: 99 } }),
+      {}
+    );
+    expect(msg).toContain('supervised (standby; pid 99 holds the lease)');
+    expect(msg).toContain('--takeover');
+    expect(msg).not.toContain('NOT supervised');
+  });
+
   it('is silent when supervised, under systemd, or when the probe fails', () => {
     expect(unsupervisedWarning('p', () => status({ supervised: true }), {})).toBeNull();
     expect(unsupervisedWarning('p', () => status(), { INVOCATION_ID: 'abc' })).toBeNull();
