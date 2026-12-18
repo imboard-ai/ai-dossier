@@ -195,10 +195,25 @@ describe('gate identity (#1303)', () => {
       expect(read()).toMatchObject({ tree: null, treeUnknown: 'hidden-index-flags' });
     });
 
-    it('a submodule that is not checked out is clean', () => {
+    it('a submodule whose name is not valid UTF-8 is never taken for clean', () => {
+      const name = Buffer.from([0x73, 0xe9]);
+      const target = Buffer.concat([Buffer.from(`${dir}/`), name]);
+      at(dir, 'clone', '-q', makeRepo('a'), 'plain');
+      fs.renameSync(path.join(dir, 'plain'), target);
+      at(dir, 'add', '-A');
+      at(dir, 'commit', '-qm', 'embedded');
+      expect(read()).toMatchObject({ tree: null, treeUnknown: 'dirty-submodule' });
+    });
+
+    it('checking a submodule out, or removing its checkout, changes the state', () => {
       at(dir, 'submodule', '--quiet', 'add', makeRepo('a'), 'sub');
       at(dir, 'commit', '-qm', 'sub');
+      expect(read().tree).toBe(CLEAN_TREE);
       at(dir, 'submodule', '--quiet', 'deinit', '-f', 'sub');
+      const without = read().tree;
+      expect(without).toMatch(/^[0-9a-f]{64}$/);
+      expect(read().tree).toBe(without);
+      at(dir, 'submodule', '--quiet', 'update', '--init');
       expect(read().tree).toBe(CLEAN_TREE);
     });
   });

@@ -86,24 +86,31 @@ function hashFiles(root: string, files: ReturnType<typeof changedPaths>, hash: H
 }
 
 /**
- * Throw unless every populated submodule is clean, to any depth. Each is probed
+ * Throw unless every checked-out submodule is clean, to any depth. Each is probed
  * on its own: the flags given to the outer `git status` do not reach the one git
- * runs inside a submodule, so its settings could hide a change.
+ * runs inside a submodule, so its settings could hide a change. Returns the
+ * submodules that are not checked out, which `git status` does not report.
  */
-function requireCleanSubmodules(root: string, index: string, deadline: number): void {
+function requireCleanSubmodules(root: string, index: string, deadline: number): string[] {
+  const absent: string[] = [];
   for (const entry of index.split('\0')) {
     const gitlink = /^\S 160000 [^\t]*\t(.+)$/s.exec(entry);
     if (gitlink === null) continue;
     const dir = path.join(root, gitlink[1]);
     if (!fs.existsSync(path.join(dir, '.git'))) {
-      // Not checked out: nothing there for the gate to read.
-      if (!fs.existsSync(dir) || fs.readdirSync(dir).length === 0) continue;
-      throw new TreeUnknown('dirty-submodule');
+      // Git leaves an empty directory for one that is not checked out. No directory
+      // at all: deleted, or a name that is not valid UTF-8 and cannot be probed.
+      if (!fs.existsSync(dir) || fs.readdirSync(dir).length > 0) {
+        throw new TreeUnknown('dirty-submodule');
+      }
+      absent.push(gitlink[1]);
+      continue;
     }
     // A broken `.git` makes git answer for the enclosing repository instead.
     if (topLevel(dir, deadline) !== fs.realpathSync(dir)) throw new TreeUnknown('git-failed');
     if (treeFingerprint(dir, deadline) !== CLEAN_TREE) throw new TreeUnknown('dirty-submodule');
   }
+  return absent;
 }
 
 function topLevel(cwd: string, deadline: number): string {
@@ -115,14 +122,14 @@ function treeFingerprint(cwd: string, deadline: number): string {
   const root = topLevel(cwd, deadline);
   const index = probe(root, ['ls-files', '-v', '-s', '-z'], deadline);
   if (hasHiddenIndexFlags(index)) throw new TreeUnknown('hidden-index-flags');
-  requireCleanSubmodules(root, index, deadline);
+  const absent = requireCleanSubmodules(root, index, deadline);
   const status = probe(
     root,
     ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none'],
     deadline
   );
-  if (status === '') return CLEAN_TREE;
-  const hash = createHash('sha256').update(status).update('\0');
+  if (status === '' && absent.length === 0) return CLEAN_TREE;
+  const hash = createHash('sha256').update(JSON.stringify([absent, status]));
   hashFiles(root, changedPaths(status), hash);
   return hash.digest('hex');
 }
