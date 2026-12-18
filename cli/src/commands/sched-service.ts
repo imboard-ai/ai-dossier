@@ -285,7 +285,10 @@ export function registerSchedServiceCommands(sched: Command): void {
           );
         }
       };
-      const readiness = { lease: () => store.engineLeaseStatus() };
+      const readiness = {
+        lease: () => store.engineLeaseStatus(),
+        standby: () => readStandbyRecord(store.dir),
+      };
       let result: InstallResult;
       if (opts.takeover) {
         result = await takeOverAndInstall(spec, io, readiness, {

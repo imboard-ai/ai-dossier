@@ -407,12 +407,22 @@ function standbyOf(
   if (
     state?.active !== 'activating' ||
     !state.subState?.startsWith('auto-restart') ||
-    standby === null ||
-    standby.pid !== state.lastPid ||
-    (state.invocationId !== null && standby.invocation_id !== state.invocationId)
+    !lastRunWasRefused(state, standby)
   )
     return undefined;
   return { holder_pid: lease?.alive ? lease.pid : null };
+}
+
+/** The unit's latest main process got as far as finding the lease taken. */
+function lastRunWasRefused(
+  state: ReturnType<typeof unitState>,
+  standby: StandbyRecord | null
+): boolean {
+  return (
+    standby !== null &&
+    standby.pid === state.lastPid &&
+    (state.invocationId === null || standby.invocation_id === state.invocationId)
+  );
 }
 
 function unitState(project: string, io: ServiceIo, timeoutMs = 5000) {
@@ -451,6 +461,7 @@ function unitState(project: string, io: ServiceIo, timeoutMs = 5000) {
 
 export interface Readiness {
   lease: () => ({ alive: boolean } & LeaseHolder) | null;
+  standby: () => StandbyRecord | null;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
@@ -473,6 +484,35 @@ function foreignHolder(project: string, io: ServiceIo, readiness: Readiness): Le
   return lease.pid === state.pid ? null : lease;
 }
 
+/** How long the unit's engine may take to boot and find the lease taken. */
+const STANDBY_TIMEOUT_MS = 30_000;
+
+/**
+ * Wait until the started unit has proved it can run an engine: its process was
+ * refused the lease. `systemctl start` proves nothing for `Type=simple` — it
+ * succeeds even when the command cannot be executed. Returns the holder still to
+ * be stopped, or null when there is none. Throws when the proof does not come.
+ */
+async function holderBehindStandby(
+  project: string,
+  io: ServiceIo,
+  readiness: Readiness
+): Promise<LeaseHolder | null> {
+  const { now, sleep } = readinessClock(readiness);
+  const deadline = now() + STANDBY_TIMEOUT_MS;
+  for (;;) {
+    const holder = foreignHolder(project, io, readiness);
+    if (holder === null) return null;
+    if (lastRunWasRefused(unitState(project, io), readiness.standby())) return holder;
+    if (now() >= deadline) {
+      throw new Error(
+        `the unit did not get an engine running within ${STANDBY_TIMEOUT_MS / 1000}s, so pid ${holder.pid} was left running; check \`journalctl --user -u ${unitName(project)}\``
+      );
+    }
+    await sleep(250);
+  }
+}
+
 export interface TakeoverHooks {
   /** The holder is confirmed (or there is none) and nothing has been written yet. */
   confirmed?: () => void;
@@ -486,8 +526,8 @@ export interface TakeoverHooks {
  * the unit to the unit's MainPID.
  *
  *  1. Confirm the holder is this project's engine. A refusal here writes nothing.
- *  2. Install and start the unit. It is refused the lease and stands by, so from
- *     here on systemd brings an engine back even if this process dies.
+ *  2. Install and start the unit, and wait until it was refused the lease. It now
+ *     stands by, so systemd brings an engine back even if this process dies.
  *  3. Stop the holder (confirmed again right before the signal).
  *  4. Restart the unit, skipping its restart delay, and verify the lease moved.
  */
@@ -528,7 +568,7 @@ export async function takeOverAndInstall(
 
   let holder: LeaseHolder | null;
   try {
-    holder = foreignHolder(project, io, readiness);
+    holder = await holderBehindStandby(project, io, readiness);
   } catch (err) {
     return failed(`takeover failed, nothing was signalled: ${(err as Error).message}`);
   }
@@ -544,9 +584,12 @@ export async function takeOverAndInstall(
     hooks.stopping
   );
   if (!outcome.stopped) {
-    return failed(
-      `takeover failed: ${outcome.reason}. The unit stands by and takes over within ${RESTART_MAX_DELAY_SEC / 60} minutes of that engine exiting.`
-    );
+    // systemd < 254 retries every 10 s and can run out of starts during the wait.
+    const next =
+      unitState(project, io).active === 'failed'
+        ? `The unit has given up retrying; once that engine has exited, run \`systemctl --user reset-failed ${unit}\` and \`systemctl --user start ${unit}\``
+        : `The unit stands by and takes over within ${RESTART_MAX_DELAY_SEC / 60} minutes of that engine exiting`;
+    return failed(`takeover failed: ${outcome.reason}. ${next}.`);
   }
   result.notes.push(`takeover: engine pid ${holder.pid} stopped`);
   clearStartLimit();
@@ -557,7 +600,8 @@ export async function takeOverAndInstall(
     verified.notes.push(
       `engine pid ${holder.pid} was stopped and no running replacement was confirmed: check \`journalctl --user -u ${unit}\`, or run one by hand with \`ai-dossier sched start --project ${project}\``
     );
-  } else if (cronWatchdogInstalled(project, io)) {
+  }
+  if (cronWatchdogInstalled(project, io)) {
     verified.notes.push(
       `this project's cron watchdog is still installed and can take the lease while the unit restarts; remove its "dossier-sched ${project}" block with \`crontab -e\``
     );

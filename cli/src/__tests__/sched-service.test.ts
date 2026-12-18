@@ -177,6 +177,10 @@ describe('serviceEnvPath', () => {
       '/usr/bin:/opt/node/bin'
     );
   });
+  it('#1302 drops the other per-shell and temp locations', () => {
+    const raw = '/home/u/.local/state/fnm_multishells/1_2/bin:/var/tmp/x:/usr/bin';
+    expect(serviceEnvPath(raw).envPath).toBe('/usr/bin');
+  });
   it('#1302 names a tool the shell runs from a dropped directory', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-path-test-'));
     const [session, durable] = ['session', 'durable'].map((d) => path.join(tmp, d));
@@ -667,6 +671,9 @@ describe('--takeover (#1302)', () => {
   let ops: ProcessOps;
   let exitsOnTerm: boolean;
   let confirmed: number;
+  let standby: StandbyRecord | null;
+  let unitRuns: boolean;
+  let unitActive: string | null;
   const engineArgv = ['/n/node', '/n/ai-dossier', 'sched', 'start', '--project', spec.project];
 
   beforeEach(() => {
@@ -676,16 +683,21 @@ describe('--takeover (#1302)', () => {
     mainPid = 0;
     exitsOnTerm = true;
     confirmed = 0;
+    standby = null;
+    unitRuns = true;
+    unitActive = null;
     procs = new Map([[FOREIGN, { start: 5, state: 'S', argv: engineArgv }]]);
     lease = { alive: true, pid: FOREIGN, pid_start: 5 };
     io = {
       run: (_f, args) => {
         if (args.includes('show'))
-          return `LoadState=loaded\nActiveState=${mainPid ? 'active' : 'inactive'}\nMainPID=${mainPid}\nResult=success`;
+          return `LoadState=loaded\nActiveState=${unitActive ?? (mainPid ? 'active' : 'inactive')}\nMainPID=${mainPid}\nExecMainPID=${mainPid}\nInvocationID=run\nResult=success`;
         calls.push(args[1]);
         if (args[1] === 'start' || args[1] === 'restart') {
+          if (!unitRuns) return '';
           mainPid = 42;
           if (!procs.has(FOREIGN)) lease = { alive: true, pid: 42, pid_start: 9 };
+          else standby = { pid: 42, invocation_id: 'run', holder_pid: FOREIGN, at: '' };
         }
         return '';
       },
@@ -715,7 +727,7 @@ describe('--takeover (#1302)', () => {
     takeOverAndInstall(
       spec,
       io,
-      { lease: () => lease, now: () => clock, sleep, timeoutMs: 500 },
+      { lease: () => lease, standby: () => standby, now: () => clock, sleep, timeoutMs: 500 },
       { ops, confirmed: () => confirmed++, stopping: (pid) => calls.push(`stopping ${pid}`) }
     );
 
@@ -740,6 +752,26 @@ describe('--takeover (#1302)', () => {
     io.run = (f, args) => (args[1] === 'start' ? null : run(f, args));
     expect(await takeOver()).toMatchObject({ ok: false, activated: false });
     expect(calls.filter((c) => c.startsWith('SIGTERM'))).toEqual([]);
+  });
+
+  it('leaves the engine alone when the started unit never gets an engine running', async () => {
+    unitRuns = false; // `systemctl start` succeeds, the command cannot be executed
+    standby = { pid: 41, invocation_id: 'earlier', holder_pid: FOREIGN, at: '' };
+    const result = await takeOver();
+    expect(result).toMatchObject({ ok: false, activated: false });
+    expect(result.notes.at(-1)).toMatch(/did not get an engine running within 30s.*left running/);
+    expect(calls.filter((c) => c.startsWith('SIGTERM'))).toEqual([]);
+    expect(procs.has(FOREIGN)).toBe(true);
+  });
+
+  it('a unit that ran out of retries while the engine would not exit is not called a standby', async () => {
+    exitsOnTerm = false;
+    ops.terminate = () => {
+      unitActive = 'failed';
+    };
+    expect((await takeOver()).notes.at(-1)).toMatch(
+      /did not exit.*given up retrying.*reset-failed/
+    );
   });
 
   it('says so when the old engine is gone and no replacement came up', async () => {

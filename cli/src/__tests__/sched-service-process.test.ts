@@ -96,7 +96,7 @@ start|restart)
   done ;;
 show)
   if [ -f "${at('show')}" ]; then cat "${at('show')}"; exit 0; fi
-  echo LoadState=loaded; echo Result=success
+  echo LoadState=loaded; echo Result=success; echo "ExecMainPID=$pid"; echo InvocationID=unit-run
   if ours "$pid"; then echo ActiveState=active; echo "MainPID=$pid"
   else echo ActiveState=activating; echo SubState=auto-restart; echo MainPID=0; fi ;;
 esac`

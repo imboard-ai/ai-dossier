@@ -34,7 +34,9 @@ function isSessionPathEntry(entry: string, tmp: string): boolean {
   return (
     isEphemeralPath(entry, tmp) ||
     isEphemeralPath(entry, '/tmp') ||
+    isEphemeralPath(entry, '/var/tmp') ||
     entry.startsWith('/run/user/') ||
+    entry.includes('/fnm_multishells/') ||
     /\/\.claude\/(?!local(\/|$))/.test(entry) ||
     // A directory named by a bare hash or UUID.
     entry

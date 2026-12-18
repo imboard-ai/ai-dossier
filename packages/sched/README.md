@@ -452,7 +452,7 @@ ai-dossier sched service uninstall
   installs do not perform the engine-readiness check.
 - **Service PATH** (#1302, systemd and cron): the installing shell's PATH, absolute entries only,
   minus directories that will not outlive that shell: anything under the temp directory, `/tmp`,
-  `/run/user/` or a `worktrees/` directory, `~/.claude/*` (except `~/.claude/local`), and any path
+  `/var/tmp`, `/run/user/`, fnm's `fnm_multishells/` or a `worktrees/` directory, `~/.claude/*` (except `~/.claude/local`), and any path
   with a directory named by a bare hash or UUID. Install prints what it left out, and which of `node`, `npm`,
   `git`, `gh` and `claude` the shell ran from there. If node's own
   directory is not on that PATH (fnm, for example), it takes the place of the first entry left out;
@@ -475,7 +475,9 @@ ai-dossier sched service uninstall
   in this state exits nonzero but leaves the unit standing by. On systemd < 254 the retries stay 10 s
   apart and reach `StartLimitBurst`, which leaves the unit `failed` and not supervised.
 - **Takeover** (#1302, systemd only): `install --takeover` moves the lease from such an engine to the
-  unit. It starts the unit as a standby first, so an engine comes back even if the installer dies; then
+  unit. It starts the unit first and waits up to 30 s until the unit's own engine was refused the lease;
+  a unit that cannot run an engine leaves the current one untouched. An engine then comes back even if
+  the installer dies. It
   journals `engine-takeover`, sends SIGTERM to the lease holder, waits up to 130 s for it to exit (its
   agents and gates keep running), restarts the unit and runs the readiness check. Success means the
   lease belongs to the unit's MainPID. It signals only a process confirmed as this project's engine:
@@ -483,7 +485,7 @@ ai-dossier sched service uninstall
   and its `--project` (or its cwd's repository) is this project. Otherwise it exits nonzero before
   writing anything. Identity is checked again right before the signal; a refusal there signals nothing
   and leaves the unit standing by. It never sends SIGKILL: if the engine does not exit, install fails
-  and the unit stands by.
+  and the unit stands by (on systemd < 254 it may be `failed` by then; the message says which).
 - **cron fallback** (no systemd): a tagged crontab block with `@reboot` and a per-minute
   `sched ensure-running` watchdog (`%` is escaped for cron). The watchdog starts a detached engine
   (output to `<sched-dir>/engine.log`) when no live engine holds the lease, after raising the
