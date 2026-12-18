@@ -6666,7 +6666,7 @@ describe('#1308: `sched resume --batch` re-runs an unreadable batch gate', () =>
   it('gate green on the fixed head → the tail ships the landed members, with the fix commit accepted', async () => {
     const id = 'b-1308-green';
     const { h, gate, members, worktree } = await blockedUnreadable(id, 1300);
-    // The subject imboard's real fix carried: it ends in the ANCHOR's number, not a member's.
+    // The subject ends in the ANCHOR's number, not a member's.
     const fix = commitFix(worktree, 'fix: vendor leak (#1300)');
     const prompts = capturePrompts(h);
     gate.next = GREEN;

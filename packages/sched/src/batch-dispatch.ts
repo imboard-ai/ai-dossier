@@ -2559,9 +2559,9 @@ function memberFootprints(deps: BatchDispatchDeps, batch: BatchEntry): MemberFoo
 
 /**
  * Each member's commits on the integration branch. Commits whose `(#N)` trailer
- * names no member of this batch are left out (#1308): an operator's or a
- * review's fix commit (imboard's carried the anchor number) is not a member,
- * and recording it as one makes `tailMembersRefusal` refuse the whole batch.
+ * names no member of this batch are left out (#1308): a fix commit that names
+ * another issue (the anchor, say) is not a member, and recording it as one
+ * makes `tailMembersRefusal` refuse the whole batch.
  */
 function batchMemberRanges(deps: BatchDispatchDeps, batch: BatchEntry): MemberRange[] {
   const members = findBatch(deps.store.load(), batch.id)?.members ?? batch.members;
