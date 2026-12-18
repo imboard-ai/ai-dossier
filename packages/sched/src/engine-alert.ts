@@ -31,7 +31,9 @@ export interface EngineAlert {
     | 'stale-engine-lease'
     | 'engine-hung'
     | 'engine-restarted-after-crash'
-    | 'engine-restarted-after-stop-timeout';
+    | 'engine-restarted-after-stop-timeout'
+    // #1300: the running engine's `gh` cannot read the repository.
+    | 'engine-blind';
   message: string;
 }
 

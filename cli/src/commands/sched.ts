@@ -159,6 +159,16 @@ import { hasSlotModeLatestMilestone } from '../runstate';
 import { renderValue } from '../runstate-stats';
 import { createAlertNotifier, parseAlertIssue } from '../sched-alert';
 import {
+  blindCheckEnabled,
+  blindStatusLine,
+  createBlindMonitor,
+  createJournalTail,
+  currentBlindState,
+  probeGhAuth,
+  readBlindState,
+  resolveGhPath,
+} from '../sched-blind';
+import {
   aggregateRunLogEntries,
   type BatchAmortizationSummary,
   type BatchJournalEvent,
@@ -168,7 +178,7 @@ import {
   type IssueCost,
   summarizeBatchJournal,
 } from '../sched-run-stats';
-import { serviceStatus, unsupervisedWarning } from '../sched-service';
+import { engineSupervision, serviceStatus, unsupervisedWarning } from '../sched-service';
 import {
   createWorkerTickRunner,
   GracefulStop,
@@ -1671,11 +1681,14 @@ function registerStatusSubcommand(cmd: Command): void {
           // #1233: gates the engine launched and has not consumed — after an
           // engine death this is where "gate pid N is still running" shows.
           const gatesInFlight = listInFlight(inFlightDir(store.dir));
+          // #1300: a blind engine heartbeats like a healthy one — say so first.
+          const blind = currentBlindState(readBlindState(store.dir), report.engine_lease ?? null);
           if (opts.json) {
             console.log(
               JSON.stringify(
                 {
                   ...report,
+                  engine_blind: blind,
                   engine_staleness: staleness,
                   gates_in_flight: gatesInFlight.map((g) => ({
                     ...g.record,
@@ -1688,6 +1701,8 @@ function registerStatusSubcommand(cmd: Command): void {
               )
             );
           } else {
+            const blindLine = blindStatusLine(blind);
+            if (blindLine !== null) console.log(`⚠ ${blindLine}\n`);
             console.log(renderReport(report, staleness));
             for (const g of gatesInFlight) console.log(`Gate in flight: ${describeInFlight(g)}`);
           }
@@ -2766,20 +2781,29 @@ const UPGRADE_STOP_DETAIL =
  * receives the worker's park / stop-blocked messages.
  */
 function resolveTickRunner(data: TickWorkerData, stop: StopHandlers = {}): TickRunner | null {
+  const file = plannedTickMode() === 'worker' ? tickWorkerFile() : null;
+  if (file === null) {
+    announceInlineTick();
+    return null;
+  }
+  return createWorkerTickRunner(file, data, undefined, stop);
+}
+
+/** #1300: the tick mode `resolveTickRunner` will pick — known before the runner exists, for `engine-started`. */
+function plannedTickMode(): 'worker' | 'inline' {
+  return process.env[INLINE_TICK_ENV] === '1' || tickWorkerFile() === null ? 'inline' : 'worker';
+}
+
+function announceInlineTick(): void {
   if (process.env[INLINE_TICK_ENV] === '1') {
     console.error(
       `⚠ sched: ${INLINE_TICK_ENV}=1 — ticks run on the main thread; a long gate freezes the lease heartbeat and defers SIGTERM/SIGINT`
     );
-    return null;
+    return;
   }
-  const file = tickWorkerFile();
-  if (file === null) {
-    console.error(
-      '⚠ sched: tick worker entry not found next to the CLI build — ticks run on the main thread'
-    );
-    return null;
-  }
-  return createWorkerTickRunner(file, data, undefined, stop);
+  console.error(
+    '⚠ sched: tick worker entry not found next to the CLI build — ticks run on the main thread'
+  );
 }
 
 /**
@@ -2968,8 +2992,21 @@ function registerStartSubcommand(cmd: Command): void {
       const previousStop = readStoppingMarker(store.dir);
       clearStoppingMarker(store.dir);
       // `--once` runs from a timer: an engine-started line per run is spam.
+      // #1300: the line names how the engine runs — the facts #1299 had to dig out.
+      let supervisionStatus: ReturnType<typeof serviceStatus> | undefined;
+      const getServiceStatus = () => {
+        supervisionStatus ??= serviceStatus(project, serviceIo());
+        return supervisionStatus;
+      };
       if (!opts.once) {
-        journalAtStart.append({ event: 'engine-started', pid: process.pid, detail: 'loop' });
+        journalAtStart.append({
+          event: 'engine-started',
+          pid: process.pid,
+          detail: 'loop',
+          tick_mode: plannedTickMode(),
+          supervised: engineSupervision(getServiceStatus),
+          gh_path: resolveGhPath(),
+        });
       }
       if (acquisition.reclaimed) {
         reportCrashRestart(
@@ -3117,6 +3154,43 @@ function registerStartSubcommand(cmd: Command): void {
           getTickConfig: () => tickConfig,
         });
 
+        // #1300: probe the engine's own gh at start (alongside the first tick),
+        // then recheck periodically and on the first ground-truth-unreachable;
+        // journal only the blind/sighted transitions. Never stops the engine.
+        // The probe is async (the event loop stays free); the start probe runs
+        // alongside the first tick, and every probe has finished before the
+        // child-reaper boundary check (a live `gh` child would otherwise read
+        // as an unreaped child and request a supervisor restart, #1244).
+        const sightAbort = new AbortController();
+        const blindMonitor = createBlindMonitor({
+          stateDir: store.dir,
+          journal: engineJournal,
+          probe: () =>
+            probeGhAuth({
+              cwd: process.cwd(),
+              signal: sightAbort.signal,
+              ...(anchorRepo !== undefined ? { repo: anchorRepo } : {}),
+            }),
+          notify: createAlertNotifier(
+            project,
+            () => resolveProjectRepo(project, defaultExec) ?? undefined,
+            alertIssue,
+            { stateDir: store.dir }
+          ),
+        });
+        const tickJournalTail = createJournalTail(engineJournal.filePath);
+        const checkSight = async (initial: boolean): Promise<void> => {
+          // A stop requested mid-run must not be read as a blind gh.
+          if (stopping || !blindCheckEnabled()) return;
+          try {
+            if (initial) await blindMonitor.preflight();
+            else await blindMonitor.afterTick(tickJournalTail());
+          } catch (err) {
+            process.stderr.write(`⚠ sched: engine-blind check failed: ${(err as Error).message}\n`);
+          }
+        };
+        let startSight: Promise<void> | null = null;
+
         const describe = (result: TickResult): string => {
           const parts: string[] = [];
           if (result.spawned.length > 0) parts.push(`spawned ${result.spawned.join(', ')}`);
@@ -3183,6 +3257,7 @@ function registerStartSubcommand(cmd: Command): void {
             handleKnownError(err);
             fail([`sched tick failed: ${(err as Error).name}: ${(err as Error).message}`]);
           }
+          await checkSight(false);
           const boundary = engineChildBoundary(deps);
           if (boundary.kind === 'restart') {
             exitLogger.logNormalExit('orphaned child reaper restart');
@@ -3216,7 +3291,7 @@ function registerStartSubcommand(cmd: Command): void {
         // #1233: an unsupervised engine dies for good the first time anything
         // kills it (the 2026-09-29 engine sat dead for 15 days). Say so loudly.
         if (!opts.unsupervised) {
-          const warning = unsupervisedWarning(project, () => serviceStatus(project, serviceIo()));
+          const warning = unsupervisedWarning(project, getServiceStatus);
           if (warning !== null) console.error(warning);
         }
 
@@ -3242,6 +3317,7 @@ function registerStartSubcommand(cmd: Command): void {
           },
           graceful.handlers()
         );
+        startSight = checkSight(true);
         let upgradeHandoff = false;
         let reaperRestart = false;
         await runLoop(
@@ -3254,6 +3330,12 @@ function registerStartSubcommand(cmd: Command): void {
           async (result) => {
             if (!opts.json) console.log(`✓ [${new Date().toISOString()}] ${describe(result)}`);
             else console.log(JSON.stringify({ ts: new Date().toISOString(), ...result }));
+            if (startSight !== null) {
+              await startSight;
+              startSight = null;
+            } else {
+              await checkSight(false);
+            }
             const boundary = engineChildBoundary(
               deps,
               tickRunner?.hasUnreapedChildren?.() ?? false
@@ -3290,6 +3372,8 @@ function registerStartSubcommand(cmd: Command): void {
           },
           tickRunner !== null ? { runTick: (cfg) => tickRunner.runTick(cfg) } : {}
         );
+        sightAbort.abort();
+        await startSight;
         await tickRunner?.close();
         if (reaperRestart) {
           exitLogger.logNormalExit('orphaned child reaper restart');
