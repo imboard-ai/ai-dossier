@@ -909,7 +909,10 @@ awaiting-merge (CONFLICTING | auto-merge-blocked)
 3. **Eviction (AC2)** — `evictMembers` reverts the member's commits newest-first across
    members (an eviction group reverts together), requeues it as full-cycle with
    `failure_evidence` attached (batch, reason, failing tests, attribution method, reverted
-   commits), re-runs the suite and checks the dissolve trigger. A conflicting revert is
+   commits), re-runs the suite and checks the dissolve trigger. A reverted member's entry is
+   dropped from `batch.ranges` (#1310), so it cannot stop the survivors. The engine first
+   re-reads the ranges from git and adds what the failed fix attempt committed, whatever
+   those subjects say (`fix_attempts[].head`/`commits`). A conflicting revert is
    aborted so the worktree is clean and the batch dissolves — the reverts that already
    landed ride along on the abandoned branch, which is why it is abandoned rather than
    reused. An eviction group that reaches an already-shipped member dissolves instead of
@@ -1439,6 +1442,37 @@ State schema 1.24.0: `IssueStatus` gains `handed-back`; `EvictionRecord` gains o
   `batch.ranges` records boundary commits, a landed member with none blocks
   `members-mismatch:no-boundary-commit-<n>`, and a boundary commit for a member that did
   not land blocks `members-mismatch:unlanded-boundary-commit-<n>`. No tail agent is spent.
+- **Evicted members (#1310).** A member the aggregate suite evicted does not stop the
+  survivors once all of its commits are reverted; the tail prompt names those commits so the
+  agent leaves them out of its own members list. The tail still refuses when the evicted
+  code may be on the branch:
+  - `members-mismatch:unreverted-commits-<n>`: a commit of the member has no revert in
+    effect. The `evicted-commits-in-effect` journal line names the commits. `git revert`
+    each in the batch worktree (the engine reads the `This reverts commit` line), then
+    resume. A commit without a `(#N)` trailer next to the member's commits counts as the
+    member's. If it is a survivor's, revert it and commit the change again with the
+    survivor's trailer.
+  - `members-mismatch:unreverted-member-<n>`: the eviction could not be verified
+    (`evictions[].unreverted`): the member had landed but no commit of its was found, or the
+    fix attempt's commits could not be told (unreadable log, rewritten history, or a fix
+    attempt started by an engine before #1310). A record from such an engine that names a
+    failure but no reverted commits counts too. `resume` always refuses: remove the code and
+    open the PR by hand, or abandon the batch.
+  - `members-mismatch:branch-log-unreadable`: members left the batch and `git log` failed in
+    the batch worktree. Fix that, then resume.
+
+  After a rebase a revert still names the old sha. The engine then matches it to the commit
+  its subject names and whose changed lines it exactly undoes. If conflict resolution
+  changed those lines there is no match, and the tail refuses with `unreverted-commits`:
+  check the branch and open the PR by hand. State from an engine before #1310 may still hold
+  the range of a reverted member; it is ignored when the eviction record lists every commit
+  in it.
+
+  If the evicted member's work, or part of it, reached the base on its own, a rebase drops
+  that part of its commit but keeps the whole revert, and the PR would delete merged work.
+  The engine's conflict rebase compares the lines the batch changes before and after; when
+  they differ it puts the branch back and gives up with `rebase-changed-batch-diff`. The
+  merge itself and the tail's own rebase are not checked (#1322).
 - **`sched stop --issue` on a parked member.** A `handed-back`/`evicted` member of a live
   batch can be stopped on its own (the operator's cleanup after a hand-back). It moves to
   `stopped` and keeps its exit record, so it stays out of the landed set. A member still in
@@ -1471,7 +1505,7 @@ State schema 1.24.0: `IssueStatus` gains `handed-back`; `EvictionRecord` gains o
   `respawn-cap:tail`: fix the cause, then `sched resume --batch <id>` (#822, below), or open
   the integration branch's PR by hand (`gh pr create --head <branch> --base <base>`; once it
   merges, `reconcileStaleBlockedBatches` settles the batch), or `sched abandon --batch <id>`
-  (requeues the landed members full-cycle). `no-landed-members` has nothing to resume:
+  (requeues the landed members full-cycle). Resume never clears `unreverted-member-<n>` (above). `no-landed-members` has nothing to resume:
   abandon it.
 
 ### Resuming a batch blocked over landed work (#822)
@@ -1963,6 +1997,8 @@ after-the-fact recovery, not a missing-data bug.
   Schema 1.30.0 (#637): `QueueEntry` gains `ground_truth_unreachable_condition` (the
   `ground-truth-unreachable` streak's stable per-site key — a changed key starts a new
   streak; `null` backfilled, cleared with the other entry dedup markers).
+  No version change (#1310): `EvictionRecord` gains optional `unreverted`, and
+  `FixAttemptRecord` optional `head`/`commits`; absent on older records.
 - **`max_slots`** bounds live units (`assigned | running | recovering`); dependency
   edges gate readiness — an issue with an unmerged dependency, and a batch behind an
   unmerged batch, are never runnable.

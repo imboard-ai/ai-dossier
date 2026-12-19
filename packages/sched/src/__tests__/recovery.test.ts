@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   assignToIdleSlot,
+  type BatchEntry,
   type BatchMilestone,
   beginAttribution,
   beginFixAttempt,
@@ -42,6 +43,7 @@ import {
   transitionSlot,
   validateState,
 } from '../index';
+import { tailMembersRefusal } from '../state';
 import { recording } from './helpers/recording-exec';
 
 /**
@@ -535,6 +537,53 @@ describe('evictMembers (real git reverts)', () => {
       attribution: 'overlap',
     });
     expect(eventNames(h.events)).toContain('member-evicted');
+  });
+
+  it('#1310: drops the range of a reverted member, and marks a landed member with no commits to revert', () => {
+    const { repo, base } = twoMembers();
+    const all = rangesOf(repo, base);
+    const evict = (groups: number[][], landed: number[]) => {
+      let state = batchState([201, 202, 203, 204], 'attributing', { groups });
+      for (const issue of landed) state = transitionIssue(state, issue, 'validated', {}, NOW);
+      state = patchBatch(state, 'b1', { ranges: all }, NOW);
+      const h = harness({ exec: createExecFn(60_000) });
+      h.deps.repoDir = repo;
+      // A floor of 3 keeps the batch below the dissolve threshold.
+      h.deps.dissolvePolicy = { fraction: 1 / 3, min_evictions_before_dissolve: 3 };
+      const result = evictMembers(
+        state,
+        'b1',
+        { issues: [202], reason: 'suite-red', attribution: 'overlap', ranges: all },
+        h.deps
+      );
+      const batch = findBatch(result.state, 'b1') as BatchEntry;
+      expect(batch.status).toBe('validating');
+      return batch;
+    };
+
+    const clean = evict([], [201, 202]);
+    expect(clean.ranges.map((r) => r.issue)).toEqual([201]);
+    expect(tailMembersRefusal(clean, [201])).toBeNull();
+
+    // 203 leaves with its group. It had landed, yet no commit names it.
+    const lost = evict([[202, 203]], [201, 202, 203]);
+    expect(lost.evictions.map((e) => [e.issue, e.unreverted])).toEqual([
+      [202, false],
+      [203, true],
+    ]);
+    expect(tailMembersRefusal(lost, [201])).toBe('members-mismatch:unreverted-member-203');
+    // A record from an older engine cannot tell, so it refuses as well.
+    const old = lost.evictions.map(({ unreverted: _unreverted, ...rest }) => rest);
+    expect(tailMembersRefusal({ ...lost, evictions: old }, [201])).toBe(
+      'members-mismatch:unreverted-member-203'
+    );
+
+    // A partner that never landed has nothing on the branch to worry about.
+    expect(tailMembersRefusal(evict([[202, 203]], [201, 202]), [201])).toBeNull();
+    // Dropping the last range does not switch the check off.
+    expect(tailMembersRefusal({ ...clean, ranges: [] }, [201])).toBe(
+      'members-mismatch:no-boundary-commit-201'
+    );
   });
 
   it('dissolves instead of half-reverting when a revert conflicts', () => {

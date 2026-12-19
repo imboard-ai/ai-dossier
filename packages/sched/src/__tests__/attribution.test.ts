@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { commitsStillInEffect, parseReverts } from '../attribution';
 import {
   attributeByOverlap,
   failingTest,
@@ -337,5 +338,54 @@ describe('memberRanges ordering and ambiguous shas', () => {
   it('matches shas case-insensitively', () => {
     const commits = parseBoundaryCommits('ABCDEF1234\tfeat: a (#201)');
     expect(memberOfCommit(commits, 'abcdef1234')).toBe(201);
+  });
+});
+
+describe('commitsStillInEffect (#1310): is an evicted member really off the branch?', () => {
+  const sha = (n: number) => String(n).padStart(40, '0');
+  /** `[subject, body?]` per commit, oldest first; the n-th commit is `sha(n + 1)`. */
+  const left = (issue: number, commits: Array<[string, string?]>) => {
+    const boundary = parseBoundaryCommits(
+      commits.map(([subject], i) => `${sha(i + 1)}\t${subject}`).join('\n')
+    );
+    const reverts = parseReverts(
+      commits.map(([s, b = ''], i) => `\0${sha(i + 1)}\n${s}\n\n${b}\n`).join('\n')
+    );
+    return commitsStillInEffect(boundary, issue, reverts).map((c) => Number(c.sha));
+  };
+  const revert = (n: number, subject = 'Revert "x"'): [string, string] => [
+    subject,
+    `This reverts commit ${sha(n)}.`,
+  ];
+
+  it('nothing is left when every commit is reverted, and nothing is claimed for a member with none', () => {
+    expect(left(4, [['a (#3)'], ['b (#4)'], ['c (#4)'], revert(3), revert(2)])).toEqual([]);
+    expect(left(5, [['wip'], ['a (#3)']])).toEqual([]);
+  });
+
+  it('a commit that was not reverted is left, including one added after the reverts', () => {
+    expect(left(4, [['b (#4)'], ['c (#4)'], revert(2)])).toEqual([1]);
+    expect(left(4, [['b (#4)'], revert(1), ['late (#4)']])).toEqual([3]);
+  });
+
+  it('a reverted revert puts the commit back; reverting that again removes it', () => {
+    const back: Array<[string, string?]> = [['b (#4)'], revert(1), revert(2, 'Reapply "b (#4)"')];
+    expect(left(4, back)).toEqual([1]);
+    expect(left(4, [...back, revert(3)])).toEqual([]);
+  });
+
+  it('only the line `git revert` writes counts, not prose that quotes it', () => {
+    const quoted = `follow-up, see "This reverts commit ${sha(1)}."`;
+    expect(left(4, [['b (#4)'], ['c (#5)', quoted]])).toEqual([1]);
+  });
+
+  it('a commit without a trailer beside the member is left, until it is reverted too', () => {
+    expect(left(4, [['a (#3)'], ['wip'], ['b (#4)'], revert(3)])).toEqual([2]);
+    expect(left(4, [['b (#4)'], ['wip'], ['wip 2'], revert(1)])).toEqual([2, 3]);
+    expect(left(4, [['b (#4)'], ['wip'], revert(1), revert(2)])).toEqual([]);
+  });
+
+  it('a commit without a trailer elsewhere, or after the reverts, is not the member', () => {
+    expect(left(4, [['wip'], ['a (#3)'], ['b (#4)'], revert(3), ['operator fix']])).toEqual([]);
   });
 });

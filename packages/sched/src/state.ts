@@ -10,7 +10,7 @@
  */
 
 import * as path from 'node:path';
-import { SAFE_REF_RE } from './attribution';
+import { type MemberRange, SAFE_REF_RE } from './attribution';
 import { DISPATCH_PROFILE_RE, memberDispatchTier } from './dispatch';
 import { issueOfUnit } from './journal';
 import {
@@ -608,6 +608,15 @@ function validateBatchRecovery(batch: Record<string, unknown>, id: string): void
   // `fix_attempts[].issue` for the one-attempt cap. A record without a readable
   // issue number silently defeats both bounds — most consequentially by making
   // the fix-attempt cap uncountable, which allows unbounded fix dispatch.
+  for (const attempt of Array.isArray(batch.fix_attempts) ? batch.fix_attempts : []) {
+    const commits = (attempt as { commits?: unknown } | null)?.commits;
+    if (
+      commits !== undefined &&
+      (!Array.isArray(commits) || commits.some((c) => typeof c !== 'string'))
+    ) {
+      throw new Error(`Batch ${id}: fix_attempts[].commits must be an array of strings`);
+    }
+  }
   for (const key of ['evictions', 'fix_attempts'] as const) {
     const records = batch[key];
     if (records === undefined) continue;
@@ -627,7 +636,10 @@ function validateBatchRecovery(batch: Record<string, unknown>, id: string): void
       // #810: an unrecognized `kind` would silently change what the dissolve
       // threshold counts — refuse it rather than guess.
       if (key === 'evictions') {
-        const { kind, branch } = record as { kind?: unknown; branch?: unknown };
+        const { kind, branch, unreverted } = record as Record<string, unknown>;
+        if (unreverted !== undefined && typeof unreverted !== 'boolean') {
+          throw new Error(`Batch ${id}: evictions[].unreverted must be a boolean`);
+        }
         if (kind !== undefined && !(MEMBER_EXIT_KINDS as readonly unknown[]).includes(kind)) {
           throw new Error(
             `Batch ${id}: evictions[].kind must be one of ${MEMBER_EXIT_KINDS.join('|')}`
@@ -1952,22 +1964,60 @@ export function validatedMembersOf(state: SchedState, batch: BatchEntry): number
 }
 
 /**
+ * `batch.ranges` without the members whose every recorded commit their
+ * eviction reverted (#1310). `evictMembers` drops those ranges itself; state
+ * written by an older engine still holds them. A range with a commit the
+ * eviction did not revert stays: that code is still on the branch. This reads
+ * the eviction record only; `batch-dispatch.ts` checks the branch itself before
+ * it spawns a tail.
+ */
+export function unrevertedRanges(batch: BatchEntry): MemberRange[] {
+  const reverted = new Set(batch.evictions.flatMap((e) => e.reverted_commits ?? []));
+  return batch.ranges.filter(
+    (r) => r.commits.length === 0 || r.commits.some((sha) => !reverted.has(sha))
+  );
+}
+
+/**
+ * Whether `record` evicted a member that had landed without reverting anything
+ * (#1310). A record from before `unreverted` existed cannot say whether the
+ * member had landed; an attributed (aggregate-suite) eviction that reverted
+ * nothing is then read as "it had", because shipping evicted code is worse
+ * than blocking.
+ */
+function leftUnreverted(record: EvictionRecord): boolean {
+  if (record.unreverted !== undefined) return record.unreverted;
+  return record.attribution !== 'none' && (record.reverted_commits ?? []).length === 0;
+}
+
+/** `tailMembersRefusal`'s reason prefix for an eviction that could not be verified (#1310). */
+export const UNREVERTED_MEMBER_PREFIX = 'members-mismatch:unreverted-member-';
+
+/** #1310: reason prefix of the branch check — these evicted members have commits with no revert. */
+export const UNREVERTED_COMMITS_PREFIX = 'members-mismatch:unreverted-commits-';
+
+/**
  * #832: why the tail must NOT be dispatched over `landed`, or null when it may.
  * The deterministic half of the check the tail agent itself makes before
  * integrating (the members it is told about and the members it derives from
  * the integration branch's boundary commits must agree) — made here for free
  * instead of by a strong-tier agent that then exits `members-mismatch`.
  * `batch.ranges` is the recorded boundary attribution (recomputed at every
- * landing); when it is empty nothing was attributed, so there is nothing to
- * cross-check. Invariant this relies on: `ranges` names only landed members —
- * every exit path that reverts a member also drops its range
- * (`recovery.ts`'s partial dissolve); a path that re-derived `ranges` from
- * `git log` after a revert would make this refuse a healthy batch.
+ * landing); when nothing was ever attributed there is nothing to cross-check.
+ * An evicted member is out of the way only when its commits were reverted
+ * (#1310): a range with an unreverted commit, or an eviction of a landed
+ * member that found no commits to revert, refuses.
  */
 export function tailMembersRefusal(batch: BatchEntry, landed: readonly number[]): string | null {
   if (landed.length === 0) return 'no-landed-members';
-  if (batch.ranges.length === 0) return null;
-  const attributed = new Set(batch.ranges.map((r) => r.issue));
+  const unreverted = batch.evictions.filter(leftUnreverted).map((e) => e.issue);
+  if (unreverted.length > 0) return `${UNREVERTED_MEMBER_PREFIX}${unreverted.join(',')}`;
+  // A dropped range still proves the branch was attributed: without this, one
+  // eviction that empties `ranges` would switch the whole check off.
+  const everAttributed =
+    batch.ranges.length > 0 || batch.evictions.some((e) => (e.reverted_commits ?? []).length > 0);
+  if (!everAttributed) return null;
+  const attributed = new Set(unrevertedRanges(batch).map((r) => r.issue));
   const missing = landed.filter((issue) => !attributed.has(issue));
   if (missing.length > 0) return `members-mismatch:no-boundary-commit-${missing.join(',')}`;
   // The tail derives members from the boundary commits too, and refuses when

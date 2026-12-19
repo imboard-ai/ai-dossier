@@ -396,6 +396,15 @@ describe('#810: parked batch members in the status report', () => {
     expect(unreadable).toContain('read its output in the `suite-failed` journal line');
     expect(unreadable).toContain('landed member(s) #201 are on batch/b1');
     expect(unreadable).toContain('ai-dossier sched resume --batch b1');
+    // #1310: an evicted member may still have code on the branch.
+    const unreverted = blockedOn('members-mismatch:unreverted-commits-202');
+    expect(unreverted).toContain('the `evicted-commits-in-effect` journal line names the commits');
+    expect(unreverted).toContain('ai-dossier sched resume --batch b1');
+    // ... and when only the eviction record says so, resume can never clear it.
+    const unverified = blockedOn('members-mismatch:unreverted-member-202');
+    expect(unverified).toContain('the eviction of #202 could not be verified');
+    expect(unverified).toContain('gh pr create --head batch/b1 --base main');
+    expect(unverified).not.toContain('sched resume --batch');
     // Resume refuses a batch whose PR is recorded, so the note must not offer it.
     for (const why of ['suite-unreadable', 'dissolve-refused:unattributable-suite-failure']) {
       const withPr = transitionBatch(

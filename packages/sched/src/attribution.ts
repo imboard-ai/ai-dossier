@@ -400,6 +400,82 @@ export function memberRanges(boundary: readonly BoundaryCommit[]): MemberRange[]
   }));
 }
 
+/** The `git log` format `parseReverts` reads: NUL (never in a message), sha, full message. */
+export const REVERT_LOG_FORMAT = '%x00%H%n%B';
+
+/**
+ * Which commits each commit says it reverts (#1310), from the line `git revert`
+ * writes into the message. Commits that revert nothing are left out.
+ */
+export function parseReverts(gitLogOutput: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const record of gitLogOutput.split('\0')) {
+    const [first, ...message] = record.split('\n');
+    const reverted = [...message.join('\n').matchAll(/^This reverts commit ([0-9a-f]{40})\b/gm)];
+    if (reverted.length > 0) {
+      out.set(
+        first.trim(),
+        reverted.map((match) => match[1])
+      );
+    }
+  }
+  return out;
+}
+
+/**
+ * The commits a revert undoes, given each commit and what it reverts, NEWEST
+ * FIRST: whether a revert is itself undone must be known before the commit it
+ * names is judged (#1310).
+ */
+export function undoneCommits(
+  newestFirst: Iterable<readonly [string, readonly string[]]>
+): Set<string> {
+  const undone = new Set<string>();
+  for (const [commit, reverted] of newestFirst) {
+    if (undone.has(commit)) continue;
+    for (const sha of reverted) undone.add(sha);
+  }
+  return undone;
+}
+
+/**
+ * The commits member `issue` may still have in effect on the branch (#1310):
+ * empty only when a later commit reverts every one of its commits, and no
+ * commit still in effect reverts that revert.
+ *
+ * A commit without a `(#N)` trailer next to one of the member's commits counts
+ * too. It can be the member's own (a `wip` commit), no eviction reverts it, and
+ * nothing else would report it. `boundary` is oldest first; a member with no
+ * commit of its own on the branch yields none.
+ */
+export function commitsStillInEffect(
+  boundary: readonly BoundaryCommit[],
+  issue: number,
+  reverts: ReadonlyMap<string, readonly string[]>
+): BoundaryCommit[] {
+  if (!boundary.some((c) => c.issue === issue)) return [];
+  const onBranch = new Set(boundary.map((c) => c.sha));
+  const isRevert = (commit: BoundaryCommit): boolean =>
+    (reverts.get(commit.sha) ?? []).some((sha) => onBranch.has(sha));
+  const undone = undoneCommits(
+    [...boundary].reverse().map((c) => [c.sha, reverts.get(c.sha) ?? []] as const)
+  );
+  /** The owner of the nearest commit in `step`'s direction that has one; a revert ends the search. */
+  const neighbour = (from: number, step: 1 | -1): number | null => {
+    for (let i = from + step; i >= 0 && i < boundary.length; i += step) {
+      if (boundary[i].issue !== null) return boundary[i].issue;
+      if (isRevert(boundary[i])) return null;
+    }
+    return null;
+  };
+  return boundary.filter((commit, i) => {
+    if (undone.has(commit.sha)) return false;
+    if (commit.issue !== null) return commit.issue === issue;
+    if (isRevert(commit)) return false;
+    return neighbour(i, -1) === issue || neighbour(i, 1) === issue;
+  });
+}
+
 /**
  * The member owning `sha`, or null when the commit carries no `(#N)` trailer.
  *
