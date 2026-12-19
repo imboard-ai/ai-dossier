@@ -21,6 +21,7 @@ import {
   waitOrStop,
 } from '../engine-stop-control';
 import { describeOwnInFlight, GracefulStop } from '../sched-tick-runner';
+import { CLI_DIST, expectBuiltCliFresh } from './helpers/built-cli';
 
 /**
  * #1301 with REAL processes and a REAL signal: a SIGTERM that lands while the
@@ -36,16 +37,6 @@ import { describeOwnInFlight, GracefulStop } from '../sched-tick-runner';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ENGINE = path.join(here, 'fixtures', 'graceful-stop-engine.mjs');
 const WORKER = path.join(here, 'fixtures', 'graceful-stop-worker.cjs');
-const CLI_DIST = path.resolve(here, '../../dist');
-const CLI_SRC = path.resolve(here, '..');
-/** Built modules the real-process tests load, with their sources (freshness check). */
-const BUILT = [
-  'engine-stop-control',
-  'cap-run-tracked',
-  'sched-tick-runner',
-  'gate-checkpoint',
-  'gate-identity',
-];
 
 /** Waits for a child engine / worker to reach a state (generous for a loaded CI box). */
 const READY_TIMEOUT_MS = 15_000;
@@ -103,18 +94,7 @@ const readLines = (file: string): string[] =>
   fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : [];
 
 describe('the built CLI the real-process tests load (#1301)', () => {
-  // Fail loudly rather than run stale code: a green run against an old build proves nothing.
-  it('exists and is not older than its sources (run `make build-all` first)', () => {
-    for (const name of BUILT) {
-      const built = path.join(CLI_DIST, `${name}.js`);
-      expect(fs.existsSync(built), `missing ${built} — run \`make build-all\``).toBe(true);
-      const src = path.join(CLI_SRC, `${name}.ts`);
-      expect(
-        fs.statSync(built).mtimeMs,
-        `${built} is older than ${src} — run \`make build-all\``
-      ).toBeGreaterThanOrEqual(fs.statSync(src).mtimeMs);
-    }
-  });
+  it('exists and is not older than its sources (run `make build-all` first)', expectBuiltCliFresh);
 });
 
 describe.skipIf(process.platform === 'win32')('graceful stop (#1301, real processes)', () => {

@@ -93,6 +93,7 @@ export type GateCheckpointMiss =
   | `latest-${JournalEventName}`
   | 'not-ok'
   | 'other-member'
+  | 'superseded'
   | 'expired'
   | GateIdentityMismatch;
 
@@ -128,8 +129,10 @@ export function readGateEvents(
 /**
  * The passing result that already verified exactly this step on this state, if
  * the journal holds one. A later launch, discard, timeout or non-`ok` finish of
- * the same gate in the same worktree supersedes it. `readIdentity` (git probes)
- * is only called when there is a candidate.
+ * the same gate in the same worktree supersedes it, also when the older run's
+ * finish is journaled last: a launcher that hung can report its run after a newer
+ * one (#1314). `readIdentity` (git probes) is only called when there is a
+ * candidate.
  */
 export function findGateCheckpoint(
   file: string,
@@ -140,18 +143,20 @@ export function findGateCheckpoint(
   const miss = (reason: GateCheckpointMiss): GateCheckpointLookup => ({ found: false, reason });
   const events = readGateEvents(file);
   if (events === null) return miss('journal-unreadable');
-  const latest = events
-    // `gate-reused` repeats an earlier result; that result is the evidence.
-    .filter(
-      (e) => e.event !== 'gate-reused' && e.capability === key.capability && e.cwd === key.cwd
-    )
-    .at(-1);
+  // `gate-reused` repeats an earlier result; that result is the evidence.
+  const history = events.filter(
+    (e) => e.event !== 'gate-reused' && e.capability === key.capability && e.cwd === key.cwd
+  );
+  const latest = history.at(-1);
   if (latest === undefined) return miss('no-record');
   if (latest.event !== 'gate-finished') return miss(`latest-${latest.event}`);
   if (latest.outcome !== 'ok') return miss('not-ok');
   if (latest.unit !== key.unit || latest.issue !== key.issue) return miss('other-member');
   // From the gate's start, not from when its verdict was consumed.
   if (!gateResultFresh(latest.started_at, now)) return miss('expired');
+  const started = Date.parse(latest.started_at ?? '');
+  // A launch that failed has no `started_at`.
+  if (history.some((e) => Date.parse(e.started_at ?? e.ts) > started)) return miss('superseded');
   const mismatch = gateIdentityMismatch(latest, readIdentity(), { strict: true });
   return mismatch === null ? { found: true, event: latest } : miss(mismatch);
 }

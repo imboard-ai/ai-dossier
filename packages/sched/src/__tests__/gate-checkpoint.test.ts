@@ -114,6 +114,16 @@ describe('gate checkpoints (#1303)', () => {
     expect(missReason()).toBe(`latest-${event}`);
   });
 
+  it('a pass reported late never hides a run that started after it (#1314)', () => {
+    const at = (ms: number) => new Date(FINISHED.getTime() + ms);
+    const newer = { started_at: at(1000).toISOString() };
+    journal.append(finished({ ...newer, outcome: 'task-failed' }), at(2000));
+    journal.append(finished(), at(3000)); // the older run's hung launcher woke up
+    expect(missReason()).toBe('superseded');
+    journal.append(finished(newer), at(4000));
+    expect(missReason()).toBe('FOUND');
+  });
+
   it('a reuse record neither counts as evidence nor hides it', () => {
     journal.append({ ...finished(), event: 'gate-reused' }, FINISHED);
     expect(missReason()).toBe('no-record');

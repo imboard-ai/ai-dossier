@@ -257,6 +257,7 @@ export {
   pidExists,
   readInFlight,
   removeInFlight,
+  sweepOrphanRunDirs,
   takeInFlight,
   waitingOnLiveGate,
   writeInFlight,

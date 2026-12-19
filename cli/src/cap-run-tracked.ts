@@ -60,6 +60,7 @@ import {
   procStartTime,
   readInFlight,
   removeInFlight,
+  sweepOrphanRunDirs,
   takeInFlight,
   writeInFlight,
 } from '@ai-dossier/sched';
@@ -111,7 +112,10 @@ export interface TrackedCapRun {
   notes: string[];
   /** Journal the verdict (#1303). Call BEFORE {@link release}, so a crash in between loses nothing. */
   settle: (verdict: GateVerdictRecord) => void;
-  /** Remove the in-flight record and run directory — call once the envelope has been read. */
+  /**
+   * Drop the in-flight record and the run directory, which stays for a launcher
+   * that is another live process. Call once the envelope has been read.
+   */
   release: () => void;
 }
 
@@ -399,6 +403,20 @@ function releaseAdopted(dir: string, record: InFlightCapRun): void {
   removeInFlight(dir, record, { keepRunDir: otherProcessAlive(record.launcher_pid) });
 }
 
+/** {@link takeInFlight}, noting when somebody else was first. */
+function takeNoted(dir: string, record: InFlightCapRun, notes: string[]): boolean {
+  if (takeInFlight(dir, record)) return true;
+  notes.push(
+    `${record.capability} pid ${record.pid} (started ${record.started_at}) could not be taken: another process took it, or its record cannot be moved`
+  );
+  return false;
+}
+
+/** Who adopted a run and where its logs are: its record, which says so, is removed. */
+function adoptionDetail(record: InFlightCapRun): string {
+  return `adopted by pid ${process.pid}; logs ${record.run_dir}`;
+}
+
 /** Drop a recorded run whose verdict does not apply, saying why. */
 function discardExisting(
   existing: InFlightCapRun,
@@ -407,6 +425,8 @@ function discardExisting(
   opts: TrackedOpts,
   notes: string[]
 ): void {
+  // Not ours to report or delete once another process took it (#1314).
+  if (!takeNoted(opts.inFlightDir, existing, notes)) return;
   const finished = inFlightFinished(existing);
   const heads = `launched against HEAD ${existing.head ?? 'unknown'}, now ${current.head ?? 'unknown'}`;
   notes.push(
@@ -440,12 +460,18 @@ function adoptLive(
     `▶ sched: adopting in-flight ${capability} (pid ${existing.pid}, started ${existing.started_at}) in ${worktree} instead of launching a duplicate\n`
   );
   try {
-    // Say so in the record: the in-tick heartbeat keys on it.
-    writeInFlight(opts.inFlightDir, { ...existing, waiter_pid: process.pid });
+    // Say so in the record, unless it names another run by now (#1314): the
+    // in-tick heartbeat keys on it.
+    if (readInFlight(opts.inFlightDir, worktree, capability)?.run_dir === existing.run_dir) {
+      writeInFlight(opts.inFlightDir, { ...existing, waiter_pid: process.pid });
+    }
   } catch {
     // advisory: only the in-tick heartbeat reads waiter_pid
   }
-  journalGate(opts.gate, 'gate-adopted', existing, { reason: 'live' });
+  journalGate(opts.gate, 'gate-adopted', existing, {
+    reason: 'live',
+    detail: adoptionDetail(existing),
+  });
   const { timedOut } = waitForRun(existing, Date.parse(existing.started_at) + existing.timeout_ms, {
     parkable: true,
   });
@@ -468,8 +494,7 @@ function adoptLive(
 
 /**
  * The adoption half of {@link runTrackedCapRun}: a result when a recorded run
- * for this worktree + capability supplied the verdict, else null (the caller
- * looks at the registry again, then launches).
+ * for this worktree + capability supplied the verdict, else null.
  */
 function adoptExisting(
   existing: InFlightCapRun,
@@ -491,22 +516,39 @@ function adoptExisting(
   }
   // #1314: taken BEFORE it is read. Of two adopters only one gets it, and a crash
   // from here on costs a re-run instead of adopting the same run over and over.
-  if (!takeInFlight(opts.inFlightDir, existing)) {
-    notes.push(
-      `finished ${existing.capability} pid ${existing.pid} (started ${existing.started_at}) was already taken by another process`
-    );
-    return null;
-  }
+  if (!takeNoted(opts.inFlightDir, existing, notes)) return null;
   notes.push(
     `adopted finished ${existing.capability} pid ${existing.pid} (started ${existing.started_at}) for the same HEAD`
   );
-  journalGate(opts.gate, 'gate-adopted', existing, { reason: 'finished' });
+  journalGate(opts.gate, 'gate-adopted', existing, {
+    reason: 'finished',
+    detail: adoptionDetail(existing),
+  });
   return trackedResult(existing, opts, {
     timedOut: false,
     notes,
     after: current,
     release: () => releaseAdopted(opts.inFlightDir, existing),
   });
+}
+
+/** Adopt whatever run is recorded for this worktree + capability; null when the caller must launch. */
+function adoptRecorded(
+  capabilityId: string,
+  worktree: string,
+  opts: TrackedOpts,
+  notes: string[]
+): TrackedCapRun | null {
+  let existing = readInFlight(opts.inFlightDir, worktree, capabilityId);
+  while (existing !== null) {
+    const adopted = adoptExisting(existing, worktree, opts, notes);
+    if (adopted !== null) return adopted;
+    // #1314: another process may have launched the gate meanwhile. Adopt that
+    // one too; a record that merely could not be removed is not looked at twice.
+    const next = readInFlight(opts.inFlightDir, worktree, capabilityId);
+    existing = next?.run_dir === existing.run_dir ? null : next;
+  }
+  return null;
 }
 
 /** The result of a gate whose process could not be started at all. */
@@ -562,15 +604,8 @@ export function runTrackedCapRun(
   const worktree = path.resolve(cwd);
   const dir = opts.inFlightDir;
 
-  let existing = readInFlight(dir, worktree, capabilityId);
-  while (existing !== null) {
-    const adopted = adoptExisting(existing, worktree, opts, notes);
-    if (adopted !== null) return adopted;
-    // #1314: another process may have launched the gate meanwhile. Adopt that
-    // one too; a record that merely could not be deleted is not looked at twice.
-    const next = readInFlight(dir, worktree, capabilityId);
-    existing = next?.run_dir === existing.run_dir ? null : next;
-  }
+  const adopted = adoptRecorded(capabilityId, worktree, opts, notes);
+  if (adopted !== null) return adopted;
 
   // #1301: once the engine is stopping, no NEW gate starts — the stopping tick
   // parks here and the next engine reaches this point again and launches it.
@@ -594,11 +629,14 @@ export function runTrackedCapRun(
     return launchFailed(capabilityId, worktree, launched.error, opts, notes);
   }
   const { record } = launched;
+  // Why a recorded run was not adopted: on a pass, `notes` reach nobody else.
+  const adoptionNotes = notes.length > 0 ? notes.join('; ') : undefined;
   if (launched.note !== undefined) notes.push(launched.note);
   journalGate(opts.gate, launched.recorded ? 'gate-launched' : 'gate-untracked', record, {
     detail: [
       launched.note,
       opts.gate?.launchDetail,
+      adoptionNotes,
       `budget ${record.timeout_ms} ms, logs ${record.run_dir}`,
     ]
       .filter((d) => d !== undefined)
@@ -640,6 +678,7 @@ export function launchTrackedCapRun(
   | { error: Error } {
   const dir = opts.inFlightDir;
   ensureInFlightDir(dir);
+  sweepOrphanRunDirs(dir);
   const runDir = fs.mkdtempSync(path.join(dir, IN_FLIGHT_RUN_DIR_PREFIX));
   const files = {
     status: path.join(runDir, IN_FLIGHT_RUN_FILES.status),

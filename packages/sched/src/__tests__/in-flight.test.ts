@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
-import * as fs from 'node:fs';
+import nodeFs, * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -14,6 +15,7 @@ import {
   readInFlight,
   releaseOwnStateLock,
   removeInFlight,
+  sweepOrphanRunDirs,
   takeInFlight,
   waitingOnLiveGate,
   writeInFlight,
@@ -140,6 +142,53 @@ describe('in-flight capability runs (#1233)', () => {
     removeInFlight(dir, old);
     expect(fs.existsSync(old.run_dir)).toBe(false);
     expect(readInFlight(dir, old.cwd, old.capability)?.run_dir).toBe(next.run_dir);
+  });
+
+  it('a record replaced between the check and the claim is put back (#1314)', () => {
+    const old = record({ run_dir: path.join(dir, 'run-old') });
+    const next = record({ run_dir: path.join(dir, 'run-next') });
+    writeInFlight(dir, old);
+    const real = nodeFs.renameSync;
+    const patch = (fn: typeof nodeFs.renameSync) => {
+      nodeFs.renameSync = fn;
+      syncBuiltinESMExports();
+    };
+    patch((from, to) => {
+      patch(real);
+      writeInFlight(dir, next); // another process launched the next gate just now
+      real(from, to);
+    });
+    try {
+      expect(takeInFlight(dir, old)).toBe(false);
+    } finally {
+      patch(real);
+    }
+    expect(readInFlight(dir, old.cwd, old.capability)?.run_dir).toBe(next.run_dir);
+    expect(fs.readdirSync(dir)).toHaveLength(1); // no claim file left
+  });
+
+  it('a record copied from another gate does not answer for this one (#1314)', () => {
+    const other = writeInFlight(dir, record({ capability: 'typecheck.run' }));
+    fs.copyFileSync(other, writeInFlight(dir, record()));
+    expect(readInFlight(dir, '/wt/batch-b1', 'gate.batch')).toBeNull();
+  });
+
+  it('sweeps run directories no record names once they are a day old (#1314)', () => {
+    const named = record({ run_dir: path.join(dir, 'run-named') });
+    writeInFlight(dir, named);
+    const outside = path.join(stateDir, 'outside');
+    for (const d of [named.run_dir, path.join(dir, 'run-orphan'), path.join(dir, 'keep'), outside])
+      fs.mkdirSync(d);
+    fs.symlinkSync(outside, path.join(dir, 'run-link'));
+    const before = fs.readdirSync(dir).sort();
+
+    sweepOrphanRunDirs(dir);
+    expect(fs.readdirSync(dir).sort()).toEqual(before); // all too young
+
+    sweepOrphanRunDirs(dir, new Date(Date.now() + 25 * 60 * 60 * 1000));
+    expect(fs.readdirSync(dir).sort()).toEqual(before.filter((n) => n !== 'run-orphan'));
+    expect(fs.existsSync(outside)).toBe(true);
+    expect(() => sweepOrphanRunDirs(path.join(dir, 'missing'))).not.toThrow();
   });
 
   it('liveness: a dead pid is dead; a live detached group is alive until it exits', async () => {

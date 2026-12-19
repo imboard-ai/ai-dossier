@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { CapabilityGateContext } from '@ai-dossier/sched';
 import {
+  IN_FLIGHT_RUN_FILES,
   inFlightDir,
   Journal,
   listInFlight,
@@ -14,12 +14,13 @@ import {
   takeInFlight,
   writeInFlight,
 } from '@ai-dossier/sched';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { batchGateVars, createBatchSuiteRunner, gateContextHash } from '../batch-suite-runner';
 import { spawnCapRun } from '../cap-envelope';
 import { launchTrackedCapRun } from '../cap-run-tracked';
 import { buildEngineDeps, createBatchCapabilityRunner } from '../commands/sched';
 import { readGateIdentity } from '../gate-identity';
+import { CLI_DIST, expectBuiltCliFresh } from './helpers/built-cli';
 
 /**
  * #1303: the batch capability runner as `sched start` wires it (in-flight
@@ -284,19 +285,29 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     expect(last('gate-launched')?.detail).toContain('tree-unknown');
   });
 
+  const statusFile = (record: { run_dir: string }) =>
+    path.join(record.run_dir, IN_FLIGHT_RUN_FILES.status);
+
   /** Stand in for an engine that launched the gate and died. */
-  const orphan = (wait: boolean, context_hash = gateContextHash(batchGateVars(CTX))) => {
-    const launched = launchTrackedCapRun(CAP, worktree, {
+  const orphan = (
+    wait: boolean,
+    context_hash = gateContextHash(batchGateVars(CTX)),
+    capability = CAP
+  ) => {
+    const launched = launchTrackedCapRun(capability, worktree, {
       timeoutMs: 30_000,
       inFlightDir: inFlight,
-      ...readGateIdentity(CAP, worktree),
+      ...readGateIdentity(capability, worktree),
       context_hash,
     });
     if ('error' in launched) throw launched.error;
-    const status = path.join(launched.record.run_dir, 'status');
+    const status = statusFile(launched.record);
     for (let i = 0; wait && i < 100 && !fs.existsSync(status); i++) execFileSync('sleep', ['0.1']);
+    if (wait && !fs.existsSync(status)) throw new Error(`no status after 10 s: ${status}`);
     return launched.record;
   };
+  const suiteContext = (baseRef: string) =>
+    gateContextHash({ DOSSIER_BATCH_ID: 'b1', DOSSIER_BATCH_BASE: baseRef });
 
   it('journals adoption of a live gate', () => {
     fs.writeFileSync(path.join(root, 'during'), 'sleep 1\n');
@@ -400,21 +411,10 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
   it('a finished batch gate for another base is discarded, one for the same base is adopted', () => {
     const suite = createBatchSuiteRunner({} as never, { inFlightDir: inFlight, journal });
     const ctx = { batchId: 'b1', baseRef: 'origin/main' };
-    const orphanSuite = (baseRef: string) => {
-      const launched = launchTrackedCapRun('gate.batch', worktree, {
-        timeoutMs: 30_000,
-        inFlightDir: inFlight,
-        ...readGateIdentity('gate.batch', worktree),
-        context_hash: gateContextHash({ DOSSIER_BATCH_ID: 'b1', DOSSIER_BATCH_BASE: baseRef }),
-      });
-      if ('error' in launched) throw launched.error;
-      const status = path.join(launched.record.run_dir, 'status');
-      for (let i = 0; i < 100 && !fs.existsSync(status); i++) execFileSync('sleep', ['0.1']);
-    };
-    orphanSuite('origin/main');
+    orphan(true, suiteContext('origin/main'), 'gate.batch');
     expect(suite(worktree, ctx).ok).toBe(true);
     expect(launches()).toBe(1);
-    orphanSuite('origin/release');
+    orphan(true, suiteContext('origin/release'), 'gate.batch');
     expect(suite(worktree, ctx).ok).toBe(true);
     expect(launches()).toBe(3);
     expect(last('gate-discarded')?.reason).toBe('context-changed');
@@ -440,55 +440,49 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
       children.push(child);
       return child.pid as number;
     };
-    /** A finished run launched by that process. */
-    const hungOrphan = () => {
-      const record = { ...orphan(true), launcher_pid: hungPid() };
+    /** A run launched by that process, finished unless `wait` is false. */
+    const hungOrphan = (wait = true, ...args: [context?: string, capability?: string]) => {
+      const record = { ...orphan(wait, ...args), launcher_pid: hungPid() };
       writeInFlight(inFlight, record);
       return record;
     };
-    const outcome = (value: string) => fs.writeFileSync(path.join(root, 'outcome'), value);
-    const status = (record: { run_dir: string }) => path.join(record.run_dir, 'status');
-    const waitFor = async (what: string, done: () => boolean) => {
-      for (let i = 0; i < 200; i++) {
-        if (done()) return;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      throw new Error(`timed out waiting for ${what}`);
-    };
+    /** The next gate runs until somebody waits on it, so it is adopted live however slow the host. */
+    const runUntilWaitedOn = () =>
+      fs.writeFileSync(
+        path.join(root, 'during'),
+        `while ! grep -q waiter_pid "${inFlight}"/*.json; do sleep 0.05; done\n`
+      );
+    const setOutcome = (value: string) => fs.writeFileSync(path.join(root, 'outcome'), value);
+    const WAIT = { timeout: 10_000, interval: 50 };
 
     it('is adopted once; the next attempt on the same state launches', () => {
-      outcome('automation-broken');
+      setOutcome('automation-broken');
       const { pid } = hungOrphan();
       expect(run().outcome).toBe('automation-broken');
       expect(launches()).toBe(1);
-      expect(last('gate-adopted')).toMatchObject({ reason: 'finished', pid });
+      expect(last('gate-adopted')).toMatchObject({
+        reason: 'finished',
+        pid,
+        detail: expect.stringContaining(`adopted by pid ${process.pid}`),
+      });
       expect(listInFlight(inFlight)).toEqual([]);
 
-      outcome('ok'); // the operator fixed the cause outside the worktree
+      setOutcome('ok'); // the operator fixed the cause outside the worktree
       expect(run().outcome).toBe('ok');
       expect(launches()).toBe(2);
       expect(events()).toEqual(['gate-adopted', 'gate-finished', 'gate-launched', 'gate-finished']);
     });
 
     it('a batch suite blocked on it runs again on the next attempt', () => {
-      outcome('automation-broken');
+      setOutcome('automation-broken');
       const baseRef = 'origin/main';
-      const launched = launchTrackedCapRun('gate.batch', worktree, {
-        timeoutMs: 30_000,
-        inFlightDir: inFlight,
-        ...readGateIdentity('gate.batch', worktree),
-        context_hash: gateContextHash({ DOSSIER_BATCH_ID: 'b1', DOSSIER_BATCH_BASE: baseRef }),
-      });
-      if ('error' in launched) throw launched.error;
-      for (let i = 0; i < 100 && !fs.existsSync(status(launched.record)); i++)
-        execFileSync('sleep', ['0.1']);
-      writeInFlight(inFlight, { ...launched.record, launcher_pid: hungPid() });
+      hungOrphan(true, suiteContext(baseRef), 'gate.batch');
       const gates = () => journal.read().filter((e) => e.capability === 'gate.batch');
       const suite = createBatchSuiteRunner({} as never, { inFlightDir: inFlight, journal });
 
       suite(worktree, { batchId: 'b1', baseRef });
       expect(gates().map((e) => e.event)).toEqual(['gate-adopted', 'gate-finished']);
-      outcome('ok');
+      setOutcome('ok');
       expect(suite(worktree, { batchId: 'b1', baseRef }).ok).toBe(true);
       expect(gates().map((e) => e.event)).toEqual([
         'gate-adopted',
@@ -499,19 +493,20 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     });
 
     it('a gate adopted while it was still running is not adopted again either', () => {
-      fs.writeFileSync(path.join(root, 'during'), 'sleep 1\n');
-      outcome('task-failed');
-      const record = orphan(false);
-      writeInFlight(inFlight, { ...record, launcher_pid: hungPid() });
+      runUntilWaitedOn();
+      setOutcome('task-failed');
+      const record = hungOrphan(false);
       expect(run().outcome).toBe('task-failed');
+      expect(last('gate-adopted')?.reason).toBe('live');
       expect(launches()).toBe(1);
-      expect(fs.existsSync(status(record))).toBe(true);
+      fs.rmSync(path.join(root, 'during'));
+      expect(fs.existsSync(statusFile(record))).toBe(true);
       expect(run().outcome).toBe('task-failed');
       expect(launches()).toBe(2);
     });
 
     it('a record from an older engine, which carries only HEAD, is adopted once too', () => {
-      outcome('task-failed');
+      setOutcome('task-failed');
       const { tree: _t, capability_hash: _c, context_hash: _x, ...older } = hungOrphan();
       writeInFlight(inFlight, older);
       run();
@@ -526,11 +521,21 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
       run();
       expect(last('gate-discarded')?.reason).toBe('head-changed');
       expect(launches()).toBe(2);
-      expect(fs.existsSync(status(record))).toBe(true);
+      expect(fs.existsSync(statusFile(record))).toBe(true);
     });
 
-    it('an engine that died right after taking the run leaves nothing to adopt', () => {
-      expect(takeInFlight(inFlight, hungOrphan())).toBe(true);
+    it('an adopter that dies before using the result does not adopt it again', () => {
+      hungOrphan(true, 'none'); // as launched without batch variables, like the adopter below
+      const gate = {
+        journal: {
+          append: () => {
+            throw new Error('died');
+          },
+        },
+      };
+      const opts = { timeoutMs: 30_000, inFlightDir: inFlight, gate };
+      expect(() => spawnCapRun(CAP, worktree, opts)).toThrow('died');
+      expect(launches()).toBe(1);
       expect(run().outcome).toBe('ok');
       expect(launches()).toBe(2);
       expect(events()).toEqual(['gate-launched', 'gate-finished']);
@@ -566,6 +571,15 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
       raceAfterRead(() => expect(takeInFlight(inFlight, record)).toBe(true));
       expect(launches()).toBe(2);
       expect(events()).toEqual(['gate-launched', 'gate-finished']);
+      expect(last('gate-launched')?.detail).toContain('another process took it');
+    });
+
+    it('a run another process took meanwhile is not discarded either', () => {
+      const record = hungOrphan();
+      git('commit', '-q', '--allow-empty', '-m', 'y');
+      raceAfterRead(() => expect(takeInFlight(inFlight, record)).toBe(true));
+      expect(events()).toEqual(['gate-launched', 'gate-finished']);
+      expect(fs.existsSync(statusFile(record))).toBe(true);
     });
 
     it('the adopter that lost waits for the gate the winner launched, never a duplicate', () => {
@@ -573,51 +587,48 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
       let second = 0;
       raceAfterRead(() => {
         takeInFlight(inFlight, record);
-        fs.writeFileSync(path.join(root, 'during'), 'sleep 1\n');
+        runUntilWaitedOn();
         second = orphan(false).pid;
       });
       expect(launches()).toBe(2); // the first run and the winner's
       expect(last('gate-adopted')).toMatchObject({ reason: 'live', pid: second });
     });
 
+    /** A real launcher process: the fixture runs the gate through the built CLI. */
+    const startLauncher = () => {
+      expectBuiltCliFresh();
+      const fixture = path.join(import.meta.dirname, 'fixtures', 'tracked-launcher.cjs');
+      const launcher = spawn(process.execPath, [fixture, CLI_DIST, CAP, worktree, inFlight], {
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      children.push(launcher);
+      let out = '';
+      launcher.stdout?.on('data', (chunk) => {
+        out += chunk;
+      });
+      const closed = new Promise((resolve) => launcher.on('close', resolve));
+      return { launcher, output: () => out, closed };
+    };
+
     it(
       'the launcher still reads its own result, and leaves the next gate on record',
-      {
-        timeout: 30_000,
-      },
+      { timeout: 30_000 },
       async () => {
-        outcome('task-failed');
+        setOutcome('task-failed');
         const during = path.join(root, 'during');
         fs.writeFileSync(
           during,
           `while [ ! -e "${root}/go-on" ]; do sleep 0.05; done; echo first\n`
         );
-        const here = path.dirname(fileURLToPath(import.meta.url));
-        const launcher = spawn(
-          process.execPath,
-          [
-            path.join(here, 'fixtures', 'tracked-launcher.cjs'),
-            path.resolve(here, '../../dist'),
-            CAP,
-            worktree,
-            inFlight,
-          ],
-          { stdio: ['ignore', 'pipe', 'inherit'] }
-        );
-        children.push(launcher);
-        let out = '';
-        launcher.stdout?.on('data', (chunk) => {
-          out += chunk;
-        });
-        const closed = new Promise((resolve) => launcher.on('close', resolve));
-        await waitFor('the launch', () => launches() === 1);
+        const { launcher, output, closed } = startLauncher();
+        await vi.waitUntil(() => launches() === 1, WAIT);
         const record = readInFlight(inFlight, worktree, CAP);
         if (record === null) throw new Error('the launcher recorded no run');
         expect(record.launcher_pid).toBe(launcher.pid);
 
         launcher.kill('SIGSTOP'); // it hangs; another engine takes over
         fs.writeFileSync(path.join(root, 'go-on'), '');
-        await waitFor('the gate', () => fs.existsSync(status(record)));
+        await vi.waitUntil(() => fs.existsSync(statusFile(record)), WAIT);
         const adopter = () =>
           spawnCapRun(CAP, worktree, {
             timeoutMs: 30_000,
@@ -626,7 +637,7 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
           });
         expect(adopter().envelope).toMatchObject({ outcome: 'task-failed' });
         expect(last('gate-adopted')).toMatchObject({ reason: 'finished', pid: record.pid });
-        outcome('ok');
+        setOutcome('ok');
         fs.rmSync(during);
         expect(adopter().envelope).toMatchObject({ outcome: 'ok' });
         expect(launches()).toBe(2);
@@ -635,7 +646,11 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
         const next = orphan(false);
         launcher.kill('SIGCONT');
         await closed;
-        expect(JSON.parse(out)).toEqual({ outcome: 'task-failed', status: 1, stdout: 'first\n' });
+        expect(JSON.parse(output())).toEqual({
+          outcome: 'task-failed',
+          status: 1,
+          stdout: 'first\n',
+        });
         expect(fs.existsSync(record.run_dir)).toBe(false);
         expect(readInFlight(inFlight, worktree, CAP)?.pid).toBe(next.pid);
       }

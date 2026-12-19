@@ -1684,7 +1684,8 @@ per running parallel member) and stops unfinished members atomically. `abandon` 
   duplicate, unless HEAD, the uncommitted state, the capability's declaration or the batch
   variables changed meanwhile (so `resume --batch` waits for a live member gate, which ran with
   more batch variables, and then runs its own). A finished gate is adopted once: the next attempt
-  launches it again, even if the process that first launched it is still alive (#1314). **Restart between verification steps (#1303):** each gate's life is journaled
+  launches it again (or reuses a member step's recorded pass, see below), even if the process that
+  first launched it is still alive (#1314). **Restart between verification steps (#1303):** each gate's life is journaled
   (`gate-launched`, `gate-finished`, …), and a new engine skips a member's `typecheck.run` or
   `test.focused` that already passed on the same HEAD, uncommitted state, declaration and
   batch variables (`gate-reused`). Any change git can see, or any doubt, runs it again;

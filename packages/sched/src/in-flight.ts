@@ -12,18 +12,19 @@
  * the gate's isolated resources (2026-09-29: a false `suite-unreadable` block).
  *
  * One JSON file per (worktree, capability) under `<stateDir>/in-flight/`,
- * written BEFORE the launcher starts waiting and removed once the verdict is
- * consumed, by the launcher or by whoever adopts the run (#1314). The launch/adopt protocol lives in the CLI
- * (`cli/src/cap-run-tracked.ts`: `runTrackedCapRun` / `launchTrackedCapRun`);
- * this module owns the file format, validation, liveness and listing, so
- * `sched status`, the stale-lease alert, the engine's in-tick heartbeat and the
- * launcher all read the same truth.
+ * written BEFORE the launcher starts waiting. The launcher removes it once it
+ * has consumed the verdict; another process removes it when it adopts the run
+ * (a finished one before reading it, #1314) or discards it. The launch/adopt
+ * protocol lives in the CLI (`cli/src/cap-run-tracked.ts`: `runTrackedCapRun` /
+ * `launchTrackedCapRun`); this module owns the file format, validation,
+ * liveness and listing, so `sched status`, the stale-lease alert, the engine's
+ * in-tick heartbeat and the launcher all read the same truth.
  *
  * Every gate is launched in its own process group (`detached`), with `pid` the
  * group leader, so liveness is "does any process of that group still exist".
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { procStartTime, procStatFields } from './dispatch';
@@ -33,6 +34,12 @@ export const IN_FLIGHT_DIR = 'in-flight';
 
 /** Prefix of every run directory the launcher creates inside the in-flight dir. */
 export const IN_FLIGHT_RUN_DIR_PREFIX = 'run-';
+
+/** A record being taken out of the registry ({@link takeInFlight}); not a `.json`, so never listed. */
+const CLAIM_PREFIX = '.take-';
+
+/** Far longer than any gate's budget, and a result this old is not adopted either. */
+const ORPHAN_RUN_DIR_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** Files inside a run's private directory (`run_dir`). */
 export const IN_FLIGHT_RUN_FILES = {
@@ -72,6 +79,9 @@ export interface InFlightCapRun {
   context_hash?: string | null;
 }
 
+/** What names one run in the registry. */
+type InFlightRunRef = Pick<InFlightCapRun, 'cwd' | 'capability' | 'run_dir'>;
+
 export interface InFlightListing {
   record: InFlightCapRun;
   /** Some process of the gate's process group is still running. */
@@ -92,6 +102,15 @@ function recordFile(dir: string, cwd: string, capability: string): string {
     .digest('hex')
     .slice(0, 16);
   return path.join(dir, `${capability.replace(/[^a-z0-9.-]/gi, '_')}-${key}.json`);
+}
+
+/** `runDir` resolved, when it is one the launcher created: a `run-*` child of `dir`. */
+function ownRunDir(dir: string, runDir: string): string | null {
+  const full = path.resolve(runDir);
+  return path.dirname(full) === path.resolve(dir) &&
+    path.basename(full).startsWith(IN_FLIGHT_RUN_DIR_PREFIX)
+    ? full
+    : null;
 }
 
 /** An identity field as recorded; a malformed value counts as unknown, not as absent. */
@@ -124,14 +143,8 @@ function parseRecord(raw: unknown, dir: string): InFlightCapRun | null {
   ) {
     return null;
   }
-  // The run directory must be one the launcher created: a `run-*` child of THIS dir.
-  const runDir = path.resolve(r.run_dir);
-  if (
-    path.dirname(runDir) !== path.resolve(dir) ||
-    !path.basename(runDir).startsWith(IN_FLIGHT_RUN_DIR_PREFIX)
-  ) {
-    return null;
-  }
+  const runDir = ownRunDir(dir, r.run_dir);
+  if (runDir === null) return null;
   return {
     version: 1,
     capability: r.capability,
@@ -177,53 +190,92 @@ export function writeInFlight(dir: string, record: InFlightCapRun): string {
 }
 
 export function readInFlight(dir: string, cwd: string, capability: string): InFlightCapRun | null {
-  return readRecordFile(recordFile(dir, cwd, capability), dir);
+  const record = readRecordFile(recordFile(dir, cwd, capability), dir);
+  // A record copied from another gate's file must not answer for this one.
+  return record?.capability === capability && path.resolve(record.cwd) === path.resolve(cwd)
+    ? record
+    : null;
 }
 
 /**
- * Take a run out of the registry, keeping its run directory. True for exactly
- * one caller per record (#1314): false when the record is already gone, names
- * another run by now, or cannot be deleted.
+ * Take a run out of the registry, keeping its run directory. Of several callers
+ * that take the same record, one gets true (#1314); false when the record is
+ * gone or unreadable, names another run by now, or cannot be moved.
+ *
+ * The record is claimed by a rename and checked again afterwards: between a
+ * check and a plain delete it could have been replaced by the record of a gate
+ * launched meanwhile. Such a record is put back.
  */
-export function takeInFlight(
-  dir: string,
-  record: Pick<InFlightCapRun, 'cwd' | 'capability' | 'run_dir'>
-): boolean {
-  const file = recordFile(dir, record.cwd, record.capability);
-  if (readRecordFile(file, dir)?.run_dir !== path.resolve(record.run_dir)) return false;
+export function takeInFlight(dir: string, run: InFlightRunRef): boolean {
+  const file = recordFile(dir, run.cwd, run.capability);
+  const isOurs = (f: string) => readRecordFile(f, dir)?.run_dir === path.resolve(run.run_dir);
+  if (!isOurs(file)) return false;
+  const claim = path.join(dir, `${CLAIM_PREFIX}${randomUUID()}`);
   try {
-    fs.unlinkSync(file);
-    return true;
+    fs.renameSync(file, claim);
   } catch {
     return false;
   }
+  const taken = isOurs(claim);
+  try {
+    // Unlike a rename, a link never replaces a newer record.
+    if (!taken) fs.linkSync(claim, file);
+  } catch {
+    // a newer record is already there
+  }
+  fs.rmSync(claim, { force: true });
+  return taken;
 }
 
 /**
  * Remove the record (and, unless `keepRunDir`, its run directory). Best effort.
- * A record that names another run stays (#1314): a launcher that comes back
- * after its run was adopted must not delete the record of the gate that was
- * launched next, or that gate would be launched twice.
+ * A record that names another run, or cannot be read, stays (#1314): a launcher
+ * that comes back after its run was adopted must not delete the record of the
+ * gate that was launched next, or that gate would be launched twice.
  */
 export function removeInFlight(
   dir: string,
-  record: Pick<InFlightCapRun, 'cwd' | 'capability' | 'run_dir'>,
+  run: InFlightRunRef,
   opts: { keepRunDir?: boolean } = {}
 ): void {
-  takeInFlight(dir, record);
-  if (opts.keepRunDir) return;
-  const runDir = path.resolve(record.run_dir);
-  if (
-    path.dirname(runDir) !== path.resolve(dir) ||
-    !path.basename(runDir).startsWith(IN_FLIGHT_RUN_DIR_PREFIX)
-  ) {
-    return;
-  }
+  takeInFlight(dir, run);
+  const runDir = ownRunDir(dir, run.run_dir);
+  if (opts.keepRunDir || runDir === null) return;
   try {
     if (!fs.lstatSync(runDir).isDirectory()) return; // never follow a symlink
     fs.rmSync(runDir, { recursive: true, force: true });
   } catch {
     // best effort
+  }
+}
+
+/**
+ * Delete run directories that no record names any more and that are over a day
+ * old (#1314): an adopted run's directory is kept for its launcher, which may
+ * never come back for it. Best effort.
+ */
+export function sweepOrphanRunDirs(dir: string, now: Date = new Date()): void {
+  const named = new Set(listInFlight(dir).map(({ record }) => record.run_dir));
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const isClaim = name.startsWith(CLAIM_PREFIX);
+    const full = path.join(dir, name);
+    if (named.has(path.resolve(full)) || !(isClaim || name.startsWith(IN_FLIGHT_RUN_DIR_PREFIX))) {
+      continue;
+    }
+    try {
+      const stat = fs.lstatSync(full); // never follow a symlink
+      if (!stat.isDirectory() && !isClaim) continue;
+      if (now.getTime() - stat.mtimeMs < ORPHAN_RUN_DIR_MAX_AGE_MS) continue;
+      fs.rmSync(full, { recursive: true, force: true });
+    } catch {
+      // gone, or not ours to delete
+    }
   }
 }
 
