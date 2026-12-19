@@ -14,7 +14,15 @@ import { createHash, type Hash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GateIdentity } from '@ai-dossier/sched';
-import { git, hasHiddenIndexFlags } from './cap-git';
+import {
+  git,
+  probe as gitProbe,
+  hasHiddenIndexFlags,
+  requireCleanSubmodules,
+  submodulePaths,
+  TreeUnknown,
+  topLevel,
+} from './cap-git';
 import { loadCapabilityManifest } from './capability';
 
 /** Total budget for one identity (all its git calls together). */
@@ -30,15 +38,11 @@ export interface WorktreeIdentity extends Omit<GateIdentity, 'context_hash'> {
   treeUnknown?: string;
 }
 
-/** The uncommitted state cannot be established; the message is a short cause slug. */
-class TreeUnknown extends Error {}
-
 function probe(cwd: string, args: string[], deadline: number): string {
-  const r = git(cwd, args, deadline);
-  if (!r.ok) throw new TreeUnknown(r.kind === 'timeout' ? 'git-timeout' : 'git-failed');
+  const out = gitProbe(cwd, args, deadline);
   // A name that is not valid UTF-8 was decoded lossily: it would be looked up as another file.
-  if (r.stdout.includes('\uFFFD')) throw new TreeUnknown('undecodable-path');
-  return r.stdout;
+  if (out.includes('\uFFFD')) throw new TreeUnknown('undecodable-path', 'error');
+  return out;
 }
 
 /** Paths of `git status --porcelain=v2 -z`, and whether each may be missing from disk. */
@@ -94,44 +98,17 @@ interface RepoState {
   absent: string[];
 }
 
-/**
- * The uncommitted state of the repository at `root`. Throws unless every
- * checked-out submodule is clean, to any depth. Each is probed on its own: the
- * flags given to the outer `git status` do not reach the one git runs inside a
- * submodule, so its settings could hide a change.
- */
+/** The uncommitted state of the repository at `root`. Throws unless its submodules are clean. */
 function repoState(root: string, deadline: number): RepoState {
   const index = probe(root, ['ls-files', '-v', '-s', '-z'], deadline);
   if (hasHiddenIndexFlags(index)) throw new TreeUnknown('hidden-index-flags');
-  const absent: string[] = [];
-  for (const entry of index.split('\0')) {
-    const name = /^\S 160000 [^\t]*\t(.+)$/s.exec(entry)?.[1];
-    if (name === undefined) continue;
-    const dir = path.join(root, name);
-    if (!fs.existsSync(path.join(dir, '.git'))) {
-      // Git leaves an empty directory for a submodule that is not checked out.
-      if (!fs.existsSync(dir) || fs.readdirSync(dir).length > 0) {
-        throw new TreeUnknown('dirty-submodule');
-      }
-      absent.push(name);
-      continue;
-    }
-    // A broken `.git` makes git answer for the enclosing repository instead.
-    if (topLevel(dir, deadline) !== fs.realpathSync(dir)) throw new TreeUnknown('git-failed');
-    const inner = repoState(dir, deadline);
-    if (inner.status !== '') throw new TreeUnknown('dirty-submodule');
-    absent.push(...inner.absent.map((nested) => `${name}/${nested}`));
-  }
+  const absent = requireCleanSubmodules(root, submodulePaths(index), deadline);
   const status = probe(
     root,
     ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none'],
     deadline
   );
   return { status, absent };
-}
-
-function topLevel(cwd: string, deadline: number): string {
-  return probe(cwd, ['rev-parse', '--show-toplevel'], deadline).replace(/\n$/, '');
 }
 
 /** Fingerprint of everything uncommitted in the worktree. */

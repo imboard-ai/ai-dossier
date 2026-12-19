@@ -7,13 +7,16 @@
  *
  * The probe is deliberately paranoid: it must not be fooled by repo/user git
  * config (`status.showUntrackedFiles=no`, submodule ignore), by index flags
- * that hide edits (`--assume-unchanged`, `--skip-worktree`), or by an
- * inherited `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE` pointing elsewhere. When
- * the probe itself fails it says so (`git_probe`) and reports dirty — an
- * unknown tree is never a reusable one.
+ * that hide edits (`--assume-unchanged`, `--skip-worktree`), by either of those
+ * inside a submodule (#1312), or by an inherited
+ * `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE` pointing elsewhere. When the probe
+ * itself fails it says so (`git_probe`) and reports dirty — an unknown tree is
+ * never a reusable one.
  */
 
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export interface CapGitState {
   git_head: string;
@@ -84,6 +87,78 @@ export function hasHiddenIndexFlags(lsFilesV: string): boolean {
   return lsFilesV.split('\0').some((entry) => /^[a-zS]/.test(entry));
 }
 
+/** A worktree is not known to be clean; the message is a short cause slug. */
+export class TreeUnknown extends Error {
+  constructor(
+    slug: string,
+    /** Set when git could not tell; unset when a change was seen. */
+    readonly probe?: 'timeout' | 'error',
+    readonly detail: string = slug
+  ) {
+    super(slug);
+  }
+}
+
+/** `git` for callers that cannot go on without the answer. */
+export function probe(cwd: string, args: string[], deadline: number): string {
+  const r = git(cwd, args, deadline);
+  if (r.ok) return r.stdout;
+  const detail = `${cwd}: ${r.detail}`;
+  if (r.kind === 'timeout') throw new TreeUnknown('git-timeout', 'timeout', detail);
+  throw new TreeUnknown('git-failed', 'error', detail);
+}
+
+export function topLevel(cwd: string, deadline: number): string {
+  return probe(cwd, ['rev-parse', '--show-toplevel'], deadline).replace(/\n$/, '');
+}
+
+/** Submodule paths in the output of `ls-files -v -s -z`. */
+export function submodulePaths(index: string): string[] {
+  return index.split('\0').flatMap((entry) => /^\S 160000 [^\t]*\t(.+)$/s.exec(entry)?.[1] ?? []);
+}
+
+/**
+ * Throws unless every checked-out submodule among `names` is clean, to any
+ * depth. Each is probed on its own: the flags given to the outer `git status`
+ * do not reach the one git runs inside a submodule, so its settings could hide
+ * a change. Returns the submodules at any depth that are not checked out —
+ * `git status` does not say.
+ */
+export function requireCleanSubmodules(root: string, names: string[], deadline: number): string[] {
+  const absent: string[] = [];
+  for (const name of names) {
+    // Decoded lossily, the name would be looked up as another directory.
+    if (name.includes('\uFFFD')) {
+      const detail = `${root}: submodule path ${name} is not valid UTF-8`;
+      throw new TreeUnknown('undecodable-path', 'error', detail);
+    }
+    const dir = path.join(root, name);
+    if (!fs.existsSync(path.join(dir, '.git'))) {
+      // Git leaves an empty directory for a submodule that is not checked out.
+      if (!fs.existsSync(dir) || fs.readdirSync(dir).length > 0) {
+        throw new TreeUnknown('dirty-submodule');
+      }
+      absent.push(name);
+      continue;
+    }
+    // A broken `.git` makes git answer for the enclosing repository instead.
+    if (topLevel(dir, deadline) !== fs.realpathSync(dir)) {
+      throw new TreeUnknown('git-failed', 'error', `${dir}: git answers for another directory`);
+    }
+    const index = probe(dir, ['ls-files', '-v', '-s', '-z'], deadline);
+    if (hasHiddenIndexFlags(index)) throw new TreeUnknown('hidden-index-flags');
+    const nested = requireCleanSubmodules(dir, submodulePaths(index), deadline);
+    absent.push(...nested.map((inner) => `${name}/${inner}`));
+    const status = probe(
+      dir,
+      ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'],
+      deadline
+    );
+    if (status !== '') throw new TreeUnknown('dirty-submodule');
+  }
+  return absent;
+}
+
 /**
  * Null when `cwd` is not inside a git work tree, has no commit yet, or git is
  * not installed. A probe that fails after the repo was recognised returns the
@@ -105,12 +180,12 @@ export function captureGitState(cwd: string): CapGitState | null {
   const [inside, git_head, git_tree, git_prefix = ''] = ids.stdout.replace(/\n$/, '').split('\n');
   if (inside !== 'true' || !git_head || !git_tree) return null;
 
-  const fail = (r: Extract<GitResult, { ok: false }>): CapGitState => {
-    const probe = r.kind === 'timeout' ? 'timeout' : 'error';
+  const fail = (r: { kind: string; detail: string }): CapGitState => {
+    const git_probe = r.kind === 'timeout' ? 'timeout' : 'error';
     process.stderr.write(
-      `cap: git dirty check ${probe}: ${r.detail} — recording the run as dirty\n`
+      `cap: git dirty check ${git_probe}: ${r.detail} — recording the run as dirty\n`
     );
-    return { git_head, git_tree, git_prefix, dirty: true, git_probe: probe };
+    return { git_head, git_tree, git_prefix, dirty: true, git_probe };
   };
 
   const status = git(
@@ -121,9 +196,21 @@ export function captureGitState(cwd: string): CapGitState | null {
   if (!status.ok) return fail(status);
   if (status.stdout.length > 0) return { git_head, git_tree, git_prefix, dirty: true };
 
-  const flags = git(cwd, ['ls-files', '-v', '-z', '--', ':/'], deadline);
-  if (!flags.ok) return fail(flags);
-  return { git_head, git_tree, git_prefix, dirty: hasHiddenIndexFlags(flags.stdout) };
+  const index = git(cwd, ['ls-files', '-v', '-s', '-z', '--full-name', '--', ':/'], deadline);
+  if (!index.ok) return fail(index);
+  if (hasHiddenIndexFlags(index.stdout)) return { git_head, git_tree, git_prefix, dirty: true };
+
+  const submodules = submodulePaths(index.stdout);
+  if (submodules.length > 0) {
+    try {
+      requireCleanSubmodules(topLevel(cwd, deadline), submodules, deadline);
+    } catch (err) {
+      if (!(err instanceof TreeUnknown)) return fail({ kind: 'error', detail: String(err) });
+      if (err.probe) return fail({ kind: err.probe, detail: err.detail });
+      return { git_head, git_tree, git_prefix, dirty: true };
+    }
+  }
+  return { git_head, git_tree, git_prefix, dirty: false };
 }
 
 /**
