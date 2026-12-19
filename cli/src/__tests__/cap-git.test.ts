@@ -2,22 +2,17 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { captureGitState, mergeGitStates, requireCleanSubmodules } from '../cap-git';
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
+import { captureGitState, mergeGitStates } from '../cap-git';
 import { type CapLogEntry, findLastOk, hashCapArgs } from '../cap-log';
-
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
-    cwd,
-    encoding: 'utf8',
-  }).trim();
-
-function initRepo(dir: string): void {
-  git(dir, 'init', '-q');
-  fs.writeFileSync(path.join(dir, 'a.txt'), 'a');
-  git(dir, 'add', 'a.txt');
-  git(dir, 'commit', '-q', '-m', 'i');
-}
+import {
+  addNestedIgnoredSubmodule,
+  addSubmodule,
+  embedUndecodableRepo,
+  emptyOnUnbornBranch,
+  git,
+  initRepo,
+} from './helpers/git-fixtures';
 
 describe('captureGitState (#941)', () => {
   let dir: string;
@@ -146,21 +141,15 @@ describe('captureGitState (#941)', () => {
 describe('captureGitState with submodules (#1312)', () => {
   let dir: string;
   let repo: string;
-  const GIT = ['-c', 'protocol.file.allow=always'];
-  const makeRepo = (name: string) => {
-    const made = path.join(dir, name);
-    fs.mkdirSync(made);
-    initRepo(made);
-    return made;
-  };
-  const addSubmodule = (parent: string, source: string, name: string) => {
-    git(parent, ...GIT, 'submodule', '--quiet', 'add', source, name);
-    git(parent, 'commit', '-q', '-m', name);
-  };
+  let stderr: MockInstance<typeof process.stderr.write>;
+  const makeRepo = (name: string) => initRepo(path.join(dir, name));
   const state = (cwd = repo) => captureGitState(cwd);
-  const seenDirty = () => {
+  const said = () => stderr.mock.calls.map(([text]) => String(text)).join('');
+  /** Dirty because a change was seen, and stderr says where. */
+  const seenDirty = (submodule: string) => {
     expect(state()).toMatchObject({ dirty: true });
     expect(state()).not.toHaveProperty('git_probe');
+    expect(said()).toContain(`${path.join(repo, submodule)}: `);
   };
   const edit = (...file: string[]) =>
     fs.writeFileSync(path.join(repo, ...file), 'edited and longer');
@@ -168,6 +157,7 @@ describe('captureGitState with submodules (#1312)', () => {
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cap-git-sub-'));
     repo = makeRepo('repo');
+    stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -187,7 +177,7 @@ describe('captureGitState with submodules (#1312)', () => {
     git(path.join(repo, 'sub'), 'config', 'status.showUntrackedFiles', 'no');
     expect(state()?.dirty).toBe(false);
     edit('sub', 'new.txt');
-    seenDirty();
+    seenDirty('sub');
     fs.mkdirSync(path.join(repo, 'cli'));
     expect(state(path.join(repo, 'cli'))?.dirty).toBe(true);
   });
@@ -202,24 +192,17 @@ describe('captureGitState with submodules (#1312)', () => {
     try {
       expect(state()?.dirty).toBe(false);
       edit('sub', 'new.txt');
-      seenDirty();
+      seenDirty('sub');
     } finally {
       vi.unstubAllEnvs();
     }
   });
 
   it('a tracked edit in a nested submodule declared ignore=all', () => {
-    const outer = makeRepo('outer');
-    git(outer, ...GIT, 'submodule', '--quiet', 'add', makeRepo('inner'), 'nested');
-    git(outer, 'config', '-f', '.gitmodules', 'submodule.nested.ignore', 'all');
-    git(outer, 'add', '-A');
-    git(outer, 'commit', '-q', '-m', 'nested');
-    addSubmodule(repo, outer, 'sub');
-    expect(state()?.dirty).toBe(false); // the nested one is not checked out yet
-    git(repo, ...GIT, 'submodule', '--quiet', 'update', '--init', '--recursive');
+    addNestedIgnoredSubmodule(repo, dir);
     expect(state()?.dirty).toBe(false);
     edit('sub', 'nested', 'a.txt');
-    seenDirty();
+    seenDirty('sub/nested');
   });
 
   it('an assume-unchanged edit in an inactive submodule', () => {
@@ -228,7 +211,7 @@ describe('captureGitState with submodules (#1312)', () => {
     expect(state()?.dirty).toBe(false);
     git(path.join(repo, 'sub'), 'update-index', '--assume-unchanged', 'a.txt');
     edit('sub', 'a.txt');
-    seenDirty();
+    seenDirty('sub');
   });
 
   it('an assume-unchanged edit in a repository embedded without .gitmodules', () => {
@@ -238,7 +221,7 @@ describe('captureGitState with submodules (#1312)', () => {
     expect(state()?.dirty).toBe(false);
     git(path.join(repo, 'embedded'), 'update-index', '--assume-unchanged', 'a.txt');
     edit('embedded', 'a.txt');
-    seenDirty();
+    seenDirty('embedded');
   });
 
   it('a submodule that is not checked out stays clean until files appear in its directory', () => {
@@ -246,7 +229,7 @@ describe('captureGitState with submodules (#1312)', () => {
     git(repo, 'submodule', '--quiet', 'deinit', '-f', 'sub');
     expect(state()?.dirty).toBe(false);
     edit('sub', 'stray.txt');
-    seenDirty();
+    seenDirty('sub');
   });
 
   it('a clean submodule holding a file name that is not valid UTF-8 is clean', () => {
@@ -279,21 +262,66 @@ describe('captureGitState with submodules (#1312)', () => {
     expect(fs.readFileSync(calls, 'utf8')).toBe('x\n'.repeat(3));
   });
 
-  it('a submodule probe past the budget is reported as a timeout, never as clean', () => {
+  it('a budget that runs out inside a submodule is recorded as a timeout', () => {
     addSubmodule(repo, makeRepo('lib'), 'sub');
-    expect(() => requireCleanSubmodules(repo, ['sub'], Date.now() - 1)).toThrow(
-      expect.objectContaining({ message: 'git-timeout', probe: 'timeout' })
-    );
+    // One read sets the deadline; then one per git call, the sixth being the first in `sub`.
+    const start = Date.now();
+    let reads = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => (++reads <= 5 ? start : start + 60_000));
+    expect(state()).toMatchObject({ dirty: true, git_probe: 'timeout' });
+    expect(said()).toContain(`${path.join(repo, 'sub')}: git rev-parse: probe budget exhausted`);
+  });
+
+  it('an edit hidden by an index flag in an ordinary submodule', () => {
+    addSubmodule(repo, makeRepo('lib'), 'sub');
+    git(path.join(repo, 'sub'), 'update-index', '--skip-worktree', 'a.txt');
+    edit('sub', 'a.txt');
+    seenDirty('sub');
+  });
+
+  it('a submodule on a branch with no commit, its files gone, is not clean', () => {
+    addSubmodule(repo, makeRepo('lib'), 'sub');
+    emptyOnUnbornBranch(path.join(repo, 'sub'));
+    expect(state()).toMatchObject({ dirty: true, git_probe: 'error' });
+  });
+
+  it('a replace ref does not pass other content off as the recorded commit', () => {
+    addSubmodule(repo, makeRepo('lib'), 'sub');
+    const sub = path.join(repo, 'sub');
+    const recorded = git(sub, 'rev-parse', 'HEAD');
+    edit('sub', 'a.txt');
+    git(sub, 'commit', '-qam', 'other');
+    const other = git(sub, 'rev-parse', 'HEAD');
+    git(sub, 'reset', '-q', '--hard', recorded);
+    expect(state()?.dirty).toBe(false);
+    git(sub, 'replace', recorded, other);
+    git(sub, 'reset', '-q', '--hard');
+    expect(fs.readFileSync(path.join(sub, 'a.txt'), 'utf8')).toBe('edited and longer');
+    seenDirty('sub');
+  });
+
+  it('a submodule whose name is not valid UTF-8 is never taken for clean', () => {
+    embedUndecodableRepo(repo, makeRepo('lib'));
+    expect(state()).toMatchObject({ dirty: true, git_probe: 'error' });
+    expect(said()).toContain('not valid UTF-8');
+  });
+
+  it('control characters in a submodule path do not reach the terminal', () => {
+    addSubmodule(repo, makeRepo('lib'), 'sub\u001b[31m');
+    edit('sub\u001b[31m', 'new.txt');
+    git(path.join(repo, 'sub\u001b[31m'), 'config', 'status.showUntrackedFiles', 'no');
+    expect(state()?.dirty).toBe(true);
+    expect(said()).toContain('sub?[31m: uncommitted changes');
+    expect(said()).not.toContain('\u001b');
   });
 
   it('a submodule git cannot answer for is dirty and probe-flagged', () => {
     addSubmodule(repo, makeRepo('lib'), 'sub');
     git(repo, 'config', 'submodule.sub.active', 'false');
-    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     // Its work tree is configured to be elsewhere: git would describe another directory.
     git(path.join(repo, 'sub'), 'config', 'core.worktree', makeRepo('elsewhere'));
     expect(state()).toMatchObject({ dirty: true, git_probe: 'error' });
-    expect(String(stderr.mock.calls[0]?.[0])).toContain(path.join(repo, 'sub'));
+    expect(said()).toContain(`${path.join(repo, 'sub')}: git answers for another directory`);
   });
 });
 

@@ -18,8 +18,8 @@ import {
   git,
   probe as gitProbe,
   hasHiddenIndexFlags,
+  listSubmodules,
   requireCleanSubmodules,
-  submodulePaths,
   TreeUnknown,
   topLevel,
 } from './cap-git';
@@ -102,7 +102,7 @@ interface RepoState {
 function repoState(root: string, deadline: number): RepoState {
   const index = probe(root, ['ls-files', '-v', '-s', '-z'], deadline);
   if (hasHiddenIndexFlags(index)) throw new TreeUnknown('hidden-index-flags');
-  const absent = requireCleanSubmodules(root, submodulePaths(index), deadline);
+  const absent = requireCleanSubmodules(root, listSubmodules(index), deadline);
   const status = probe(
     root,
     ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none'],

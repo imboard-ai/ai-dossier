@@ -4,6 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CLEAN_TREE, readGateIdentity } from '../gate-identity';
+import {
+  addNestedIgnoredSubmodule,
+  addSubmodule,
+  embedUndecodableRepo,
+  emptyOnUnbornBranch,
+  git as gitIn,
+  initRepo,
+} from './helpers/git-fixtures';
 
 const CAP = 'typecheck.run';
 
@@ -145,91 +153,70 @@ describe('gate identity (#1303)', () => {
 
   describe('submodules whose settings hide a change', () => {
     let lib: string;
-    const GIT = ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'protocol.file.allow=always'];
-    const at = (cwd: string, ...args: string[]) => execFileSync('git', [...GIT, ...args], { cwd });
-    const makeRepo = (name: string) => {
-      const repo = path.join(lib, name);
-      fs.mkdirSync(repo);
-      at(repo, 'init', '-q');
-      fs.writeFileSync(path.join(repo, 's.txt'), 'one\n');
-      at(repo, 'add', '-A');
-      at(repo, 'commit', '-qm', 'x');
-      return repo;
-    };
+    const makeRepo = (name: string) => initRepo(path.join(lib, name));
     beforeEach(() => {
       lib = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-identity-subs-'));
     });
     afterEach(() => fs.rmSync(lib, { recursive: true, force: true }));
 
     it('an untracked file under status.showUntrackedFiles=no', () => {
-      at(dir, 'submodule', '--quiet', 'add', makeRepo('a'), 'sub');
-      at(dir, 'commit', '-qm', 'sub');
-      at(path.join(dir, 'sub'), 'config', 'status.showUntrackedFiles', 'no');
+      addSubmodule(dir, makeRepo('a'), 'sub');
+      gitIn(path.join(dir, 'sub'), 'config', 'status.showUntrackedFiles', 'no');
       expect(read().tree).toBe(CLEAN_TREE);
       write('sub/new.txt', 'x');
       expect(read()).toMatchObject({ tree: null, treeUnknown: 'dirty-submodule' });
     });
 
     it('a nested submodule declared ignore=all', () => {
-      const inner = makeRepo('inner');
-      const outer = makeRepo('outer');
-      at(outer, 'submodule', '--quiet', 'add', inner, 'nested');
-      at(outer, 'config', '-f', '.gitmodules', 'submodule.nested.ignore', 'all');
-      at(outer, 'add', '-A');
-      at(outer, 'commit', '-qm', 'nested');
-      at(dir, 'submodule', '--quiet', 'add', outer, 'sub');
-      at(dir, 'submodule', '--quiet', 'update', '--init', '--recursive');
-      at(dir, 'commit', '-qm', 'sub');
+      addNestedIgnoredSubmodule(dir, lib);
       expect(read().tree).toBe(CLEAN_TREE);
-      write('sub/nested/s.txt', 'two\n');
+      write('sub/nested/a.txt', 'two\n');
       expect(read()).toMatchObject({ tree: null, treeUnknown: 'dirty-submodule' });
     });
 
     it('an assume-unchanged file in an inactive submodule', () => {
-      at(dir, 'submodule', '--quiet', 'add', makeRepo('a'), 'sub');
-      at(dir, 'commit', '-qm', 'sub');
-      at(dir, 'config', 'submodule.sub.active', 'false');
+      addSubmodule(dir, makeRepo('a'), 'sub');
+      gitIn(dir, 'config', 'submodule.sub.active', 'false');
       expect(read().tree).toBe(CLEAN_TREE);
-      at(path.join(dir, 'sub'), 'update-index', '--assume-unchanged', 's.txt');
-      write('sub/s.txt', 'two\n');
+      gitIn(path.join(dir, 'sub'), 'update-index', '--assume-unchanged', 'a.txt');
+      write('sub/a.txt', 'two\n');
       expect(read()).toMatchObject({ tree: null, treeUnknown: 'hidden-index-flags' });
     });
 
     it('a submodule whose name is not valid UTF-8 is never taken for clean', () => {
-      const name = Buffer.from([0x73, 0xe9]);
-      const target = Buffer.concat([Buffer.from(`${dir}/`), name]);
-      at(dir, 'clone', '-q', makeRepo('a'), 'plain');
-      fs.renameSync(path.join(dir, 'plain'), target);
-      at(dir, 'add', '-A');
-      at(dir, 'commit', '-qm', 'embedded');
+      embedUndecodableRepo(dir, makeRepo('a'));
       expect(read()).toMatchObject({ tree: null, treeUnknown: 'undecodable-path' });
+    });
+
+    it('a submodule on a branch with no commit, its files gone', () => {
+      addSubmodule(dir, makeRepo('a'), 'sub');
+      expect(read().tree).toBe(CLEAN_TREE);
+      emptyOnUnbornBranch(path.join(dir, 'sub'));
+      expect(read()).toMatchObject({ tree: null, treeUnknown: 'git-failed' });
     });
 
     it('a nested submodule that is not checked out is a known state', () => {
       const outer = makeRepo('outer');
-      at(outer, 'submodule', '--quiet', 'add', makeRepo('inner'), 'nested');
-      at(outer, 'commit', '-qm', 'nested');
-      at(dir, 'submodule', '--quiet', 'add', outer, 'sub');
-      at(dir, 'commit', '-qm', 'sub');
+      addSubmodule(outer, makeRepo('inner'), 'nested');
+      addSubmodule(dir, outer, 'sub');
       const without = read().tree;
       expect(without).toMatch(/^[0-9a-f]{64}$/);
       expect(read().tree).toBe(without);
       write('a.txt', 'two\n');
       expect(read().tree).not.toBe(without);
       write('a.txt', 'one\n');
-      at(dir, 'submodule', '--quiet', 'update', '--init', '--recursive');
+      gitIn(dir, 'submodule', '--quiet', 'update', '--init', '--recursive');
       expect(read().tree).toBe(CLEAN_TREE);
     });
 
     it('checking a submodule out, or removing its checkout, changes the state', () => {
-      at(dir, 'submodule', '--quiet', 'add', makeRepo('a'), 'sub');
-      at(dir, 'commit', '-qm', 'sub');
+      addSubmodule(dir, makeRepo('a'), 'sub');
       expect(read().tree).toBe(CLEAN_TREE);
-      at(dir, 'submodule', '--quiet', 'deinit', '-f', 'sub');
+      gitIn(dir, 'submodule', '--quiet', 'deinit', '-f', 'sub');
       const without = read().tree;
       expect(without).toMatch(/^[0-9a-f]{64}$/);
       expect(read().tree).toBe(without);
-      at(dir, 'submodule', '--quiet', 'update', '--init');
+      gitIn(dir, 'submodule', '--quiet', 'update', '--init');
       expect(read().tree).toBe(CLEAN_TREE);
     });
   });
