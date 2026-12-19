@@ -649,6 +649,11 @@ since the launch, so after a restart a gate that writes non-ignored files into i
 waited for and then run again. A record left by an engine before 0.78.0 carries only HEAD, so only
 HEAD is compared.
 
+A finished gate is adopted once (#1314). Adopting or discarding it removes its record, so the next
+attempt on the same state launches the gate (or reuses a recorded pass, as above). If the process
+that launched it is still alive, the run directory stays, because that process reads its result
+from there.
+
 ### Blind engine detection (#1300)
 
 An engine whose own `gh` cannot read the repository (PATH resolves an unauthenticated `gh`,

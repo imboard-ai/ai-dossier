@@ -14,6 +14,7 @@ import {
   readInFlight,
   releaseOwnStateLock,
   removeInFlight,
+  takeInFlight,
   waitingOnLiveGate,
   writeInFlight,
 } from '../index';
@@ -118,6 +119,27 @@ describe('in-flight capability runs (#1233)', () => {
     } finally {
       fs.rmSync(target, { recursive: true, force: true });
     }
+  });
+
+  it('takeInFlight gives a run to one caller and keeps its run directory (#1314)', () => {
+    const r = record();
+    fs.mkdirSync(r.run_dir, { recursive: true });
+    writeInFlight(dir, r);
+    expect(takeInFlight(dir, r)).toBe(true);
+    expect(takeInFlight(dir, r)).toBe(false);
+    expect(readInFlight(dir, r.cwd, r.capability)).toBeNull();
+    expect(fs.existsSync(r.run_dir)).toBe(true);
+  });
+
+  it('neither takeInFlight nor removeInFlight touches a record that names another run (#1314)', () => {
+    const old = record({ run_dir: path.join(dir, 'run-old') });
+    fs.mkdirSync(old.run_dir, { recursive: true });
+    const next = record({ run_dir: path.join(dir, 'run-next') });
+    writeInFlight(dir, next);
+    expect(takeInFlight(dir, old)).toBe(false);
+    removeInFlight(dir, old);
+    expect(fs.existsSync(old.run_dir)).toBe(false);
+    expect(readInFlight(dir, old.cwd, old.capability)?.run_dir).toBe(next.run_dir);
   });
 
   it('liveness: a dead pid is dead; a live detached group is alive until it exits', async () => {

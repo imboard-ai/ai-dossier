@@ -18,7 +18,9 @@
  *     live one is waited for (never duplicated), a finished one is consumed
  *     when it ran against the same HEAD; anything else — including a KNOWN
  *     change of the uncommitted state, the capability's declaration or the
- *     batch variables (#1303) — is discarded;
+ *     batch variables (#1303) — is discarded. A run is adopted at most once
+ *     after it finished (#1314): its record goes, so the next attempt launches,
+ *     but a launcher that is still alive keeps the run directory it reads;
  *   - #1303: journals every step of the gate's life when the caller passes a
  *     journal (`gate-launched` … `gate-finished`);
  *   - #1301: inside the engine's tick worker it honours the engine's stop
@@ -58,6 +60,7 @@ import {
   procStartTime,
   readInFlight,
   removeInFlight,
+  takeInFlight,
   writeInFlight,
 } from '@ai-dossier/sched';
 import { CAP_ENVELOPE_FILE_ENV } from './capability';
@@ -387,12 +390,13 @@ function journalTimeout(gate: GateJournal | undefined, record: InFlightCapRun): 
 }
 
 /**
- * Remove a record this process did NOT launch — unless its launcher is still
+ * Remove the record of a run this process did NOT launch, so no later attempt
+ * adopts it again (#1314). Its run directory stays while the launcher is still
  * alive (a live engine while an operator's `sched resume --batch` waited
- * alongside it): that launcher consumes and cleans up its own run.
+ * alongside it): that launcher reads its result from there and cleans it up.
  */
 function releaseAdopted(dir: string, record: InFlightCapRun): void {
-  if (!otherProcessAlive(record.launcher_pid)) removeInFlight(dir, record);
+  removeInFlight(dir, record, { keepRunDir: otherProcessAlive(record.launcher_pid) });
 }
 
 /** Drop a recorded run whose verdict does not apply, saying why. */
@@ -464,7 +468,8 @@ function adoptLive(
 
 /**
  * The adoption half of {@link runTrackedCapRun}: a result when a recorded run
- * for this worktree + capability supplied the verdict, else null (launch fresh).
+ * for this worktree + capability supplied the verdict, else null (the caller
+ * looks at the registry again, then launches).
  */
 function adoptExisting(
   existing: InFlightCapRun,
@@ -482,6 +487,14 @@ function adoptExisting(
       : 'expired';
   if (unusable !== null) {
     discardExisting(existing, unusable, current, opts, notes);
+    return null;
+  }
+  // #1314: taken BEFORE it is read. Of two adopters only one gets it, and a crash
+  // from here on costs a re-run instead of adopting the same run over and over.
+  if (!takeInFlight(opts.inFlightDir, existing)) {
+    notes.push(
+      `finished ${existing.capability} pid ${existing.pid} (started ${existing.started_at}) was already taken by another process`
+    );
     return null;
   }
   notes.push(
@@ -549,10 +562,14 @@ export function runTrackedCapRun(
   const worktree = path.resolve(cwd);
   const dir = opts.inFlightDir;
 
-  const existing = readInFlight(dir, worktree, capabilityId);
-  if (existing !== null) {
+  let existing = readInFlight(dir, worktree, capabilityId);
+  while (existing !== null) {
     const adopted = adoptExisting(existing, worktree, opts, notes);
     if (adopted !== null) return adopted;
+    // #1314: another process may have launched the gate meanwhile. Adopt that
+    // one too; a record that merely could not be deleted is not looked at twice.
+    const next = readInFlight(dir, worktree, capabilityId);
+    existing = next?.run_dir === existing.run_dir ? null : next;
   }
 
   // #1301: once the engine is stopping, no NEW gate starts — the stopping tick

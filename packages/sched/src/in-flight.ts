@@ -13,7 +13,7 @@
  *
  * One JSON file per (worktree, capability) under `<stateDir>/in-flight/`,
  * written BEFORE the launcher starts waiting and removed once the verdict is
- * consumed. The launch/adopt protocol lives in the CLI
+ * consumed, by the launcher or by whoever adopts the run (#1314). The launch/adopt protocol lives in the CLI
  * (`cli/src/cap-run-tracked.ts`: `runTrackedCapRun` / `launchTrackedCapRun`);
  * this module owns the file format, validation, liveness and listing, so
  * `sched status`, the stale-lease alert, the engine's in-tick heartbeat and the
@@ -180,17 +180,37 @@ export function readInFlight(dir: string, cwd: string, capability: string): InFl
   return readRecordFile(recordFile(dir, cwd, capability), dir);
 }
 
-/** Remove the record (and, unless `keepRunDir`, its run directory). Best effort. */
+/**
+ * Take a run out of the registry, keeping its run directory. True for exactly
+ * one caller per record (#1314): false when the record is already gone, names
+ * another run by now, or cannot be deleted.
+ */
+export function takeInFlight(
+  dir: string,
+  record: Pick<InFlightCapRun, 'cwd' | 'capability' | 'run_dir'>
+): boolean {
+  const file = recordFile(dir, record.cwd, record.capability);
+  if (readRecordFile(file, dir)?.run_dir !== path.resolve(record.run_dir)) return false;
+  try {
+    fs.unlinkSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remove the record (and, unless `keepRunDir`, its run directory). Best effort.
+ * A record that names another run stays (#1314): a launcher that comes back
+ * after its run was adopted must not delete the record of the gate that was
+ * launched next, or that gate would be launched twice.
+ */
 export function removeInFlight(
   dir: string,
   record: Pick<InFlightCapRun, 'cwd' | 'capability' | 'run_dir'>,
   opts: { keepRunDir?: boolean } = {}
 ): void {
-  try {
-    fs.rmSync(recordFile(dir, record.cwd, record.capability), { force: true });
-  } catch {
-    // best effort
-  }
+  takeInFlight(dir, record);
   if (opts.keepRunDir) return;
   const runDir = path.resolve(record.run_dir);
   if (

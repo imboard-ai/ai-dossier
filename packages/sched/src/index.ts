@@ -257,6 +257,7 @@ export {
   pidExists,
   readInFlight,
   removeInFlight,
+  takeInFlight,
   waitingOnLiveGate,
   writeInFlight,
 } from './in-flight';
