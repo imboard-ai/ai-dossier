@@ -616,7 +616,7 @@ life to `events.jsonl`:
 |-------|---------|
 | `gate-launched` | started and recorded in `<state>/in-flight/`; `detail` says why a recorded result was not reused, if there was one |
 | `gate-untracked` | started, but the in-flight record could not be written |
-| `gate-adopted` | a gate another engine launched was taken over; `reason` is `live` or `finished` |
+| `gate-adopted` | a gate another engine launched was taken over; `reason` is `live` or `finished`, `detail` names the adopting pid and the run's log directory |
 | `gate-discarded` | such a gate was not used; `reason` is `dead`, `expired`, or `head-`, `tree-`, `capability-` or `context-` followed by `changed` or `unknown` |
 | `gate-finished` | the verdict, in `outcome`: one of `cap run`'s four, or `no-verdict` when the gate died, could not be started (`reason: launch-failed`) or its envelope was not trusted. `detail` says why it did not pass |
 | `gate-timeout` | killed by the scheduler at its own deadline. A capability that hits its manifest `timeout_ms` is a `gate-finished` with `automation-broken` |
@@ -631,7 +631,8 @@ first step without a result. A step is skipped only when the latest lifecycle ev
 worktree and capability, other than `gate-reused`, is a `gate-finished` with `outcome: ok`, for the
 same batch and member, whose gate started under 24 h ago, and all of these are known and unchanged:
 HEAD, the uncommitted state (tracked and untracked files), the capability's manifest entry, and the
-batch variables it runs with. The state must also have been the same before and after the recorded
+batch variables it runs with. A pass that is journaled after a newer run has started (by an engine
+that hung meanwhile) does not count. The state must also have been the same before and after the recorded
 run. Anything else runs the step again, including:
 
 - a member whose fork point cannot be resolved, or that runs in the shared batch worktree;
@@ -648,6 +649,12 @@ gate recorded in `<state>/in-flight/`. Adoption also needs all four parts known 
 since the launch, so after a restart a gate that writes non-ignored files into its own worktree is
 waited for and then run again. A record left by an engine before 0.78.0 carries only HEAD, so only
 HEAD is compared.
+
+A finished gate is adopted once (#1314). Adopting it removes its record, so the next attempt on the
+same state launches the gate (or reuses a recorded pass, as above). Discarding it removes the record
+too, and the same attempt launches the gate. If the process that launched it is still alive, the run
+directory stays, because that process reads its result from there and then deletes it. A `run-*`
+directory that no record names is deleted a day later, when the next gate launches.
 
 ### Blind engine detection (#1300)
 
@@ -1569,6 +1576,8 @@ import {
   ENGINE_SERVICE_STOP_TIMEOUT_SEC,  // #1301: TimeoutStopSec the service installer writes (60 s)
   type RunLoopOptions,   // #1233: runTick (off-thread tick) / heartbeatMs / maxTickHeartbeatMs / shouldHeartbeat
   writeInFlight, readInFlight, removeInFlight, listInFlight, // #1233: <state>/in-flight/ gate registry
+  takeInFlight,          // #1314: take a finished run out of the registry before reading it
+  sweepOrphanRunDirs,    // #1314: delete day-old run directories that no record names
   listOwnInFlight,       // #1301: the gates one engine pid launched or waits on
   inFlightAlive, inFlightFinished, inFlightDir, ensureInFlightDir, describeInFlight,
   waitingOnLiveGate, pidExists, IN_FLIGHT_RUN_FILES, IN_FLIGHT_RUN_DIR_PREFIX,
