@@ -4,10 +4,10 @@ description: 'Merge a batch''s members onto its integration branch, run the batc
 metadata:
   dossier.dossier_schema_version: '1.0.0'
   dossier.title: 'Batch Integrate — Verify N Members Once, Repair What Is Yours, Escalate What Is Not'
-  dossier.version: '1.7.0'
+  dossier.version: '1.8.0'
   dossier.protocol_version: '"1.0"'
   dossier.status: 'Draft'
-  dossier.last_updated: '2026-11-17'
+  dossier.last_updated: '2026-12-11'
   dossier.objective: 'Merge a batch''s members onto its integration branch, run the batch gate (gate.batch when declared) once, repair mechanical failures, escalate semantic ones, never evict on an unreliable signal, run an interaction-only review when every member passed a full-tier review (else the full set plus the risk-floor review), push fixes before ONE foreground gate, refuse to ship unreviewed members, release claims, ship one PR'
   dossier.category: '["development","orchestration"]'
   dossier.tags: '["batch-cycles","integration-branch","parent","verification","handover","conformance","review"]'
@@ -18,8 +18,8 @@ metadata:
   dossier.content_scope: 'self-contained'
   dossier.inputs: '{"optional":[],"required":[{"description":"Batch id","name":"batch","type":"string"},{"description":"Branch every member is based on and lands onto","name":"integration_branch","type":"string"},{"description":"Issue numbers and their member branches","name":"members","type":"array"},{"description":"Absolute path to the parent''s worktree on the integration branch, dependencies installed","name":"worktree","type":"string"}]}'
   dossier.authors: '[{"name":"Yuval Dimnik"}]'
-  dossier.checksum: '{"algorithm":"sha256","hash":"8822e5d52e3ffbaa17cf63ed52ee5882f2743d114b77a04a288ff75170ba95f8"}'
-  dossier.signature: '{"algorithm":"ed25519","covers":"spec-frontmatter+body","key_id":"imboard-ai","public_key":"m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=","signature":"CTy6l0b7MTv+hTz1f3gjFQuhmL9dWQRWqGvbUqhd/jlEUExFkziCu4mwmfdEzlrH3pSwokeMc9+YpNtgILViBQ==","signed_at":"2026-11-17T06:43:25.687Z","signed_by":"Yuval Dimnik <yuval.dimnik@gmail.com>"}'
+  dossier.checksum: '{"algorithm":"sha256","hash":"1953b339f754b6c3523e67626a2a0280f020e85e3aca95c9522bad92beaa774b"}'
+  dossier.signature: '{"algorithm":"ed25519","covers":"spec-frontmatter+body","public_key":"m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=","signature":"lBFfB6mPF+dU6TJwZB/MI61tg6Y7l1zMRZVWuaBsFwtPedtcFDb6oFKS+BtOwsnYPoTal/L47psP590GL2glAA==","signed_at":"2026-12-11T06:39:51.052Z","signed_by":"Yuval Dimnik <yuval.dimnik@gmail.com>"}'
 ---
 
 # Batch Integrate
@@ -192,7 +192,7 @@ Run `imboard-ai/git/review-issue`'s Stage 1 risk-floor tier (`full`: every dimen
 
 ### Step 6: Ship one PR
 
-Re-check Step 0 immediately before opening the PR: **no member with missing review ships.** Open a single PR closing every member issue that survived. **Merge with rebase, never squash** — per-issue commits carry the attribution eviction, revert, and bisect all depend on, and squashing destroys it.
+Re-check Step 0 immediately before opening the PR: **no member with missing review ships.** Open a single PR closing every member issue that survived — **as a draft** (`gh pr create --draft`), marked ready only by ship-issue's Batch Step 3b.5 once CI is green on the combined diff and every repair is pushed (imboard-ai/imboard-monorepo#5499: paid reviewers skip drafts and re-run on every push to a ready PR). A member touching a review-policy file holds the whole batch PR as a draft for the owner. **Merge with rebase, never squash** — per-issue commits carry the attribution eviction, revert, and bisect all depend on, and squashing destroys it.
 
 ### Step 6a: Verify closure and release claims
 
@@ -229,6 +229,7 @@ The PR body should carry a section per member and name every batch-level repair 
 
 When the batch left this dossier's path — the scheduler blocked it, an agent or a human took the integration branch over, or the PR was opened by hand — the recovery is not finished when its PR merges. Two rules, both mandatory:
 
+0. **A hand-opened batch PR opens as a draft too** (`gh pr create --draft`), gets `batch-epic` before anything else, and is marked ready (`gh pr ready <pr>`) only once CI is green and no repair push remains — then apply `auto-merge`. Never mark it ready if any member changes a review-policy file; leave it for the owner and say so on the PR (#5499).
 1. **The PR body carries `Closes #<member>` for every shipped member and `Refs #<anchor>` — never `Closes #<anchor>`.** A GitHub closing keyword on the anchor skips every failure-trail check (a handed-back, evicted, not-planned, or dropped member). The anchor is closed only on positive evidence: by Step 6a, or by the scheduler's own evidence-gated close (ai-dossier#768).
 2. **Run Step 6a after the merge, exactly as the happy path does** — member closure verification with the `batch-close:v1` marker, claim release, then the anchor query. Opening, merging, or rebase-merging the PR yourself does not exempt the recovery from it: Step 6a is the step that verifies and closes the anchor, and skipping it is how an anchor stays open after all its work has shipped.
 
