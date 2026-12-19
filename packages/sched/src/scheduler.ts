@@ -31,6 +31,7 @@ import {
   transitionBatch,
   transitionIssue,
   transitionSlot,
+  UNREVERTED_MEMBER_PREFIX,
   validatedMembersOf,
 } from './state';
 import type { QueueEntry, SchedConfig, SchedState, SlotRole } from './types';
@@ -378,7 +379,7 @@ export function resumeLandedBatch(
   const tailRefusal = tailMembersRefusal(batch, landed);
   if (tailRefusal !== null) {
     throw new SchedNotFoundError(
-      `Batch ${batchId}: the tail would refuse these members again (${tailRefusal}) — the landed members and the integration branch's boundary commits disagree; fix the branch, or \`sched abandon --batch ${batchId}\``
+      `Batch ${batchId}: the tail would refuse these members again (${tailRefusal}) — the landed members and the integration branch's boundary commits disagree; ${tailRefusal.startsWith(UNREVERTED_MEMBER_PREFIX) ? 'remove the evicted code and open the PR by hand' : 'fix the branch'}, or \`sched abandon --batch ${batchId}\``
     );
   }
   const held = slotsForBatch(state, batchId);

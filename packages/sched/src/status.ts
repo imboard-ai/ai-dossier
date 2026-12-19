@@ -37,6 +37,8 @@ import {
   distinctEvictions,
   isLeftoverMemberRun,
   PARKED_MEMBER_STATUSES,
+  UNREVERTED_COMMITS_PREFIX,
+  UNREVERTED_MEMBER_PREFIX,
   validatedMembersOf,
 } from './state';
 import { defaultFsExists, type FsExists, POOL_ARGS_PREFIX, POOL_BIN } from './teardown';
@@ -176,6 +178,9 @@ function landedBlockEvidence(batch: BatchEntry, reason: string): string {
   if (reason === 'tail-dirty-worktree') {
     return `the batch worktree ${batch.worktree ?? '?'} holds uncommitted or post-gate work from the dead tail (its content is also under the \`refs/sched-rescue/batch-${batch.id}-*\` ref, see the \`work-preserved\` journal line) — commit or discard it`;
   }
+  if (reason.startsWith(UNREVERTED_COMMITS_PREFIX)) {
+    return `an evicted member may still have code on the branch — the \`evicted-commits-in-effect\` journal line names the commits; \`git revert\` each in ${batch.worktree ?? 'the batch worktree'}`;
+  }
   return `read the blocked milestone on anchor #${batch.anchor ?? '?'}`;
 }
 
@@ -201,11 +206,20 @@ function landedBlockNote(state: SchedState, batch: BatchEntry): string {
   if (batch.pr !== null) return recordedPrNote(batch);
   const branch = batch.branch ?? '<integration branch>';
   const list = validated.length > 0 ? validated.map((m) => `#${m}`).join(',') : 'none';
+  const byHand = `\`gh pr create --head ${branch} --base ${batch.base_branch}\` by hand (the engine reconciles the batch once it merges)`;
+  // #1310: read from the eviction record, so no change to the branch clears it
+  // and `resume` always refuses.
+  if (reason.startsWith(UNREVERTED_MEMBER_PREFIX)) {
+    return (
+      `; the eviction of #${reason.slice(UNREVERTED_MEMBER_PREFIX.length)} could not be verified, so its code may still be on ${branch} with landed member(s) ${list} — ` +
+      `remove it there, then ${byHand}, or \`ai-dossier sched abandon --batch ${batch.id}\` (requeues them full-cycle); \`resume\` refuses this one`
+    );
+  }
   const evidence = landedBlockEvidence(batch, reason);
   return (
     `; ${evidence}; landed member(s) ${list} are on ${branch} — fix the cause, then ` +
     `\`ai-dossier sched resume --batch ${batch.id}\` (re-runs the gate and the tail over them, #822) ` +
-    `or \`gh pr create --head ${branch} --base ${batch.base_branch}\` by hand (the engine reconciles the batch once it merges), ` +
+    `or ${byHand}, ` +
     `or \`ai-dossier sched abandon --batch ${batch.id}\` (requeues them full-cycle)`
   );
 }

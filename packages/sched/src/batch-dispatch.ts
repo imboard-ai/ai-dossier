@@ -84,11 +84,14 @@ import {
 } from './anchor-close';
 import {
   type BoundaryCommit,
+  commitsStillInEffect,
   hasEarnedFailureEvidence,
   type MemberFootprint,
   type MemberRange,
   memberRanges,
   parseBoundaryCommits,
+  parseReverts,
+  REVERT_LOG_FORMAT,
   SAFE_REF_RE,
   SHA_RE,
 } from './attribution';
@@ -163,6 +166,7 @@ import {
   type DissolveOutcome,
   dissolveBatch,
   evictMembers,
+  expandEvictionGroups,
   handlePrConflict,
   pruneMemberBranches,
   type RecoveryDeps,
@@ -203,6 +207,8 @@ import {
   transitionBatch,
   transitionIssue,
   transitionSlot,
+  UNREVERTED_COMMITS_PREFIX,
+  unrevertedRanges,
   validatedMembersOf,
 } from './state';
 import {
@@ -222,6 +228,7 @@ import type {
   CapabilityGateResult,
   CapOutcome,
   EvictionRecord,
+  FixAttemptRecord,
   IssueStatus,
   JournalEventName,
   MemberDispatchMode,
@@ -2344,7 +2351,7 @@ function spawnTailAgent(
   // #945/#940: a RESPAWN (the previous tail exited unverified) never lands on
   // work it cannot see — preserve first, outside the store lock.
   let resumeNote: string | null = null;
-  let unattributedNote: string | null = null;
+  let membersNote: string | null = null;
   if (pending) {
     const refusal = tailDispatchRefusal(before, pending);
     if (refusal !== null) {
@@ -2373,7 +2380,19 @@ function spawnTailAgent(
       }
       resumeNote = guard.instruction;
     }
-    unattributedNote = unattributedCommitsNote(deps, pending);
+    const branchCheck = checkBranchMembers(deps, pending);
+    if (branchCheck.refusal !== null) {
+      blockBatchForOperator(
+        deps,
+        config,
+        batchId,
+        { reason: branchCheck.refusal, milestonePhase: 'batch-review' },
+        now,
+        result
+      );
+      return;
+    }
+    membersNote = branchCheck.note;
   }
   claimAndSpawn(deps, config, batchId, 'reviewing', now, (state, slot) => {
     const batch = findBatch(state, batchId);
@@ -2407,7 +2426,7 @@ function spawnTailAgent(
         // #887: the repo's detected merge mechanism decides detached vs attached ship.
         mechanism
       ),
-      unattributedNote,
+      membersNote,
       resumeNote,
     ]
       .filter((part) => part !== null)
@@ -2540,7 +2559,7 @@ function spawnReportAgent(
 
 function memberFootprints(deps: BatchDispatchDeps, batch: BatchEntry): MemberFootprint[] {
   if (batch.worktree === null) return [];
-  return batch.ranges.map((range) => {
+  return unrevertedRanges(batch).map((range) => {
     // `range.commits` is persisted state — validate as shas before they
     // become git argv (CWE-88), the same discipline `recovery.ts`'s revert
     // path applies to the identical values (attribution.ts's `SHA_RE` doc).
@@ -2563,54 +2582,245 @@ function memberFootprints(deps: BatchDispatchDeps, batch: BatchEntry): MemberFoo
  * Each member's commits on the integration branch. Commits whose `(#N)` trailer
  * names no member of this batch are left out (#1308): a fix commit that names
  * another issue (the anchor, say) is not a member, and recording it as one
- * makes `tailMembersRefusal` refuse the whole batch.
+ * makes `tailMembersRefusal` refuse the whole batch. Members that left the
+ * batch are left out too (#1310): whether their code is gone is for
+ * `checkBranchMembers` to read from the branch, since a range kept here would
+ * go on refusing after an operator reverted the commit.
  */
-function batchMemberRanges(deps: BatchDispatchDeps, batch: BatchEntry): MemberRange[] {
-  const members = findBatch(deps.store.load(), batch.id)?.members ?? batch.members;
-  return memberRanges(boundaryCommits(deps, batch)).filter((r) => members.includes(r.issue));
+function batchMemberRanges(
+  deps: BatchDispatchDeps,
+  batch: BatchEntry,
+  boundary: readonly BoundaryCommit[] = boundaryCommits(deps, batch) ?? []
+): MemberRange[] {
+  const current = findBatch(deps.store.load(), batch.id) ?? batch;
+  const exited = new Set(current.evictions.map((e) => e.issue));
+  return memberRanges(boundary).filter(
+    (r) => current.members.includes(r.issue) && !exited.has(r.issue)
+  );
 }
-
-/** How many unattributed commits the tail prompt lists by sha. */
-const MAX_LISTED_COMMITS = 20;
 
 /**
- * #1308: the tail derives its own members list from the same trailers and
- * refuses a disagreement, so name the commits whose trailer is no member's
- * (an operator's or a review's fix). A member that left the batch is NOT
- * excused here: its code may still be on the branch, and the tail's own check
- * must see it. Built from shas and numbers only — no commit text reaches the
- * prompt.
+ * The commits the fix agent added on top of `attempt.head` (#1310), oldest
+ * first. Undefined when that cannot be told: the head was never recorded, git
+ * failed, or the agent rewrote history, where the list would name other
+ * members' commits.
  */
-function unattributedCommitsNote(deps: BatchDispatchDeps, batch: BatchEntry): string | null {
-  const members = new Set([...batch.members, ...batch.evictions.map((e) => e.issue)]);
-  const unattributed = boundaryCommits(deps, batch).filter(
-    (c) => c.issue !== null && !members.has(c.issue)
-  );
-  if (unattributed.length === 0) return null;
-  const list = unattributed
-    .slice(0, MAX_LISTED_COMMITS)
-    .map((c) => `${c.sha.slice(0, 12)} (#${c.issue})`)
-    .join(', ');
-  const more =
-    unattributed.length > MAX_LISTED_COMMITS
-      ? ` and ${unattributed.length - MAX_LISTED_COMMITS} more`
-      : '';
-  return (
-    `The subjects of these commits on the batch branch end in the number of an issue that was ` +
-    `never a member of this batch: ${list}${more}. They are not member boundary commits (usually ` +
-    'a fix committed on top). Leave them out when you derive the members list, where they are not ' +
-    'a members-mismatch, and review their changes as part of the combined diff.'
-  );
+function fixAttemptCommits(
+  deps: BatchDispatchDeps,
+  batch: BatchEntry,
+  attempt: FixAttemptRecord
+): string[] | undefined {
+  const { head } = attempt;
+  if (batch.worktree === null || head === undefined || !SHA_RE.test(head)) return undefined;
+  const ancestor = ['merge-base', '--is-ancestor', head, 'HEAD'];
+  if (deps.exec('git', ancestor, batch.worktree) === null) return undefined;
+  const out = deps.exec('git', ['rev-list', '--reverse', `${head}..HEAD`], batch.worktree);
+  return out === null ? undefined : out.split('\n').filter((sha) => SHA_RE.test(sha));
 }
 
-function boundaryCommits(deps: BatchDispatchDeps, batch: BatchEntry): BoundaryCommit[] {
-  if (batch.worktree === null || batch.branch === null) return [];
-  const out = deps.exec(
+/**
+ * The ranges an eviction must revert, re-read from git (#1310): the recorded
+ * ones predate the fix attempts. What an attempt committed counts as its
+ * member's whatever the subjects say. `incomplete` = the evicted members
+ * (`offender` and its eviction group) that may have commits missing here: an
+ * unreadable log, an attempt with unknown commits, or commits a rebase
+ * replaced.
+ */
+function evictionRanges(
+  deps: BatchDispatchDeps,
+  batch: BatchEntry,
+  offender: number
+): { ranges: MemberRange[]; incomplete: number[] } {
+  const evicted = expandEvictionGroups(batch, [offender]);
+  const boundary = boundaryCommits(deps, batch);
+  if (boundary === null) return { ranges: batch.ranges, incomplete: evicted };
+  const onBranch = new Set(boundary.map((c) => c.sha));
+  const fixes = new Map<string, number>();
+  const incomplete = new Set<number>();
+  for (const attempt of batch.fix_attempts) {
+    for (const sha of attempt.commits ?? []) fixes.set(sha, attempt.issue);
+    const known = attempt.commits?.every((sha) => onBranch.has(sha)) === true;
+    if (!known && evicted.includes(attempt.issue)) incomplete.add(attempt.issue);
+  }
+  const ranges = batchMemberRanges(
+    deps,
+    batch,
+    boundary.map((c) => ({ ...c, issue: fixes.get(c.sha) ?? c.issue }))
+  );
+  return { ranges: ranges.length > 0 ? ranges : batch.ranges, incomplete: [...incomplete] };
+}
+
+/** A member that left the batch but has commits on its branch (#1310). */
+interface EvictedOnBranch {
+  issue: number;
+  /** The member's own commits, oldest first. */
+  commits: BoundaryCommit[];
+  /** The commits that may still be its code (`commitsStillInEffect`). Empty = fully reverted. */
+  inEffect: BoundaryCommit[];
+}
+
+/**
+ * What the branch itself says about the members that left the batch (#1310);
+ * null when the log cannot be read. Read from git, not from the eviction
+ * record: a commit can be added after the record was written, and an operator
+ * can revert one by hand.
+ */
+function evictedOnBranch(
+  deps: BatchDispatchDeps,
+  batch: BatchEntry,
+  boundary: readonly BoundaryCommit[]
+): EvictedOnBranch[] | null {
+  const exited = [...new Set(batch.evictions.map((e) => e.issue))].filter((issue) =>
+    boundary.some((c) => c.issue === issue)
+  );
+  if (exited.length === 0) return [];
+  const log = branchLog(deps, batch, REVERT_LOG_FORMAT);
+  if (log === null) return null;
+  const reverts = followRebasedReverts(deps, batch, boundary, parseReverts(log));
+  return exited.map((issue) => ({
+    issue,
+    commits: boundary.filter((c) => c.issue === issue),
+    inEffect: commitsStillInEffect(boundary, issue, reverts),
+  }));
+}
+
+/** The subjects git gives the revert of a commit with this subject. */
+function revertSubjects(subject: string): string[] {
+  const reapplied = /^Revert "(.*)"$/.exec(subject);
+  return [`Revert "${subject}"`, ...(reapplied ? [`Reapply "${reapplied[1]}"`] : [])];
+}
+
+/**
+ * Re-link reverts after a rebase (#1310). A rebase (`handlePrConflict`'s, or
+ * the tail's own) gives a commit and its revert new shas, while the revert's
+ * message still names the old one. Such a revert is linked to the newest
+ * earlier commit that its subject names and whose changed lines it exactly
+ * undoes. One without a match stays unlinked, so its target counts as still in
+ * effect. If that one brings code BACK (a revert of a revert), leaving it out
+ * would hide the code, so nothing is re-linked and the tail refuses.
+ */
+function followRebasedReverts(
+  deps: BatchDispatchDeps,
+  batch: BatchEntry,
+  boundary: readonly BoundaryCommit[],
+  reverts: ReadonlyMap<string, readonly string[]>
+): ReadonlyMap<string, readonly string[]> {
+  const onBranch = new Set(boundary.map((c) => c.sha));
+  /** The changed lines (or their inverse) without positions and blob ids; '' = none or unreadable. */
+  const patch = (sha: string, inverse: boolean): string => {
+    const trees = inverse ? [sha, `${sha}^`] : [`${sha}^`, sha];
+    const flags = ['-p', '--unified=0', '--binary', '--full-index', '--no-renames'];
+    const args = ['diff-tree', ...flags, '--no-ext-diff', '--no-color', ...trees];
+    const out = deps.exec('git', args, batch.worktree ?? undefined) ?? '';
+    return out.replace(/^index .*$/gm, '').replace(/^@@ .*$/gm, '@@');
+  };
+  const linked = new Map(reverts);
+  for (const [i, commit] of boundary.entries()) {
+    const named = reverts.get(commit.sha) ?? [];
+    if (named.every((sha) => onBranch.has(sha))) continue;
+    const undone = named.length === 1 ? patch(commit.sha, true) : '';
+    const target = boundary
+      .slice(0, i)
+      .reverse()
+      .find(
+        (c) =>
+          undone !== '' &&
+          revertSubjects(c.subject).includes(commit.subject) &&
+          patch(c.sha, false) === undone
+      );
+    if (target !== undefined) linked.set(commit.sha, [target.sha]);
+    else if (!/^Revert "(?!Revert "|Reapply ")/.test(commit.subject)) return reverts;
+  }
+  return linked;
+}
+
+/** How many commits one list (tail prompt or journal) names by sha. */
+const MAX_LISTED_COMMITS = 20;
+
+function listCommits(commits: readonly BoundaryCommit[]): string {
+  const list = commits
+    .slice(0, MAX_LISTED_COMMITS)
+    .map((c) => `${c.sha.slice(0, 12)} (${c.issue === null ? 'no trailer' : `#${c.issue}`})`)
+    .join(', ');
+  const more = commits.length - MAX_LISTED_COMMITS;
+  return more > 0 ? `${list} and ${more} more` : list;
+}
+
+/**
+ * The tail's last members check, against the branch itself: refuses when a
+ * member that left the batch may still have code on it (#1310). Otherwise
+ * returns the note for the tail prompt, or null when there is nothing to say.
+ *
+ * The tail derives its own members list from the `(#N)` trailers and refuses a
+ * disagreement, so the note names the commits it must leave out: those whose
+ * trailer is no member's (#1308, an operator's or a review's fix), and those of
+ * evicted members that were fully reverted (#1310). Built from shas and numbers
+ * only — no commit text reaches the prompt.
+ */
+function checkBranchMembers(
+  deps: BatchDispatchDeps,
+  batch: BatchEntry
+): { refusal: string } | { refusal: null; note: string | null } {
+  const boundary = boundaryCommits(deps, batch);
+  const evicted = boundary === null ? null : evictedOnBranch(deps, batch, boundary);
+  if (boundary === null || evicted === null) {
+    // Nothing left the batch: the tail's own check is enough, as before #1310.
+    if (batch.evictions.length === 0) return { refusal: null, note: null };
+    return { refusal: 'members-mismatch:branch-log-unreadable' };
+  }
+  const remaining = evicted.filter((m) => m.inEffect.length > 0);
+  if (remaining.length > 0) {
+    journalEvent(deps, 'unit-failed', unit(batch.id), {
+      reason: 'evicted-commits-in-effect',
+      detail: remaining
+        .map(
+          (m) =>
+            `#${m.issue} left the batch, but these commits have no revert in effect: ${listCommits(m.inEffect)}`
+        )
+        .join('; '),
+    });
+    return {
+      refusal: `${UNREVERTED_COMMITS_PREFIX}${remaining.map((m) => m.issue).join(',')}`,
+    };
+  }
+  const members = new Set([...batch.members, ...batch.evictions.map((e) => e.issue)]);
+  const unattributed = boundary.filter((c) => c.issue !== null && !members.has(c.issue));
+  const notes: string[] = [];
+  if (unattributed.length > 0) {
+    notes.push(
+      `The subjects of these commits on the batch branch end in the number of an issue that was ` +
+        `never a member of this batch: ${listCommits(unattributed)}. They are not member boundary ` +
+        'commits (usually a fix committed on top). Leave them out when you derive the members ' +
+        'list, where they are not a members-mismatch, and review their changes as part of the ' +
+        'combined diff.'
+    );
+  }
+  if (evicted.length > 0) {
+    notes.push(
+      `These commits belong to members evicted from this batch ` +
+        `(${evicted.map((m) => `#${m.issue}`).join(', ')}): ` +
+        `${listCommits(evicted.flatMap((m) => m.commits))}. Later commits on this branch revert ` +
+        'every one of them, so none of their code ships. Leave them out when you derive the ' +
+        'members list, where they are not a members-mismatch.'
+    );
+  }
+  return { refusal: null, note: notes.length > 0 ? notes.join('\n\n') : null };
+}
+
+/** The batch's own commits, oldest first; null when the log cannot be read. */
+function boundaryCommits(deps: BatchDispatchDeps, batch: BatchEntry): BoundaryCommit[] | null {
+  const log = branchLog(deps, batch, '%H%x09%s');
+  return log === null ? null : parseBoundaryCommits(log);
+}
+
+/** `git log` over the batch's own commits, oldest first; null when it cannot be read. */
+function branchLog(deps: BatchDispatchDeps, batch: BatchEntry, format: string): string | null {
+  if (batch.worktree === null || batch.branch === null) return null;
+  return deps.exec(
     'git',
-    ['log', '--reverse', '--format=%H%x09%s', `origin/${batch.base_branch}..${batch.branch}`],
+    ['log', '--reverse', `--format=${format}`, `origin/${batch.base_branch}..${batch.branch}`],
     batch.worktree
   );
-  return parseBoundaryCommits(out);
 }
 
 /**
@@ -2708,6 +2918,7 @@ function runValidate(
   }
 
   const offender = outcome.offenders[0];
+  const head = deps.exec('git', ['rev-parse', 'HEAD'], batch.worktree)?.trim();
   const { state: fixing, dispatch: fixDispatch } = beginFixAttempt(
     attributed,
     batchId,
@@ -2715,7 +2926,12 @@ function runValidate(
     rDeps,
     // #707: `dispatch` is the batch's own (profile-resolved) dispatch — the
     // fix agent rides the same family the members ran on.
-    { config, tests: outcome.attributed.get(offender) ?? [], dispatch }
+    {
+      config,
+      tests: outcome.attributed.get(offender) ?? [],
+      dispatch,
+      ...(head !== undefined && SHA_RE.test(head) ? { head } : {}),
+    }
   );
   deps.store.withLock((s) => ({
     state: applyBatchAndIssues(s, fixing, batchId, [], batch.members),
@@ -2746,7 +2962,7 @@ function runValidate(
       // — a spawn failure never dispatched anything, so resolve it `red`
       // (pure, no I/O — safe inside this lock) rather than leaving the state
       // claiming an attempt is in flight forever.
-      const resolved = resolveFixAttempt(s, batchId, offender, 'red', rDeps).state;
+      const resolved = resolveFixAttempt(s, batchId, offender, 'red', rDeps, []).state;
       return releaseSlot(resolved, batchId, now);
     }
     const patch = {
@@ -2771,14 +2987,17 @@ function evictOffender(
   now: Date,
   result: BatchTickResult
 ): void {
-  const state = deps.store.load();
-  const batch = findBatch(state, batchId);
-  if (!batch) return;
+  const loaded = deps.store.load();
+  const recorded = findBatch(loaded, batchId);
+  if (!recorded) return;
+  const { ranges, incomplete } = evictionRanges(deps, recorded, offender);
+  const state = patchBatch(loaded, batchId, { ranges }, now);
+  const batch = findBatch(state, batchId) ?? recorded;
   const rDeps = recoveryDeps(deps, config, batch, now);
   const outcome = evictMembers(
     state,
     batchId,
-    { issues: [offender], reason: 'suite-red-after-fix', attribution, ranges: batch.ranges },
+    { issues: [offender], reason: 'suite-red-after-fix', attribution, ranges, incomplete },
     rDeps
   );
   deps.store.withLock((s) => ({
@@ -4740,6 +4959,7 @@ function reconcileFixSlot(
 
   deps.store.withLock((s) => ({ state: releaseSlot(s, batchId, now), result: undefined }));
 
+  const fixCommits = fixAttemptCommits(deps, batch, offenderRecord);
   const suite = safeSuite(deps, batch, batch.worktree);
   const rDeps = recoveryDeps(deps, config, batch, now);
   const { state: resolved } = resolveFixAttempt(
@@ -4747,7 +4967,8 @@ function reconcileFixSlot(
     batchId,
     offenderRecord.issue,
     suite.ok ? 'green' : 'red',
-    rDeps
+    rDeps,
+    fixCommits
   );
   deps.store.withLock((s) => ({
     state: applyBatchAndIssues(s, resolved, batchId, []),
@@ -7581,7 +7802,8 @@ export function runBatchTick(
             batch.id,
             offenderRecord.issue,
             'red',
-            rDeps
+            rDeps,
+            fixAttemptCommits(deps, b, offenderRecord)
           );
           deps.store.withLock((s) => ({
             state: applyBatchAndIssues(s, resolved, batch.id, []),

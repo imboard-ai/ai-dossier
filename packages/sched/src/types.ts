@@ -279,6 +279,13 @@ export interface EvictionRecord {
   kind?: MemberExitKind;
   /** #810: the member branch holding its un-landed work (see `FailureEvidence.branch`). */
   branch?: string | null;
+  /**
+   * #1310: the member's code may still be on the integration branch, so the
+   * tail must not ship it: it had landed but no commit of its was found, or
+   * what its fix attempt committed could not be read. Written by
+   * `evictMembers` only; absent on older records.
+   */
+  unreverted?: boolean;
   at: string;
 }
 
@@ -288,6 +295,14 @@ export interface FixAttemptRecord {
   tier: ModelTier;
   /** `dispatched` while the fix agent runs; then the suite's verdict for that member. */
   outcome: 'dispatched' | 'green' | 'red';
+  /** #1310: the branch head when the fix agent was dispatched; absent when it could not be read. */
+  head?: string;
+  /**
+   * #1310: what the fix agent committed, oldest first, whatever the subjects
+   * say. An eviction reverts these with the member. Absent = not known (an
+   * older engine's record, an unreadable log, or rewritten history).
+   */
+  commits?: string[];
   at: string;
 }
 
@@ -719,9 +734,11 @@ export interface BatchEntry {
   run_id: string | null;
   /**
    * Each member's commit range on the batch branch (#523 AC2), recomputed from
-   * `git log` after every member completes (`attribution.ts`'s `memberRanges`).
-   * The direct input `evictMembers`' `EvictionInput.ranges` expects — kept on
-   * the batch so eviction never needs a live worktree to re-derive it.
+   * `git log` after every member completes and before every aggregate-suite
+   * eviction (`attribution.ts`'s `memberRanges`). Members that left the batch
+   * are not in it (#1310); state from an older engine may still name one. The
+   * direct input `evictMembers`' `EvictionInput.ranges` expects, and the
+   * fallback when the log cannot be read.
    */
   ranges: MemberRange[];
   /**

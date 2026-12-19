@@ -6483,6 +6483,7 @@ describe("#832: tailMembersRefusal — the tail's members check, made before any
   const batchWith = (ranges: number[]) =>
     ({
       ranges: ranges.map((issue) => ({ issue, from: 'a', to: 'a', commits: ['a'], indices: [0] })),
+      evictions: [],
     }) as unknown as Parameters<typeof tailMembersRefusal>[0];
 
   it('nothing landed is refused outright', () => {
@@ -6787,6 +6788,462 @@ describe('#1308: `sched resume --batch` re-runs an unreadable batch gate', () =>
     expect(findBatch(h.state(), id)?.blocked_reason).toBeNull();
     expect(tailMemberLists(h, 1340)).toEqual(['1341,1342']);
   }, 60_000);
+});
+
+describe('#1310: an evicted member does not stop the survivors, unless its code may still be on the branch', () => {
+  const GREEN: SuiteResult = { ok: true, failing: [] };
+  const UNREADABLE: SuiteResult = { ok: false, failing: [], readable: false, detail: 'no report' };
+  const redOn = (issue: number): SuiteResult => {
+    const file = `f-${issue}.txt`;
+    return { ok: false, failing: [{ file, name: 'breaks', id: `${file}::breaks` }] };
+  };
+
+  function commitOn(worktree: string, file: string, subject: string): string {
+    fs.writeFileSync(path.join(worktree, file), `${subject}\n`);
+    gitAt(['add', file], worktree);
+    gitAt(['commit', '-m', subject], worktree);
+    return gitAt(['rev-parse', 'HEAD'], worktree).trim();
+  }
+
+  /**
+   * `size` members land, then the gate is red on one (the last, unless
+   * `opts.offenderIndex`), its fix attempt fails and it is evicted.
+   * `opts.fixAgent` is what the fix agent does in the worktree. `steps[n]` runs
+   * during the n-th suite run: 0 = the gate, 1 = after the fix attempt, 2 = the
+   * re-run after the eviction. Every later run returns `gate.next`.
+   */
+  function evictingBatch(
+    id: string,
+    anchor: number,
+    afterEviction: SuiteResult,
+    steps: Record<number, (worktree: string) => void> = {},
+    opts: {
+      size?: number;
+      offenderIndex?: number;
+      fixAgent?: (worktree: string) => void;
+    } = {}
+  ) {
+    const members = Array.from({ length: opts.size ?? 4 }, (_, i) => anchor + 1 + i);
+    const offender = members[opts.offenderIndex ?? members.length - 1];
+    const gate: { next: SuiteResult } = { next: GREEN };
+    const prompts: string[] = [];
+    let runs = 0;
+    let gateWorktree = '';
+    const h = batchHarness(scratchRepo(), ['--mode=batch', '--commit-file=f-{issue}.txt'], {
+      maxSlots: 1,
+      suite: (worktree) => {
+        const run = runs++;
+        gateWorktree = worktree;
+        steps[run]?.(worktree);
+        if (run < 2) return redOn(offender);
+        return run === 2 ? afterEviction : gate.next;
+      },
+    });
+    const real = h.deps.spawnDeps;
+    h.deps.spawnDeps = {
+      ...real,
+      spawn: (cmd, prompt, ...rest) => {
+        prompts.push(prompt);
+        // The only spawn between the first gate run and the second one.
+        if (runs === 1) opts.fixAgent?.(gateWorktree);
+        return real.spawn(cmd, prompt, ...rest);
+      },
+    };
+    h.enqueue(
+      members.map((issue, i) => ({
+        issue,
+        mode: 'slot' as const,
+        batch: id,
+        tier: 'mid' as const,
+        ...(i === 0 ? { anchor } : {}),
+      }))
+    );
+    return {
+      h,
+      gate,
+      prompts,
+      members,
+      offender,
+      survivors: members.filter((m) => m !== offender),
+      batch: () => findBatch(h.state(), id) as BatchEntry,
+      settle: () =>
+        tickUntil(h, id, (b) => b.status === 'awaiting-merge' || b.status === 'blocked', 40),
+      resume: () =>
+        h.store.withLock((state) => {
+          const r = resumeLandedBatch(state, id);
+          return { state: r.state, result: r };
+        }),
+    };
+  }
+
+  it('AC1: evicted below the threshold, green gate → the tail runs over the survivors', async () => {
+    const t = evictingBatch('b-1310-green', 13100, GREEN);
+    await t.settle();
+
+    const batch = t.batch();
+    expect(batch.blocked_reason).toBeNull();
+    expect(batch.status).toBe('awaiting-merge');
+    expect(tailMemberLists(t.h, 13100)).toEqual([t.survivors.join(',')]);
+    expect(batch.ranges.map((r) => r.issue)).toEqual(t.survivors);
+    expect(batch.evictions).toMatchObject([{ issue: t.offender, unreverted: false }]);
+    // The tail derives members from the same subjects, so it is told which to leave out.
+    const reverted = batch.evictions[0].reverted_commits;
+    expect(reverted).toHaveLength(1);
+    expect(t.prompts.at(-1)).toContain(
+      `members evicted from this batch (#${t.offender}): ${reverted[0].slice(0, 12)} (#${t.offender}).`
+    );
+  }, 90_000);
+
+  it('AC2: evicted below the threshold, unreadable gate → `sched resume --batch` re-runs it and ships the survivors', async () => {
+    const t = evictingBatch('b-1310-unreadable', 13110, UNREADABLE);
+    t.gate.next = UNREADABLE;
+    await t.settle();
+    expect(t.batch().blocked_reason).toBe('suite-unreadable');
+
+    t.gate.next = GREEN;
+    expect(t.resume()).toMatchObject({ landed: t.survivors, pending: [] });
+    await t.settle();
+    expect(t.batch().blocked_reason).toBeNull();
+    expect(tailMemberLists(t.h, 13110)).toEqual([t.survivors.join(',')]);
+  }, 90_000);
+
+  it('a range an older engine left behind is ignored, but one with an unreverted commit still refuses', async () => {
+    const t = evictingBatch('b-1310-stale', 13120, UNREADABLE);
+    t.gate.next = UNREADABLE;
+    await t.settle();
+    const { reverted_commits: commits } = t.batch().evictions[0];
+    const setStaleRange = (shas: string[]) =>
+      t.h.store.withLock((state) => {
+        const batch = findBatch(state, 'b-1310-stale') as BatchEntry;
+        const ranges = [
+          ...batch.ranges.filter((r) => r.issue !== t.offender),
+          {
+            issue: t.offender,
+            from: shas[0],
+            to: shas[shas.length - 1],
+            commits: shas,
+            positions: shas.map((_, i) => 3 + i),
+          },
+        ];
+        // Exactly what an older engine wrote: no `unreverted` on the record.
+        const evictions = batch.evictions.map(({ unreverted: _unreverted, ...rest }) => rest);
+        return {
+          state: patchBatch(state, 'b-1310-stale', { ranges, evictions }, new Date()),
+          result: undefined,
+        };
+      });
+
+    setStaleRange([...commits, 'b'.repeat(40)]);
+    expect(() => t.resume()).toThrow(
+      new RegExp(`members-mismatch:unlanded-boundary-commit-${t.offender}`)
+    );
+
+    setStaleRange(commits);
+    t.gate.next = GREEN;
+    expect(t.resume().landed).toEqual(t.survivors);
+    await t.settle();
+    expect(tailMemberLists(t.h, 13120)).toEqual([t.survivors.join(',')]);
+  }, 90_000);
+
+  it.each([
+    ['the member trailer', 'fix: try again (#13133)'],
+    ['no trailer', 'fix: try again'],
+    ['another number', 'fix: try again (#13130)'],
+  ])(
+    "the failed fix attempt's commit is reverted with a middle member (%s)",
+    async (_, subject) => {
+      const t = evictingBatch(
+        'b-1310-fix',
+        13130,
+        GREEN,
+        {},
+        {
+          offenderIndex: 2,
+          fixAgent: (worktree) => void commitOn(worktree, 'attempt.txt', subject),
+        }
+      );
+      await t.settle();
+
+      const batch = t.batch();
+      expect(batch.blocked_reason).toBeNull();
+      expect(batch.evictions[0].reverted_commits).toHaveLength(2);
+      const files = gitAt(['ls-tree', '--name-only', 'HEAD'], batch.worktree as string).split('\n');
+      expect(files).not.toContain('attempt.txt');
+      expect(files).not.toContain('f-13133.txt');
+      expect(files).toContain('f-13134.txt');
+      expect(tailMemberLists(t.h, 13130)).toEqual([t.survivors.join(',')]);
+    },
+    90_000
+  );
+
+  it('a group partner is evicted with the commit its own earlier fix made', async () => {
+    const id = 'b-1310-partner';
+    const anchor = 13230;
+    const [first, partner, offender, last] = [1, 2, 3, 4].map((n) => anchor + n);
+    let runs = 0;
+    let worktree = '';
+    const h = batchHarness(scratchRepo(), ['--mode=batch', '--commit-file=f-{issue}.txt'], {
+      maxSlots: 1,
+      suite: (wt) => {
+        worktree = wt;
+        const run = runs++;
+        // Admitted during the first gate: lands after the partner's fix.
+        if (run === 0) h.enqueue([{ issue: anchor + 9, mode: 'slot', batch: id, tier: 'mid' }]);
+        return [redOn(partner), GREEN, redOn(offender), redOn(offender)][run] ?? GREEN;
+      },
+    });
+    h.config.dissolve_policy = { fraction: 0.5, min_evictions_before_dissolve: 3 };
+    const real = h.deps.spawnDeps;
+    h.deps.spawnDeps = {
+      ...real,
+      spawn: (...args) => {
+        if (runs === 1 && !fs.existsSync(path.join(worktree, 'partner-fix.txt'))) {
+          commitOn(worktree, 'partner-fix.txt', 'fix: repair the partner');
+        }
+        return real.spawn(...args);
+      },
+    };
+    h.enqueue(
+      [first, partner, offender, last].map((issue, i) => ({
+        issue,
+        mode: 'slot' as const,
+        batch: id,
+        tier: 'mid' as const,
+        ...(i === 0 ? { anchor } : {}),
+      }))
+    );
+    h.store.withLock((state) => ({
+      state: patchBatch(state, id, { eviction_groups: [[partner, offender]] }, new Date()),
+      result: undefined,
+    }));
+    await tickUntil(h, id, (b) => b.status === 'awaiting-merge' || b.status === 'blocked', 60);
+
+    const batch = findBatch(h.state(), id) as BatchEntry;
+    expect(batch.evictions.map((e) => e.issue).sort()).toEqual([partner, offender]);
+    expect(batch.blocked_reason).toBeNull();
+    const files = gitAt(['ls-tree', '--name-only', 'HEAD'], worktree).split('\n');
+    expect(files).not.toContain('partner-fix.txt');
+    expect(files).toContain(`f-${last}.txt`);
+  }, 90_000);
+
+  it("a fix agent's own revert of the member does not bring its code back", async () => {
+    const t = evictingBatch(
+      'b-1310-agent-revert',
+      13240,
+      GREEN,
+      {},
+      {
+        offenderIndex: 1,
+        fixAgent: (worktree) => {
+          const own = gitAt(['log', '--format=%H', '--grep=13242', '-n1'], worktree).trim();
+          gitAt(['revert', '--no-edit', own], worktree);
+          commitOn(worktree, 'f-13242.txt', 'fix: redo it (#13242)');
+        },
+      }
+    );
+    await t.settle();
+
+    const batch = t.batch();
+    expect(batch.blocked_reason).toBeNull();
+    const files = gitAt(['ls-tree', '--name-only', 'HEAD'], batch.worktree as string).split('\n');
+    expect(files).not.toContain('f-13242.txt');
+    expect(tailMemberLists(t.h, 13240)).toEqual([t.survivors.join(',')]);
+  }, 90_000);
+
+  it('a fix agent that rewrote history leaves the eviction unverified, which refuses the tail', async () => {
+    const t = evictingBatch(
+      'b-1310-rewrite',
+      13190,
+      GREEN,
+      {},
+      { fixAgent: (worktree) => void gitAt(['commit', '--amend', '-m', 'oops'], worktree) }
+    );
+    await t.settle();
+
+    expect(t.batch().blocked_reason).toMatch(/^members-mismatch:unreverted-member-13194$/);
+    expect(tailMemberLists(t.h, 13190)).toEqual([]);
+    expect(() => t.resume()).toThrow(/remove the evicted code and open the PR by hand/);
+  }, 90_000);
+
+  it('a rebase that replaces every sha does not hide that the member was reverted', async () => {
+    // A survivor's edit right beside the evicted one changes the revert's context lines.
+    const lines = (third: string, fifth: string) => `1\n2\n${third}\n4\n${fifth}\n6\n`;
+    const edit = (worktree: string, text: string, subject: string) => {
+      fs.writeFileSync(path.join(worktree, 'shared.txt'), text);
+      gitAt(['add', 'shared.txt'], worktree);
+      gitAt(['commit', '-m', subject], worktree);
+    };
+    const t = evictingBatch('b-1310-rebase', 13200, UNREADABLE, {
+      0: (worktree) => {
+        edit(worktree, lines('3', '5'), 'feat: shared (#13201)');
+        edit(worktree, lines('evicted', '5'), 'feat: third line (#13204)');
+        edit(worktree, lines('evicted', 'kept'), 'feat: fifth line (#13201)');
+      },
+    });
+    t.gate.next = UNREADABLE;
+    await t.settle();
+    const worktree = t.batch().worktree as string;
+    const rebase = () => {
+      gitAt(['checkout', '-q', '--detach', 'origin/main'], worktree);
+      commitOn(worktree, 'base.txt', 'base moved');
+      gitAt(['push', '-q', 'origin', 'HEAD:main'], worktree);
+      gitAt(['checkout', '-q', t.batch().branch as string], worktree);
+      gitAt(['rebase', '-q', 'origin/main'], worktree);
+    };
+    rebase();
+
+    t.gate.next = GREEN;
+    t.resume();
+    await t.settle();
+    expect(t.batch().blocked_reason).toBeNull();
+    expect(tailMemberLists(t.h, 13200)).toEqual([t.survivors.join(',')]);
+  }, 90_000);
+
+  it('a rebased branch where the evicted commit came back still refuses', async () => {
+    const t = evictingBatch('b-1310-rebase-back', 13210, UNREADABLE);
+    t.gate.next = UNREADABLE;
+    await t.settle();
+    const worktree = t.batch().worktree as string;
+    gitAt(['revert', '--no-edit', 'HEAD'], worktree); // the revert itself is undone
+    gitAt(['rebase', '-q', '--force-rebase', 'origin/main'], worktree);
+
+    t.gate.next = GREEN;
+    t.resume();
+    await t.settle();
+    expect(t.batch().blocked_reason).toBe('members-mismatch:unreverted-commits-13214');
+  }, 90_000);
+
+  it.each([
+    ['all of it', 'b-1310-merged', ['f-13254.txt', 'extra.txt']],
+    ['one file of it', 'b-1310-merged-part', ['extra.txt']],
+  ])(
+    'evicted work merged on its own (%s) is not deleted by the conflict rebase',
+    async (_, id, merged) => {
+      const t = evictingBatch(id, 13250, GREEN, {
+        0: (worktree) => {
+          fs.writeFileSync(path.join(worktree, 'extra.txt'), 'extra\n');
+          gitAt(['add', 'extra.txt'], worktree);
+          gitAt(['commit', '--amend', '--no-edit'], worktree);
+        },
+      });
+      await t.settle();
+      const batch = t.batch();
+      expect(batch.status).toBe('awaiting-merge');
+      const worktree = batch.worktree as string;
+      const branch = batch.branch as string;
+      const tip = gitAt(['rev-parse', branch], worktree).trim();
+      const pushed = gitAt(['ls-remote', 'origin', branch], worktree);
+
+      const own = gitAt(['log', '--format=%H', '--grep=^feat.*13254', '-n1'], worktree).trim();
+      gitAt(['checkout', '-q', '--detach', 'origin/main'], worktree);
+      gitAt(['checkout', own, '--', ...merged], worktree);
+      gitAt(['commit', '-m', 'feat: merged on its own (#13254)'], worktree);
+      gitAt(['push', '-q', 'origin', 'HEAD:main'], worktree);
+      gitAt(['checkout', '-q', branch], worktree);
+      fs.writeFileSync(
+        path.join(t.h.truthDir, `${batch.pr}.pr.json`),
+        JSON.stringify({ state: 'OPEN', mergedAt: null, mergeable: 'CONFLICTING', blocked: false })
+      );
+      t.h.tick();
+
+      expect(t.batch().status).toBe('blocked');
+      expect(t.batch().blocked_reason).toContain('rebase-changed-batch-diff');
+      expect(gitAt(['rev-parse', branch], worktree).trim()).toBe(tip);
+      expect(gitAt(['ls-remote', 'origin', branch], worktree)).toBe(pushed);
+    },
+    90_000
+  );
+
+  it('a branch log that cannot be read refuses instead of looking clean', async () => {
+    const t = evictingBatch('b-1310-nolog', 13220, UNREADABLE);
+    t.gate.next = UNREADABLE;
+    await t.settle();
+
+    failBatchExec(t.h, (file, args) => file === 'git' && args[0] === 'log');
+    t.gate.next = GREEN;
+    t.resume();
+    await t.settle();
+    expect(t.batch().blocked_reason).toBe('members-mismatch:branch-log-unreadable');
+    expect(tailMemberLists(t.h, 13220)).toEqual([]);
+  }, 90_000);
+
+  it('AC3: an evicted member with a commit that was not reverted refuses the tail, until it is reverted', async () => {
+    const t = evictingBatch('b-1310-left', 13140, GREEN, {
+      2: (worktree) => commitOn(worktree, 'late.txt', 'fix: late push (#13144)'),
+    });
+    await t.settle();
+
+    expect(t.batch().blocked_reason).toBe('members-mismatch:unreverted-commits-13144');
+    expect(tailMemberLists(t.h, 13140)).toEqual([]);
+
+    gitAt(['revert', '--no-edit', 'HEAD'], t.batch().worktree as string);
+    t.resume();
+    await t.settle();
+    expect(t.batch().blocked_reason).toBeNull();
+    expect(tailMemberLists(t.h, 13140)).toEqual([t.survivors.join(',')]);
+  }, 90_000);
+
+  it('AC3: a commit without a trailer next to the evicted member refuses the tail', async () => {
+    const t = evictingBatch('b-1310-wip', 13150, GREEN, {
+      0: (worktree) => commitOn(worktree, 'wip.txt', 'wip(review): fixes'),
+    });
+    await t.settle();
+
+    expect(t.batch().blocked_reason).toBe('members-mismatch:unreverted-commits-13154');
+    expect(tailMemberLists(t.h, 13150)).toEqual([]);
+  }, 90_000);
+
+  it('a member that lands after the eviction does not bring the evicted range back', async () => {
+    const id = 'b-1310-late';
+    const t = evictingBatch(id, 13160, GREEN, {
+      2: () => t.h.enqueue([{ issue: 13169, mode: 'slot', batch: id, tier: 'mid' }]),
+    });
+    await t.settle();
+
+    const batch = t.batch();
+    expect(batch.blocked_reason).toBeNull();
+    expect(batch.ranges.map((r) => r.issue)).toEqual([...t.survivors, 13169]);
+    expect(tailMemberLists(t.h, 13160)).toEqual([[...t.survivors, 13169].join(',')]);
+  }, 90_000);
+
+  it('a late commit that a later landing saw can still be cleared by reverting it', async () => {
+    const id = 'b-1310-late-commit';
+    const t = evictingBatch(id, 13180, GREEN, {
+      2: (worktree) => {
+        commitOn(worktree, 'late.txt', 'fix: late push (#13184)');
+        t.h.enqueue([{ issue: 13189, mode: 'slot', batch: id, tier: 'mid' }]);
+      },
+    });
+    await t.settle();
+    expect(t.batch().blocked_reason).toBe('members-mismatch:unreverted-commits-13184');
+
+    const worktree = t.batch().worktree as string;
+    const late = gitAt(['log', '--format=%H', '--grep=late push'], worktree).trim();
+    gitAt(['revert', '--no-edit', late], worktree);
+    t.resume();
+    await t.settle();
+    expect(t.batch().blocked_reason).toBeNull();
+    expect(tailMemberLists(t.h, 13180)).toEqual([[...t.survivors, 13189].join(',')]);
+  }, 90_000);
+
+  it('a batch preserved past the threshold tells the tail about its evicted commits too', async () => {
+    const id = 'b-1310-partial';
+    const t = evictingBatch(id, 13170, GREEN, {}, { size: 3 });
+    t.h.config.max_slots = 3;
+    // No member branch left on origin: the evicted members requeue full-cycle,
+    // which takes the two extra slots.
+    failBatchExec(t.h, (file, args) => file === 'git' && args[0] === 'ls-remote');
+    t.h.store.withLock((state) => ({
+      state: patchBatch(state, id, { eviction_groups: [[13172, 13173]] }, new Date()),
+      result: undefined,
+    }));
+    await t.settle();
+
+    expect(t.batch()).toMatchObject({ blocked_reason: null, members: [13171] });
+    const note = 'members evicted from this batch (#13172, #13173)';
+    expect(t.prompts.filter((p) => p.includes(note))).toHaveLength(1);
+    expect(tailMemberLists(t.h, 13170)).toEqual(['13171']);
+  }, 90_000);
 });
 
 describe('#822 item 5: a member that runs the WRONG PROCEDURE is re-prompted once, then evicted', () => {

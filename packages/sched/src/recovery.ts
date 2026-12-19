@@ -39,8 +39,11 @@ import {
   type MemberFootprint,
   type MemberRange,
   offendersOf,
+  parseReverts,
+  REVERT_LOG_FORMAT,
   SAFE_REF_RE,
   SHA_RE,
+  undoneCommits,
 } from './attribution';
 import { type BisectOutcome, runAttributionBisect } from './bisect';
 import {
@@ -68,6 +71,7 @@ import {
   recordedMemberBranch,
   requeueMember,
   transitionBatch,
+  unrevertedRanges,
   validatedMembersOf,
 } from './state';
 import {
@@ -460,7 +464,13 @@ export function beginFixAttempt(
   batchId: string,
   issue: number,
   deps: RecoveryDeps,
-  opts: { config?: SchedConfig; tests?: readonly FailingTest[]; dispatch?: ResolvedDispatch } = {}
+  opts: {
+    config?: SchedConfig;
+    tests?: readonly FailingTest[];
+    dispatch?: ResolvedDispatch;
+    /** #1310: the branch head the fix agent starts from. */
+    head?: string;
+  } = {}
 ): { state: SchedState; dispatch: FixDispatch | null } {
   const now = clock(deps);
   const batch = batchOrThrow(state, batchId);
@@ -505,7 +515,13 @@ export function beginFixAttempt(
     ),
   };
 
-  const record: FixAttemptRecord = { issue, tier, outcome: 'dispatched', at: now.toISOString() };
+  const record: FixAttemptRecord = {
+    issue,
+    tier,
+    outcome: 'dispatched',
+    ...(opts.head !== undefined ? { head: opts.head } : {}),
+    at: now.toISOString(),
+  };
   let next = state;
   if (batch.status !== 'fixing') {
     next = transitionBatch(next, batchId, 'fixing', {}, now);
@@ -535,7 +551,9 @@ export function resolveFixAttempt(
   batchId: string,
   issue: number,
   outcome: 'green' | 'red',
-  deps: RecoveryDeps
+  deps: RecoveryDeps,
+  /** #1310: what the fix agent committed; omit when it cannot be read. */
+  commits?: readonly string[]
 ): { state: SchedState } {
   const now = clock(deps);
   const batch = batchOrThrow(state, batchId);
@@ -546,7 +564,9 @@ export function resolveFixAttempt(
   const fixAttempts =
     idx === -1
       ? batch.fix_attempts
-      : batch.fix_attempts.map((a, i) => (i === idx ? { ...a, outcome } : a));
+      : batch.fix_attempts.map((a, i) =>
+          i === idx ? { ...a, outcome, ...(commits ? { commits: [...commits] } : {}) } : a
+        );
 
   let next = patchBatch(state, batchId, { fix_attempts: fixAttempts }, now);
   if (batch.status === 'fixing') {
@@ -690,6 +710,11 @@ export interface EvictionInput {
   attribution: AttributionMethod;
   /** Each member's commits on the batch branch (from `memberRanges`). */
   ranges: readonly MemberRange[];
+  /**
+   * #1310: members whose `ranges` may miss commits. Their eviction is recorded
+   * `unreverted` and the tail refuses, whatever was reverted.
+   */
+  incomplete?: readonly number[];
   /** Failing tests per member, for the requeue evidence. */
   failingByMember?: ReadonlyMap<number, FailingTest[]>;
 }
@@ -849,8 +874,17 @@ export function evictMembers(
 
   // Reverts land as commits before any state is persisted, so a crash between
   // the two would re-revert on the next run — and a double revert re-applies
-  // the broken change. Skip what the branch already carries.
-  const history = deps.exec('git', ['log', '--format=%B', '-n', '500'], deps.repoDir) ?? '';
+  // the broken change. Skip what the branch already undoes. Read before each
+  // revert (#1310): the list can hold a revert the fix agent made, and undoing
+  // that one brings back a commit that looked undone until then.
+  const alreadyUndone = (sha: string): boolean => {
+    const log = deps.exec(
+      'git',
+      ['log', `--format=${REVERT_LOG_FORMAT}`, '-n', '500'],
+      deps.repoDir
+    );
+    return undoneCommits(parseReverts(log ?? '')).has(sha);
+  };
 
   for (const sha of ordered) {
     const owner = input.ranges.find((r) => r.commits.includes(sha));
@@ -860,7 +894,7 @@ export function evictMembers(
         revertedByMember.set(owner.issue, [...(revertedByMember.get(owner.issue) ?? []), sha]);
       }
     };
-    if (history.includes(`This reverts commit ${sha}`)) {
+    if (alreadyUndone(sha)) {
       record();
       continue;
     }
@@ -930,6 +964,8 @@ export function evictMembers(
     }
     const tests = input.failingByMember?.get(issue) ?? [];
     const memberCommits = revertedByMember.get(issue) ?? [];
+    // Read before the park/requeue below moves the entry off `validated`.
+    const hadLanded = validatedMembersOf(state, batch).includes(issue);
     const evidence: FailureEvidence = {
       batch: batchId,
       reason: input.reason,
@@ -962,6 +998,8 @@ export function evictMembers(
       reverted_commits: memberCommits,
       group: targets.filter((t) => t !== issue),
       ...(park.parked ? { kind: 'evicted' as const, branch } : {}),
+      unreverted:
+        input.incomplete?.includes(issue) === true || (hadLanded && memberCommits.length === 0),
       at: now.toISOString(),
     });
     journal(
@@ -986,6 +1024,10 @@ export function evictMembers(
   // filtered the duplicates, so `duplicate` is normally empty here.
   const { evictions, duplicate } = appendEvictions(batch, records);
   next = patchBatch(next, batchId, { evictions }, now);
+  // #1310: a fully reverted member has nothing left on the branch, so its range
+  // goes too. Left behind, it makes `tailMembersRefusal` refuse the survivors
+  // and lets `memberFootprints` blame a later red suite on an evicted member.
+  next = patchBatch(next, batchId, { ranges: unrevertedRanges(batchOrThrow(next, batchId)) }, now);
   for (const dup of duplicate) {
     journal(
       deps,
@@ -1927,12 +1969,27 @@ export function handlePrConflict(
   if (git(deps, ['fetch', 'origin', '--', base], batchId, now) === null) {
     return bailToHalves(next, 'fetch-failed');
   }
+  // #1310: when an evicted member's work (or part of it) reached the base on its
+  // own, the rebase drops that part of its commit as already applied but keeps
+  // the whole revert, and the batch PR would then delete merged work. Seen as a
+  // batch that changes different lines than it did before.
+  const netChange = (): string | null =>
+    git(deps, ['diff', '--numstat', '--no-renames', 'FETCH_HEAD...HEAD'], batchId, now);
+  const hasReverts = batch.evictions.some((e) => (e.reverted_commits ?? []).length > 0);
+  const tip = hasReverts ? git(deps, ['rev-parse', 'HEAD'], batchId, now)?.trim() : undefined;
+  const before = hasReverts ? netChange() : null;
   // Rebase the commit just fetched rather than trusting an old remote-tracking
   // ref left behind by a prior scheduler tick.
   if (git(deps, ['rebase', 'FETCH_HEAD'], batchId, now) === null) {
     // Never leave the worktree mid-rebase.
     git(deps, ['rebase', '--abort'], batchId, now);
     return bailToHalves(next, 'rebase-conflict');
+  }
+  if (hasReverts && (before === null || netChange() !== before)) {
+    if (tip !== undefined && SHA_RE.test(tip)) {
+      git(deps, ['reset', '--hard', tip], batchId, now);
+    }
+    return bailToHalves(next, 'rebase-changed-batch-diff');
   }
   journal(deps, unitEvent('batch-rebased', `batch:${batchId}`, { detail: base }), now);
 
