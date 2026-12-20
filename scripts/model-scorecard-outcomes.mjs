@@ -14,7 +14,7 @@ function exactTarget(value) {
   );
 }
 
-function referenceIsSafe(value) {
+export function referenceIsSafe(value) {
   if (typeof value !== 'string' || !/^[a-z\d_./:@#%+-]{1,500}$/i.test(value)) return false;
   if (value.startsWith('https://')) {
     try {
@@ -33,6 +33,13 @@ function referenceIsSafe(value) {
       .split('/')
       .every((part) => part && part !== '..' && part !== '.')
   );
+}
+
+export function observationTime(value) {
+  const ms = typeof value === 'string' && UTC_TIME.test(value) ? Date.parse(value) : NaN;
+  const iso = Number.isFinite(ms) ? new Date(ms).toISOString() : '';
+  // Date.parse normalizes calendar overflow. Compare the supplied date too.
+  return iso && iso.slice(0, 19) === value.slice(0, 19) ? iso : null;
 }
 
 function keyOf({ repo, issue, run }, mergeSha) {
@@ -83,11 +90,8 @@ export function parseOutcomeEvidence(value) {
     ) {
       fail('target');
     }
-    const ms =
-      typeof observedAt === 'string' && UTC_TIME.test(observedAt) ? Date.parse(observedAt) : NaN;
-    const iso = Number.isFinite(ms) ? new Date(ms).toISOString() : '';
-    // Date.parse normalizes calendar overflow. Compare the supplied date too.
-    if (!iso || iso.slice(0, 19) !== observedAt.slice(0, 19)) fail('observedAt');
+    const iso = observationTime(observedAt);
+    if (!iso) fail('observedAt');
     if (!referenceIsSafe(proofRef)) fail('proofRef');
     return { ...identity, stage, status, target, observedAt: iso, proofRef };
   });

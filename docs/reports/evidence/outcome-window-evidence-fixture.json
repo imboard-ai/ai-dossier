@@ -1,0 +1,108 @@
+{
+  "targets": [
+    {
+      "repo": "example/pilot",
+      "issue": 1,
+      "run": "r-1-fixture",
+      "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "releaseTarget": "@example/cli@1.2.3"
+    },
+    {
+      "repo": "example/pilot",
+      "issue": 2,
+      "run": "r-2-fixture",
+      "mergeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "releaseTarget": "cccccccccccccccccccccccccccccccccccccccc"
+    }
+  ],
+  "observations": [
+    {
+      "repo": "example/pilot",
+      "issue": 1,
+      "run": "r-1-fixture",
+      "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stage": "merge",
+      "status": "verified",
+      "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "observedAt": "2026-12-01T23:45:00Z",
+      "proofRef": "synthetic/pilot/release-checks#merge-cli"
+    },
+    {
+      "repo": "example/pilot",
+      "issue": 1,
+      "run": "r-1-fixture",
+      "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stage": "release",
+      "status": "verified",
+      "target": "@example/cli@1.2.3",
+      "observedAt": "2026-12-02T00:00:00Z",
+      "proofRef": "synthetic/pilot/release-checks#release-cli"
+    },
+    {
+      "repo": "example/pilot",
+      "issue": 1,
+      "run": "r-1-fixture",
+      "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stage": "downstream",
+      "status": "verified",
+      "target": "@example/cli@1.2.3",
+      "observedAt": "2026-12-02T04:00:00Z",
+      "proofRef": "synthetic/pilot/release-checks#clean-codex-discovery"
+    },
+    {
+      "repo": "example/pilot",
+      "issue": 1,
+      "run": "r-1-fixture",
+      "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stage": "downstream",
+      "status": "failed",
+      "target": "@example/cli@1.2.2",
+      "observedAt": "2026-12-02T05:00:00Z",
+      "proofRef": "synthetic/pilot/release-checks#stale-cli"
+    },
+    {
+      "repo": "example/pilot",
+      "issue": 1,
+      "run": "r-1-fixture",
+      "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stage": "downstream",
+      "status": "failed",
+      "target": "@example/cli@1.2.3",
+      "observedAt": "2026-12-04T05:00:00Z",
+      "proofRef": "synthetic/pilot/release-checks#late-cli-check"
+    },
+    {
+      "repo": "example/pilot",
+      "issue": 2,
+      "run": "r-2-fixture",
+      "mergeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stage": "merge",
+      "status": "verified",
+      "target": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "observedAt": "2026-12-01T23:45:00Z",
+      "proofRef": "synthetic/pilot/release-checks#merge-product"
+    },
+    {
+      "repo": "example/pilot",
+      "issue": 2,
+      "run": "r-2-fixture",
+      "mergeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stage": "release",
+      "status": "verified",
+      "target": "cccccccccccccccccccccccccccccccccccccccc",
+      "observedAt": "2026-12-02T00:00:00Z",
+      "proofRef": "synthetic/pilot/release-checks#release-product"
+    },
+    {
+      "repo": "example/pilot",
+      "issue": 2,
+      "run": "r-2-fixture",
+      "mergeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stage": "release",
+      "status": "verified",
+      "target": "cccccccccccccccccccccccccccccccccccccccc",
+      "observedAt": "2026-12-02T00:45:00Z",
+      "proofRef": "synthetic/pilot/release-checks#reverify-product"
+    }
+  ]
+}
