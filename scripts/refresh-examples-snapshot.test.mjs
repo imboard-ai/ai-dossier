@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 
 import {
   buildPrBody,
@@ -415,5 +417,74 @@ describe('main GITHUB_OUTPUT (dirs output, #751)', () => {
     });
 
     expect(existsSync(outputFile)).toBe(false);
+  });
+});
+
+describe('scheduled refresh PR selection (#566)', () => {
+  function runRefreshPr({ previousLookup = false, open = false } = {}) {
+    const workflow = parse(
+      readFileSync(new URL('../.github/workflows/test-examples.yml', import.meta.url), 'utf8')
+    );
+    const step = workflow.jobs['refresh-examples-snapshot'].steps.find(
+      ({ name }) => name === 'Open or update the refresh PR'
+    );
+    let command = step.run.replace(/\$\{\{ steps\.refresh\.outputs\.\w+ \}\}/g, 'fixture');
+    if (previousLookup) {
+      command = command.replace(
+        /^EXISTING_PR=.*$/m,
+        'EXISTING_PR=$(gh pr view "$BRANCH" --json number --jq .number)'
+      );
+    }
+
+    // The fixture has a previously merged PR (#41), and may have an open one
+    // (#42). A branch lookup still returns a number when only #41 exists.
+    const fixture = `
+git() { return 0; }
+gh() {
+  case "$*" in
+    'pr view fixture-branch --json number --jq .number') printf '%s\\n' 41 ;;
+    'pr list --head fixture-branch --state open --json number --jq .[0].number')
+      if [[ "$OPEN_PR" == yes ]]; then printf '%s\\n' 42; fi ;;
+    'pr edit 41 --body-file fixture') printf '%s\\n' 'edited merged PR' ;;
+    'pr edit 42 --body-file fixture') printf '%s\\n' 'edited open PR' ;;
+    'pr create --title fixture --body-file fixture --base main --head fixture-branch')
+      printf '%s\\n' 'created PR' ;;
+    *) printf '%s\\n' 'unexpected gh arguments' >&2; return 97 ;;
+  esac
+}
+`;
+    const root = mkdtempSync(join(tmpdir(), 'refresh-examples-pr-'));
+    const output = join(root, 'stdout');
+    try {
+      // Redirect to a fixture file. The test also runs in sandboxes that deny
+      // Node's subprocess pipes.
+      execFileSync(
+        '/bin/bash',
+        ['--noprofile', '--norc', '-e', '-c', `exec > "$OUTPUT"\n${fixture}\n${command}`],
+        {
+          cwd: root,
+          env: {
+            BRANCH: 'fixture-branch',
+            OPEN_PR: open ? 'yes' : 'no',
+            OUTPUT: output,
+            PATH: '/nonexistent',
+          },
+          stdio: ['ignore', 'ignore', 'inherit'],
+          timeout: 5_000,
+        }
+      );
+      return readFileSync(output, 'utf8');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it('creates a new PR when the branch has only a merged PR', () => {
+    expect(runRefreshPr({ previousLookup: true })).toContain('edited merged PR');
+    expect(runRefreshPr()).toBe('created PR\n');
+  });
+
+  it('updates the open PR when the branch already has one', () => {
+    expect(runRefreshPr({ open: true })).toBe('edited open PR\nUpdated PR #42\n');
   });
 });
