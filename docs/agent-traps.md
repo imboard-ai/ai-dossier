@@ -1,9 +1,9 @@
 # Agent Traps
 
-Grep-first symptom → trap → fix index. `plan-issue` reads this file in full and greps it
-for terms from the issue title and affected paths before planning (Step 4.5); `report-issue`
-appends a row here when a run required a CI fix or surfaced a trap a future agent should
-search for first.
+Use the [planning lookup in AGENTS.md](../AGENTS.md#before-planning-an-issue)
+to find relevant symptom → trap → fix rows. `plan-issue` searches by symptom
+and affected paths. `report-issue` appends a row when a run required a CI fix
+or surfaced a trap a future agent should search for first.
 
 ## Repo and CI traps
 
