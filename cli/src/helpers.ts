@@ -561,28 +561,29 @@ export interface AgentExitError {
  */
 export async function runVerification(
   file: string,
-  options: VerificationOptions
+  options: VerificationOptions,
+  report = console.log
 ): Promise<VerificationResult> {
   const results: VerificationResult = { passed: true, stages: [] };
 
-  console.log('🔐 Running Multi-Stage Verification Pipeline...\n');
+  report('🔐 Running Multi-Stage Verification Pipeline...\n');
 
   // Stage 1: Integrity Check (checksum + signature)
   if (!options.skipChecksum && !options.skipAllChecks) {
-    console.log('📊 Stage 1: Integrity Check (checksum + signature)');
-    const passed = await verifyDossierModule(file, { verbose: false });
+    report('📊 Stage 1: Integrity Check (checksum + signature)');
+    const passed = await verifyDossierModule(file, { verbose: false, report });
     if (passed) {
-      console.log('   ✅ PASSED: Checksum and signature valid\n');
+      report('   ✅ PASSED: Checksum and signature valid\n');
       results.stages.push({ stage: 1, name: 'Integrity', passed: true });
     } else {
-      console.log('   ❌ FAILED: Verification failed');
-      console.log(`   Run "ai-dossier verify ${file}" for details\n`);
+      report('   ❌ FAILED: Verification failed');
+      report(`   Run "ai-dossier verify ${file}" for details\n`);
       results.passed = false;
       results.stages.push({ stage: 1, name: 'Integrity', passed: false });
       return results;
     }
   } else {
-    console.log('⚠️  Stage 1: SKIPPED - Integrity check\n');
+    report('⚠️  Stage 1: SKIPPED - Integrity check\n');
     results.stages.push({ stage: 1, name: 'Integrity', skipped: true });
   }
 

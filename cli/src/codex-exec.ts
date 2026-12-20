@@ -112,11 +112,15 @@ function interrupted(signal: NodeJS.Signals): ExecOutcome {
   };
 }
 
-export async function runHeadlessCodex(args: string[], verifiedFile: string): Promise<ExecOutcome> {
+export async function runHeadlessCodex(
+  args: string[],
+  verifiedFile: string,
+  env: NodeJS.ProcessEnv
+): Promise<ExecOutcome> {
   // Hand the verified file directly to stdin. Raw stderr can contain credentials.
   const stdin = fs.openSync(verifiedFile, 'r');
   try {
-    const child = spawn('codex', args, { stdio: [stdin, 'pipe', 'ignore'] });
+    const child = spawn('codex', args, { stdio: [stdin, 'pipe', 'ignore'], env });
     return await new Promise<ExecOutcome>((resolve) => {
       const chunks: Buffer[] = [];
       let bytes = 0;

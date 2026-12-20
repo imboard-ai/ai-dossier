@@ -34,43 +34,11 @@ import { colors } from './color';
 import { convertGitHubBlobToRaw } from './github-url';
 import { checksumFailureGuidance, signatureFailureGuidance } from './verify-guidance';
 
-// ============================================================================
-// Terminal colors
-// ============================================================================
-
-function log(message: string, color: keyof typeof colors = 'reset'): void {
-  console.log(`${colors[color]}${message}${colors.reset}`);
-}
-
-function error(message: string): void {
-  log(`\u274C ${message}`, 'red');
-}
-
-function success(message: string): void {
-  log(`\u2705 ${message}`, 'green');
-}
-
-function warning(message: string): void {
-  log(`\u26A0\uFE0F  ${message}`, 'yellow');
-}
-
-function info(message: string): void {
-  log(`\u2139\uFE0F  ${message}`, 'cyan');
-}
-
-/** Print indented guidance lines under a failure. */
-function printGuidance(lines: string[]): void {
-  console.log('');
-  for (const line of lines) console.log(line ? `   ${line}` : '');
-  console.log('');
-}
-
-// ============================================================================
-// Options
-// ============================================================================
+type Reporter = (...args: unknown[]) => void;
 
 export interface VerifyOptions {
   verbose: boolean;
+  report?: Reporter;
 }
 
 // ============================================================================
@@ -210,7 +178,7 @@ const MAX_SUGGESTED_IDENTIFIER_LENGTH = 64;
  * hands back anything it cannot interpret, and printing that inside quotes would
  * splice attacker-chosen text into the command.
  */
-function printTrustHint(signature: DossierFrontmatter['signature']): void {
+function printTrustHint(signature: DossierFrontmatter['signature'], report: Reporter): void {
   // Suggest exactly the key `findTrustedIdentifier` will look up, or the command
   // would appear to succeed and change nothing: the KMS key ARN for a KMS
   // signature, the public key otherwise. Normalized to the canonical raw-key
@@ -222,7 +190,7 @@ function printTrustHint(signature: DossierFrontmatter['signature']): void {
     : signature?.public_key && normalizePublicKey(signature.public_key);
 
   if (!publicKey || !(isSupportedPublicKey(publicKey) || isKmsKeyIdentifier(publicKey))) {
-    console.log(
+    report(
       `\n   ${colors.cyan}This signature carries no key in a form that can be trusted.${colors.reset}\n`
     );
     return;
@@ -237,10 +205,8 @@ function printTrustHint(signature: DossierFrontmatter['signature']): void {
       .replace(/[^a-z0-9._-]/g, '')
       .slice(0, MAX_SUGGESTED_IDENTIFIER_LENGTH) || 'unknown-signer';
 
-  console.log(`\n   ${colors.cyan}To trust this signer, run:${colors.reset}`);
-  console.log(
-    `   ${colors.bright}ai-dossier keys add "${publicKey}" "${identifier}"${colors.reset}\n`
-  );
+  report(`\n   ${colors.cyan}To trust this signer, run:${colors.reset}`);
+  report(`   ${colors.bright}ai-dossier keys add "${publicKey}" "${identifier}"${colors.reset}\n`);
 }
 
 // ============================================================================
@@ -248,6 +214,18 @@ function printTrustHint(signature: DossierFrontmatter['signature']): void {
 // ============================================================================
 
 export async function verifyDossier(input: string, options: VerifyOptions): Promise<boolean> {
+  const report = options.report ?? console.log;
+  const log = (message: string, color: keyof typeof colors = 'reset') =>
+    report(`${colors[color]}${message}${colors.reset}`);
+  const error = (message: string) => log(`❌ ${message}`, 'red');
+  const success = (message: string) => log(`✅ ${message}`, 'green');
+  const warning = (message: string) => log(`⚠️  ${message}`, 'yellow');
+  const info = (message: string) => log(`ℹ️  ${message}`, 'cyan');
+  const printGuidance = (lines: string[]) => {
+    report('');
+    for (const line of lines) report(line ? `   ${line}` : '');
+    report('');
+  };
   try {
     log(`\n${colors.bright}\uD83D\uDD10 Dossier Verification Tool${colors.reset}\n`);
 
@@ -271,21 +249,21 @@ export async function verifyDossier(input: string, options: VerifyOptions): Prom
     success(`Parsed: ${frontmatter.title} v${frontmatter.version}`);
 
     if (options.verbose) {
-      console.log(`\n${colors.bright}Dossier Metadata:${colors.reset}`);
-      console.log(`  Title: ${frontmatter.title}`);
-      console.log(`  Version: ${frontmatter.version}`);
-      console.log(`  Risk Level: ${frontmatter.risk_level ?? 'not specified'}`);
+      report(`\n${colors.bright}Dossier Metadata:${colors.reset}`);
+      report(`  Title: ${frontmatter.title}`);
+      report(`  Version: ${frontmatter.version}`);
+      report(`  Risk Level: ${frontmatter.risk_level ?? 'not specified'}`);
     }
 
     // Verify checksum (using core directly)
-    console.log(`\n${colors.bright}\uD83D\uDCCA Integrity Check:${colors.reset}`);
+    report(`\n${colors.bright}\uD83D\uDCCA Integrity Check:${colors.reset}`);
     const integrityResult = verifyIntegrity(body, frontmatter.checksum?.hash);
     const checksumPassed = integrityResult.status === 'valid';
 
     if (checksumPassed) {
       success('Checksum VALID - content has not been tampered with');
       if (options.verbose) {
-        console.log(`   Hash: ${integrityResult.actualHash}`);
+        report(`   Hash: ${integrityResult.actualHash}`);
       }
     } else {
       error(
@@ -303,7 +281,7 @@ export async function verifyDossier(input: string, options: VerifyOptions): Prom
     }
 
     // Verify signature
-    console.log(`\n${colors.bright}\uD83D\uDD0F Authenticity Check:${colors.reset}`);
+    report(`\n${colors.bright}\uD83D\uDD0F Authenticity Check:${colors.reset}`);
     const signatureResult = await checkSignature(parsed);
 
     if (signatureResult.present) {
@@ -312,13 +290,13 @@ export async function verifyDossier(input: string, options: VerifyOptions): Prom
       } else if (signatureResult.verified && !signatureResult.trusted) {
         warning(signatureResult.message);
         if (frontmatter.signature?.signed_by) {
-          console.log(`   Signed by: ${frontmatter.signature.signed_by}`);
+          report(`   Signed by: ${frontmatter.signature.signed_by}`);
         }
-        printTrustHint(frontmatter.signature);
+        printTrustHint(frontmatter.signature, report);
       } else {
         warning(signatureResult.message);
         if (frontmatter.signature?.signed_by) {
-          console.log(`   Signed by: ${frontmatter.signature.signed_by}`);
+          report(`   Signed by: ${frontmatter.signature.signed_by}`);
         }
         printGuidance(
           signatureFailureGuidance({
@@ -334,7 +312,7 @@ export async function verifyDossier(input: string, options: VerifyOptions): Prom
     }
 
     // Assess risk (using core function)
-    console.log(`\n${colors.bright}\uD83D\uDD34 Risk Assessment:${colors.reset}`);
+    report(`\n${colors.bright}\uD83D\uDD34 Risk Assessment:${colors.reset}`);
     const checksumStatus: ChecksumStatus = { passed: checksumPassed };
     const signatureStatus: SignatureStatus = {
       present: signatureResult.present,
@@ -357,28 +335,28 @@ export async function verifyDossier(input: string, options: VerifyOptions): Prom
     log(`   Risk Level: ${risk.level.toUpperCase()}`, riskColors[risk.level] || 'reset');
 
     if (risk.issues.length > 0) {
-      console.log(`\n   Issues Found:`);
+      report(`\n   Issues Found:`);
       risk.issues.forEach((issue) => {
-        console.log(`   - ${issue}`);
+        report(`   - ${issue}`);
       });
     }
 
     // Recommendation
-    console.log(`\n${colors.bright}Recommendation:${colors.reset}`, risk.recommendation);
+    report(`\n${colors.bright}Recommendation:${colors.reset}`, risk.recommendation);
 
     if (risk.recommendation === 'BLOCK') {
       error('\nDO NOT EXECUTE this dossier');
-      console.log('   Security verification failed.');
-      console.log('   This dossier may have been tampered with or is from an untrusted source.\n');
+      report('   Security verification failed.');
+      report('   This dossier may have been tampered with or is from an untrusted source.\n');
       return false;
     } else if (risk.level === 'medium' || risk.level === 'high') {
       warning('\nProceed with CAUTION');
-      console.log('   Review the dossier code before executing.');
-      console.log('   Consider the risk level and your trust in the source.\n');
+      report('   Review the dossier code before executing.');
+      report('   Consider the risk level and your trust in the source.\n');
       return true;
     } else {
       success('\nSafe to execute');
-      console.log('   Dossier passed security verification.\n');
+      report('   Dossier passed security verification.\n');
       return true;
     }
   } catch (err) {

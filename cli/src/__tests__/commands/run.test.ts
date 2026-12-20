@@ -1,6 +1,6 @@
 import { type SpawnSyncReturns, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as cacheResolver from '../../cache-resolver';
 import { registerRunCommand } from '../../commands/run';
 import * as config from '../../config';
@@ -29,6 +29,8 @@ const spawnResult = (status: number | null, stdout?: string): SpawnSyncReturns<s
 
 describe('run command', () => {
   beforeEach(() => {
+    vi.stubEnv('CODEX_THREAD_ID', undefined);
+    vi.stubEnv('AI_DOSSIER_CODEX_CHILD', undefined);
     vi.clearAllMocks();
     vi.mocked(spawnSync).mockReset();
     vi.mocked(registryClient.parseNameVersion).mockImplementation(parseNameVersionImpl);
@@ -68,6 +70,8 @@ describe('run command', () => {
     mockedFs.unlinkSync.mockReturnValue(undefined);
     mockedFs.rmdirSync.mockReturnValue(undefined);
   });
+
+  afterEach(() => vi.unstubAllEnvs());
 
   it('should run a local dossier file', async () => {
     mockedFs.existsSync.mockReturnValue(true);
