@@ -2,13 +2,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseDossierContent } from '@ai-dossier/core';
-import type { Command } from 'commander';
+import { type Command, InvalidArgumentError } from 'commander';
 import {
   parseMaxAgeOption,
   readCachedContent,
   resolveCachedVersion,
   writeCachedContent,
 } from '../cache-resolver';
+import {
+  checkCodexSkillDestination,
+  codexSkillsDir,
+  validateCodexSkillSource,
+  validateCodexSkillVersion,
+  writeCodexSkill,
+} from '../codex-skill';
 import { multiRegistryGetContent, multiRegistryList } from '../multi-registry';
 import {
   isDossierFrontmatter,
@@ -33,13 +40,14 @@ import {
 } from '../skill-sync';
 
 /** Valid values for --for. Anything else is rejected up front. */
-const VALID_TARGETS = new Set<SyncTarget>(['claude', 'opencode', 'both']);
+const VALID_TARGETS = new Set<SyncTarget>(['claude', 'opencode', 'both', 'codex']);
 
 interface InstallCtx {
   skillsDir: string;
   targets: ReturnType<typeof resolveTargets>;
   fresh?: boolean;
   maxAge?: string;
+  force?: boolean;
 }
 
 interface InstallResult {
@@ -54,7 +62,7 @@ interface InstallResult {
 }
 
 /**
- * Fetch one dossier and write it as a skill (claude and/or opencode copy), recording its
+ * Fetch one dossier and write it to the selected skill targets, recording its
  * registry path in `SOURCE_SIDECAR` beside it. Throws on any failure; callers decide how
  * to report it.
  */
@@ -66,23 +74,23 @@ async function installOne(
   const skillName = dossierName.split('/').pop() ?? dossierName;
   const skillDir = path.join(ctx.skillsDir, skillName);
   const skillFile = path.join(skillDir, 'SKILL.md');
-  let resolvedVersion = version;
+  // Versionless installs resolve through the TTL'd cache.
+  const resolvedVersion =
+    version ||
+    (
+      await resolveCachedVersion(dossierName, {
+        fresh: ctx.fresh,
+        maxAgeSeconds: parseMaxAgeOption(ctx.maxAge),
+      })
+    ).version;
 
-  // For versionless installs: resolve which version to use via the TTL'd resolver.
-  if (!version) {
-    const maxAgeSeconds = parseMaxAgeOption(ctx.maxAge);
-    const resolved = await resolveCachedVersion(dossierName, {
-      fresh: ctx.fresh,
-      maxAgeSeconds,
-    });
-    resolvedVersion = resolved.version;
-  }
+  if (ctx.targets.writeCodex) validateCodexSkillVersion(resolvedVersion);
 
   let content: string | null = null;
   let fromCache = false;
 
   if (!ctx.fresh) {
-    const cached = readCachedContent(dossierName, resolvedVersion as string);
+    const cached = readCachedContent(dossierName, resolvedVersion);
     if (cached !== null) {
       content = cached;
       fromCache = true;
@@ -97,13 +105,13 @@ async function installOne(
     content = fetchedContent.content;
     // Write to cache so future installs hit it.
     if (!ctx.fresh) {
-      writeCachedContent(dossierName, resolvedVersion as string, content, fetchedContent._registry);
+      writeCachedContent(dossierName, resolvedVersion, content, fetchedContent._registry);
     }
   }
 
-  // Write the primary claude skill. Always true today; the flag exists so
-  // future flows (e.g. opencode-only refreshes via sync-skills) can opt out.
-  if (ctx.targets.writeClaude) {
+  if (ctx.targets.writeCodex) {
+    writeCodexSkill(ctx.skillsDir, dossierName, resolvedVersion, content, ctx.force);
+  } else if (ctx.targets.writeClaude) {
     fs.mkdirSync(skillDir, { recursive: true });
     // Emit YAML frontmatter so the runtime can read `name`/`description`: a legacy
     // dossier is re-serialized, a spec-shaped one copied as is. The signed payload
@@ -308,7 +316,7 @@ function describeDrift(
 export function registerInstallSkillCommand(program: Command): void {
   program
     .command('install-skill')
-    .description('Install a registry dossier as a Claude Code skill')
+    .description('Install a registry dossier as an agent skill')
     .argument('[name]', 'Dossier name to install (use name@version for specific version)')
     .option('--force', 'Overwrite if skill already exists')
     .option('--fresh', 'Skip cache, fetch fresh from registry')
@@ -329,7 +337,13 @@ export function registerInstallSkillCommand(program: Command): void {
     .option('--remove <skill>', 'Remove an installed skill')
     .option(
       '--for <target>',
-      'Install targets: claude | opencode | both (default: claude + auto-detect opencode)'
+      'Install targets: claude | opencode | both | codex (default: claude + auto-detect opencode)',
+      (target: string, previous?: string) => {
+        if (previous !== undefined && target !== previous) {
+          throw new InvalidArgumentError('Choose one --for target per install.');
+        }
+        return target;
+      }
     )
     .option('--json', 'Output as JSON')
     .action(
@@ -348,16 +362,30 @@ export function registerInstallSkillCommand(program: Command): void {
           json?: boolean;
         }
       ) => {
-        const skillsDir = path.join(os.homedir(), '.claude', 'skills');
-
         // Validate --for early — surfaces typos before any I/O.
-        if (options.for && !VALID_TARGETS.has(options.for as SyncTarget)) {
+        if (options.for !== undefined && !VALID_TARGETS.has(options.for as SyncTarget)) {
           console.error(
-            `\n❌ Invalid --for value: ${options.for}. Must be one of: claude, opencode, both\n`
+            `\n❌ Invalid --for value: ${options.for}. Must be one of: claude, opencode, both, codex\n`
           );
           process.exit(1);
         }
         const targets = resolveTargets(options.for as SyncTarget | undefined);
+
+        if (
+          targets.writeCodex &&
+          (options.all || options.outdated || options.list || options.remove || options.owner)
+        ) {
+          const message =
+            '--for codex supports installing one named skill. It cannot be combined with --all, --outdated, --list, --remove or --owner.';
+          if (options.json)
+            console.log(JSON.stringify({ success: false, error: message }, null, 2));
+          else console.error(`\n❌ ${message}\n`);
+          process.exit(1);
+        }
+
+        const skillsDir = targets.writeCodex
+          ? codexSkillsDir()
+          : path.join(os.homedir(), '.claude', 'skills');
 
         if (options.list) {
           const installedAll = readInstalledSkills(skillsDir).filter(
@@ -491,7 +519,7 @@ export function registerInstallSkillCommand(program: Command): void {
         // which is precisely what made the dangerous case dangerous. A DIFFERENT dossier
         // occupying the directory (two registry paths sharing a basename) still stops,
         // and now says which one it is instead of just "already installed".
-        if (fs.existsSync(skillFile)) {
+        if (!targets.writeCodex && fs.existsSync(skillFile)) {
           const collision = checkSkillCollision(skillFile, dossierName);
           if (collision.collides && !options.force) {
             console.error(
@@ -507,11 +535,17 @@ export function registerInstallSkillCommand(program: Command): void {
         }
 
         try {
+          if (targets.writeCodex) {
+            validateCodexSkillSource(dossierName);
+            if (version !== null) validateCodexSkillVersion(version);
+            checkCodexSkillDestination(skillsDir, dossierName, options.force);
+          }
           const r = await installOne(dossierName, version ?? undefined, {
             skillsDir,
             targets,
             fresh: options.fresh,
             maxAge: options.maxAge,
+            force: options.force,
           });
           const { fileSize, summary, opencode: opencodeResult } = r;
           const resolvedVersion = r.version;

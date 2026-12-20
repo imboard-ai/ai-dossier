@@ -9,7 +9,7 @@
  * frontmatter. The signed source in `~/.claude/skills/` is never touched.
  *
  * This module owns:
- *   - target resolution from the `--for` flag (claude / opencode / both)
+ *   - target resolution from the `--for` flag (claude / opencode / both / codex)
  *   - detecting when a source is already YAML (already loadable, no wrapper needed)
  *   - wrapper generation (with `allowedTools` for delegating skills)
  *   - idempotent write / remove of wrappers
@@ -22,11 +22,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseDossierContent } from '@ai-dossier/core';
 
-export type SyncTarget = 'claude' | 'opencode' | 'both';
+export type SyncTarget = 'claude' | 'opencode' | 'both' | 'codex';
 
 export interface ResolvedTargets {
   writeClaude: boolean;
   writeOpencode: boolean;
+  writeCodex: boolean;
 }
 
 /** ~/.claude/skills — the primary install location, read by both Claude Code and opencode. */
@@ -49,13 +50,15 @@ export function opencodeConfigExists(): boolean {
  * - undefined  → claude + auto-detect opencode
  * - 'claude'   → claude only (even if opencode is present)
  * - 'opencode' → opencode only (rare; still installs to claude for the source)
- * - 'both'     → both, regardless of opencode-dir presence
+ * - 'both'     → Claude + OpenCode, regardless of opencode-dir presence
+ * - 'codex'    → Codex only
  */
 export function resolveTargets(forOpt: SyncTarget | undefined): ResolvedTargets {
-  if (forOpt === 'claude') return { writeClaude: true, writeOpencode: false };
-  if (forOpt === 'both') return { writeClaude: true, writeOpencode: true };
-  if (forOpt === 'opencode') return { writeClaude: true, writeOpencode: true };
-  return { writeClaude: true, writeOpencode: opencodeConfigExists() };
+  if (forOpt === 'codex') return { writeClaude: false, writeOpencode: false, writeCodex: true };
+  if (forOpt === 'claude') return { writeClaude: true, writeOpencode: false, writeCodex: false };
+  if (forOpt === 'both') return { writeClaude: true, writeOpencode: true, writeCodex: false };
+  if (forOpt === 'opencode') return { writeClaude: true, writeOpencode: true, writeCodex: false };
+  return { writeClaude: true, writeOpencode: opencodeConfigExists(), writeCodex: false };
 }
 
 /** True if the raw content starts with `---dossier` (needs wrapping for opencode). */
