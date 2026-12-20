@@ -58,3 +58,6 @@ updates it only when the registry lists a newer version. It skips locally
 edited skills and leaves unmanaged skills in place. Sync is limited to upgrades of existing installations. Registry entries sharing a
 basename cannot replace one another. Without `--for codex`, `sync-skills`
 continues to sync OpenCode wrappers.
+
+Use the [disposable Codex walkthrough](codex-walkthrough.md) to try installation,
+discovery, sync, and removal with a signed fixture.
