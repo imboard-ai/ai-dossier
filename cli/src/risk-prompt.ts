@@ -36,8 +36,11 @@ export function decideRiskConfirmation(
 }
 
 /** Ask `Continue? [y/N]` on the terminal; anything but y/yes declines. */
-export function askYesNo(question: string): Promise<boolean> {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+export function askYesNo(
+  question: string,
+  output: NodeJS.WritableStream = process.stdout
+): Promise<boolean> {
+  const rl = readline.createInterface({ input: process.stdin, output });
   return new Promise((resolve) => {
     rl.question(question, (answer) => {
       rl.close();

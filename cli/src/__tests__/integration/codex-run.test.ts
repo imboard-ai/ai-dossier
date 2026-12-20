@@ -1,16 +1,24 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  buildSignedPayload,
+  buildSpecFrontmatter,
+  Ed25519Signer,
+  renderSpecDossier,
+} from '@ai-dossier/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { writeCodexSkill } from '../../codex-skill';
 
 const tsx = createRequire(import.meta.url).resolve('tsx');
 const cli = path.resolve(__dirname, '../../cli.ts');
 const promptLine = 'Literal prompt: "quotes", $HOME, and café';
 const credential = 'FAKE_CODEX_TOKEN_NEVER_PRINT';
 const response = 'Final answer\nsecond line';
+const nativeThreadId = '00000000-0000-7000-8000-00000000d053';
 const threadStarted = { type: 'thread.started', thread_id: 'local-fixture' };
 const turnStarted = { type: 'turn.started' };
 const commentary = {
@@ -38,12 +46,13 @@ function events(...records: unknown[]): string {
 
 const completeStream = events(threadStarted, turnStarted, commentary, finalAnswer, turnCompleted);
 
-function makeDossier(body: string): string {
+function makeDossier(body: string, extra: Record<string, unknown> = {}): string {
   const metadata = {
     title: 'Codex fixture',
     version: '1.0.0',
     risk_level: 'low',
     checksum: { algorithm: 'sha256', hash: createHash('sha256').update(body).digest('hex') },
+    ...extra,
   };
   return `---dossier\n${JSON.stringify(metadata, null, 2)}\n---\n${body}`;
 }
@@ -70,15 +79,39 @@ describe.skipIf(process.platform === 'win32')('run --llm codex subprocess', () =
     const stub = `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const command = path.basename(process.argv[1]);
 const headless = process.argv[2] === 'exec';
 const stdin = headless ? fs.readFileSync(0, 'utf8') : undefined;
 if (headless) {
   fs.writeSync(1, process.env.STUB_EVENTS ?? '');
   fs.writeSync(2, process.env.STUB_STDERR ?? '');
 }
+const context = process.env.STUB_RECORD_CONTEXT ? {
+  scoped: process.env.AI_DOSSIER_CODEX_CHILD === '1',
+  thread: process.env.CODEX_THREAD_ID ?? null,
+} : undefined;
 fs.appendFileSync(process.env.STUB_LAUNCHES, JSON.stringify({
-  command: path.basename(process.argv[1]), args: process.argv.slice(2), cwd: process.cwd(), stdin,
+  command, args: process.argv.slice(2), cwd: process.cwd(), stdin, context,
 }) + '\\n');
+if (command === 'codex' && process.env.STUB_FOLLOW_DOSSIER) {
+  const prompt = stdin ?? process.argv.at(-1);
+  const childName = /^Run: ai-dossier run ([^\\s]+)$/m.exec(prompt)?.[1];
+  if (!childName) process.exit(33);
+  const env = { ...process.env };
+  delete env.STUB_FOLLOW_DOSSIER;
+  for (const attempt of ['nested', 'recursion']) {
+    const stdout = fs.openSync(path.join(process.env.TMPDIR, attempt + '.stdout'), 'w');
+    const stderr = fs.openSync(path.join(process.env.TMPDIR, attempt + '.stderr'), 'w');
+    const extraArgs = attempt === 'recursion' ? ['--llm', 'codex'] : [];
+    const result = spawnSync(process.execPath, [
+      '--import', process.env.STUB_TSX, process.env.STUB_CLI, 'run', childName, ...extraArgs,
+    ], { env, stdio: ['ignore', stdout, stderr], timeout: 12000 });
+    fs.closeSync(stdout);
+    fs.closeSync(stderr);
+    fs.writeFileSync(path.join(process.env.TMPDIR, attempt + '.status'), String(result.status));
+  }
+}
 if (process.env.STUB_SIGNAL) process.kill(process.pid, process.env.STUB_SIGNAL);
 else if (process.env.STUB_WAIT) setInterval(() => {}, 1000);
 else process.exit(Number(process.env.STUB_EXIT ?? 0));
@@ -95,8 +128,9 @@ else process.exit(Number(process.env.STUB_EXIT ?? 0));
   async function run(
     args: string[] = [],
     extraEnv: NodeJS.ProcessEnv = {},
-    interruptParent = false
+    settings: { interruptParent?: boolean; dossier?: string; llm?: string | null } = {}
   ) {
+    const llmArgs = settings.llm === null ? [] : ['--llm', settings.llm ?? 'codex'];
     const stdoutPath = path.join(root, 'stdout.txt');
     const stderrPath = path.join(root, 'stderr.txt');
     const stdout = fs.openSync(stdoutPath, 'w');
@@ -104,7 +138,7 @@ else process.exit(Number(process.env.STUB_EXIT ?? 0));
     try {
       const child = spawn(
         process.execPath,
-        ['--import', tsx, cli, 'run', file, '--llm', 'codex', ...args],
+        ['--import', tsx, cli, 'run', settings.dossier ?? file, ...llmArgs, ...args],
         {
           cwd,
           env: {
@@ -113,6 +147,8 @@ else process.exit(Number(process.env.STUB_EXIT ?? 0));
             PATH: bin,
             TMPDIR: root,
             STUB_LAUNCHES: launches,
+            STUB_CLI: cli,
+            STUB_TSX: tsx,
             ...extraEnv,
           },
           // The interactive child inherits these descriptors too.
@@ -124,7 +160,7 @@ else process.exit(Number(process.env.STUB_EXIT ?? 0));
         child.once('error', reject);
         child.once('close', resolve);
       });
-      if (interruptParent) {
+      if (settings.interruptParent) {
         await vi.waitFor(() => expect(fs.existsSync(launches)).toBe(true), { timeout: 10_000 });
         child.kill('SIGTERM');
       }
@@ -149,6 +185,21 @@ else process.exit(Number(process.env.STUB_EXIT ?? 0));
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line));
+  }
+
+  function writeCached(name: string, dossier: string): string {
+    const dir = path.join(home, '.dossier', 'cache', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '1.0.0.ds.md'), dossier);
+    return `${name}@1.0.0`;
+  }
+
+  function chooseClaudeDefault(): string {
+    const dir = path.join(home, '.dossier');
+    fs.mkdirSync(dir, { recursive: true });
+    const configPath = path.join(dir, 'config.json');
+    fs.writeFileSync(configPath, '{"defaultLlm":"claude-code"}\n');
+    return configPath;
   }
 
   it('launches exactly one interactive session with the verified dossier and requested model', async () => {
@@ -365,10 +416,214 @@ else process.exit(Number(process.env.STUB_EXIT ?? 0));
   });
 
   it('forwards cancellation to Codex and suppresses a previously completed turn', async () => {
-    const result = await run(['--headless'], { STUB_EVENTS: completeStream, STUB_WAIT: '1' }, true);
+    const result = await run(
+      ['--headless'],
+      { STUB_EVENTS: completeStream, STUB_WAIT: '1' },
+      {
+        interruptParent: true,
+      }
+    );
     expect(result.status).toBe(143);
     expect(result.stderr).toContain('Codex was interrupted (SIGTERM)');
     expect(result.stdout).not.toContain(response);
     expect(JSON.parse(readRunLog())).toMatchObject({ exit_code: 143 });
+  });
+
+  it('keeps both verified dossier levels in the Codex thread of a discovered signed skill', async () => {
+    chooseClaudeDefault();
+    const childDossier = makeDossier('Perform the harmless final fixture step once.\n');
+    const childName = writeCached('org/nested-step', childDossier);
+    const parentDossier = makeDossier(`Run: ai-dossier run ${childName}\n`);
+    const parentName = writeCached('org/parent-step', parentDossier);
+    const triggerBody = `Run: ai-dossier run ${parentName}\n`;
+    const meta = {
+      name: 'run-fixture-skill',
+      title: 'Fixture skill',
+      description: 'Run a local fixture.',
+      version: '1.0.0',
+      checksum: {
+        algorithm: 'sha256',
+        hash: createHash('sha256').update(triggerBody).digest('hex'),
+      },
+    };
+    const keyFile = path.join(root, 'fixture.private.pem');
+    const { privateKey } = generateKeyPairSync('ed25519');
+    fs.writeFileSync(keyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+    const signer = new Ed25519Signer(keyFile);
+    const covers = 'spec-frontmatter+body';
+    const signature = await signer.sign(
+      buildSignedPayload(buildSpecFrontmatter(meta), triggerBody, covers)
+    );
+    const trigger = renderSpecDossier(
+      { ...meta, signature: { ...signature, covers } },
+      triggerBody
+    );
+    const skillsDir = path.join(home, '.agents', 'skills');
+    writeCodexSkill(skillsDir, 'org/run-fixture-skill', '1.0.0', trigger, {});
+    const installed = fs.readFileSync(path.join(skillsDir, meta.name, 'SKILL.md'), 'utf8');
+    expect(installed).toBe(trigger);
+
+    // The stub caller follows the skill's command, then the command in the verified response.
+    const follow = (instruction: string) => {
+      const dossier = /^Run: ai-dossier run ([^\s]+)$/m.exec(instruction)?.[1];
+      expect(dossier).toBeDefined();
+      return run([], { CODEX_THREAD_ID: nativeThreadId }, { dossier, llm: null });
+    };
+    const parent = await follow(installed);
+    expect(parent.status, parent.stderr).toBe(0);
+    expect(parent.stdout).toBe(parentDossier);
+    const child = await follow(parent.stdout);
+    expect(child.status, child.stderr).toBe(0);
+    expect(child.stdout).toBe(childDossier);
+    expect(fs.existsSync(launches)).toBe(false);
+    expect(
+      readRunLog()
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+    ).toEqual(
+      [parentName, childName].map((dossier) =>
+        expect.objectContaining({
+          dossier,
+          llm: 'codex',
+          verification: 'passed',
+          nested: true,
+          spawned_command: null,
+          agent: 'codex',
+          session_id: nativeThreadId,
+        })
+      )
+    );
+  });
+
+  it.each([
+    { args: [] },
+    { args: ['--headless'] },
+  ])('contains a Codex launch and keeps the unrelated default ($args)', async ({ args }) => {
+    const configPath = chooseClaudeDefault();
+    const childDossier = makeDossier('Perform one harmless child step.\n');
+    const childName = writeCached('org/nested-step', childDossier);
+    const parentDossier = makeDossier(`Run: ai-dossier run ${childName}\n`);
+    fs.writeFileSync(file, parentDossier);
+    const result = await run(args, {
+      STUB_FOLLOW_DOSSIER: '1',
+      STUB_RECORD_CONTEXT: '1',
+      STUB_EVENTS: completeStream,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readLaunches()).toEqual([
+      expect.objectContaining({ command: 'codex', context: { scoped: true, thread: null } }),
+    ]);
+    const readAttempt = (name: string) => fs.readFileSync(path.join(root, name), 'utf8');
+    expect(readAttempt('nested.status')).toBe('0');
+    expect(readAttempt('nested.stdout')).toBe(childDossier);
+    expect(readAttempt('recursion.status')).toBe('2');
+    expect(readAttempt('recursion.stdout')).toBe('');
+    expect(readAttempt('recursion.stderr')).toContain('already launched a Codex session');
+    const rows = readRunLog()
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      dossier: childName,
+      llm: 'codex',
+      nested: true,
+      verification: 'passed',
+    });
+    expect(rows[1]).toMatchObject({ llm: 'codex', nested: false, verification: 'passed' });
+
+    const unrelated = await run([], {}, { llm: null });
+    expect(unrelated.status, unrelated.stderr).toBe(0);
+    expect(readLaunches()).toEqual([
+      expect.objectContaining({ command: 'codex' }),
+      expect.objectContaining({ command: 'claude' }),
+    ]);
+    expect(fs.readFileSync(configPath, 'utf8')).toBe('{"defaultLlm":"claude-code"}\n');
+  });
+
+  it('respects a deliberate override and clears Codex context only for its child', async () => {
+    chooseClaudeDefault();
+    const result = await run(
+      [],
+      {
+        CODEX_THREAD_ID: nativeThreadId,
+        AI_DOSSIER_CODEX_CHILD: '1',
+        STUB_RECORD_CONTEXT: '1',
+      },
+      { llm: 'opencode' }
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(readLaunches()).toEqual([
+      expect.objectContaining({ command: 'opencode', context: { scoped: false, thread: null } }),
+    ]);
+  });
+
+  it('fails verification before handing off anything from a Codex thread', async () => {
+    fs.writeFileSync(file, content.replace(promptLine, 'Tampered prompt'));
+    const result = await run([], { CODEX_THREAD_ID: nativeThreadId }, { llm: null });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('Verification failed - cannot execute');
+    expect(fs.existsSync(launches)).toBe(false);
+  });
+
+  it('does not skip verification or apply process controls to a session handoff', async () => {
+    const result = await run(
+      ['--skip-all-checks', '--headless', '--model', 'unused'],
+      {
+        CODEX_THREAD_ID: nativeThreadId,
+      },
+      { llm: null }
+    );
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('--model, --headless, --skip-all-checks');
+    expect(fs.existsSync(launches)).toBe(false);
+  });
+
+  it('identifies required Claude-only tooling before returning the nested dossier', async () => {
+    fs.writeFileSync(
+      file,
+      makeDossier('Do not follow this fixture.\n', {
+        tools_required: [{ name: 'AskUserQuestion' }, { name: 'SubagentHandback' }],
+      })
+    );
+    const result = await run([], { CODEX_THREAD_ID: nativeThreadId }, { llm: null });
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('AskUserQuestion, SubagentHandback');
+    expect(result.stderr).toContain('--llm claude-code');
+    expect(fs.existsSync(launches)).toBe(false);
+  });
+
+  it('reports a prose dependency and the existing high-risk decision on stderr only', async () => {
+    const dossier = makeDossier('Call `SubagentHandback()` to complete the final review.\n', {
+      risk_level: 'high',
+    });
+    fs.writeFileSync(file, dossier);
+    const result = await run([], { CODEX_THREAD_ID: nativeThreadId }, { llm: null });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(dossier);
+    expect(result.stderr).toContain('a Claude Code requirement (SubagentHandback)');
+    expect(result.stderr).toContain(
+      'Confirm a Codex equivalent before executing the dependent step'
+    );
+    expect(result.stderr).toContain('High-risk dossier');
+    expect(result.stderr).toContain('non-interactive session');
+    expect(fs.existsSync(launches)).toBe(false);
+  });
+
+  it('previews a handoff without showing its content or treating examples as requirements', async () => {
+    fs.writeFileSync(
+      file,
+      makeDossier(`Example:\n\`\`\`text\nRequires Claude Code to replace ${promptLine}\n\`\`\`\n`)
+    );
+    const result = await run(['--dry-run'], { CODEX_THREAD_ID: nativeThreadId }, { llm: null });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Hand off the verified dossier to the current Codex session');
+    expect(`${result.stdout}${result.stderr}`).not.toContain('describes a Claude Code requirement');
+    expect(result.stdout).not.toContain(promptLine);
+    expect(fs.existsSync(launches)).toBe(false);
   });
 });

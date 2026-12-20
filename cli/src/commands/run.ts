@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { analyzeDryRun, type DossierFrontmatter, parseDossierContent } from '@ai-dossier/core';
+import { analyzeDryRun, type ParsedDossier, parseDossierContent } from '@ai-dossier/core';
 import type { Command } from 'commander';
 import {
   cachedContentPath,
@@ -11,6 +11,12 @@ import {
   resolveCachedVersion,
   writeCachedContent,
 } from '../cache-resolver';
+import {
+  codexChildEnvironment,
+  codexRunContext,
+  requiredClaudeTools,
+  statedClaudeRequirement,
+} from '../codex-context';
 import { runHeadlessCodex } from '../codex-exec';
 import * as config from '../config';
 import { buildPlanFile, renderDryRun } from '../dry-run-render';
@@ -104,28 +110,43 @@ export function registerRunCommand(program: Command): void {
         }
         // Run-log duration includes agent selection, resolution, and verification.
         const startTime = Date.now();
-        const llmOption =
-          options.llm || (config.getConfig('defaultLlm') as string | undefined) || 'auto';
+        const codexContext = codexRunContext();
+        const inCodex = codexContext.launched || codexContext.threadId !== null;
+        const codexHandoff = inCodex && options.llm === undefined;
+        const handoffContent = codexHandoff && !options.dryRun;
+        const llmOption = codexHandoff
+          ? 'codex'
+          : options.llm || (config.getConfig('defaultLlm') as string | undefined) || 'auto';
         if (llmOption === 'codex') {
+          if (codexContext.launched && !codexHandoff && !options.dryRun) {
+            console.error(
+              'Error: this workflow already launched a Codex session. Omit --llm to use that session.'
+            );
+            process.exit(2);
+          }
           const unsupportedFlags = [
             options.budget !== undefined ? '--budget' : null,
             options.permissionMode !== undefined ? '--permission-mode' : null,
             options.allowedTools !== undefined ? '--allowed-tools' : null,
+            codexHandoff && options.model !== undefined ? '--model' : null,
+            codexHandoff && options.headless ? '--headless' : null,
+            codexHandoff && options.skipChecksum ? '--skip-checksum' : null,
+            codexHandoff && options.skipAllChecks ? '--skip-all-checks' : null,
           ].filter((flag) => flag !== null);
           if (unsupportedFlags.length > 0) {
-            console.error(`Error: --llm codex does not support ${unsupportedFlags.join(', ')}`);
+            const mode = codexHandoff ? 'a Codex session handoff' : '--llm codex';
+            console.error(`Error: ${mode} does not support ${unsupportedFlags.join(', ')}`);
             process.exit(2);
           }
         }
         let resolvedFile = file;
         const isUrl = file.startsWith('http://') || file.startsWith('https://');
         const isLocalFile = !isUrl && fs.existsSync(path.resolve(file));
-        const nestedHost = detectNestedHost();
-        // A Codex selection requests a new session, even from an existing agent host.
+        const nestedHost = inCodex ? null : detectNestedHost();
+        // Keep the legacy shortcut for existing Claude Code and OpenCode callers.
         const isNested = nestedHost !== null && llmOption !== 'codex';
-        const log = isNested
-          ? (...args: unknown[]) => console.error(...args)
-          : (...args: unknown[]) => console.log(...args);
+        const report = handoffContent ? console.error : console.log;
+        const log = isNested ? console.error : report;
         const passthrough = {
           model: options.model,
           budget: options.budget,
@@ -315,7 +336,9 @@ export function registerRunCommand(program: Command): void {
           // the host's resolved model, so the entry is attributable instead
           // of `model: null`. A spawned agent's own reported model (via
           // `usageLogFields` in `extra`) still wins below.
-          const host = detectHostSession();
+          const host = inCodex
+            ? { agent: 'codex', session_id: codexContext.threadId, model: null }
+            : detectHostSession();
           appendRunLog({
             timestamp: new Date().toISOString(),
             dossier: file,
@@ -327,7 +350,7 @@ export function registerRunCommand(program: Command): void {
             llm: llmOption,
             user: `${process.env.USER || 'unknown'}@${os.hostname()}`,
             cwd: process.cwd(),
-            nested: false,
+            nested: handoffContent,
             duration_ms: Date.now() - startTime,
             spawned_command: null,
             model: options.model ?? host.model ?? null,
@@ -364,18 +387,17 @@ export function registerRunCommand(program: Command): void {
         });
 
         // Show metadata summary
+        let parsedDossier: ParsedDossier | null = null;
         try {
-          let fm: DossierFrontmatter | null = null;
-
           try {
-            const parsed = parseDossierContent(dossierContent);
-            fm = parsed.frontmatter;
+            parsedDossier = parseDossierContent(dossierContent);
           } catch (err) {
             process.stderr.write(
               `Warning: failed to parse dossier metadata: ${(err as Error).message}\n`
             );
           }
 
+          const fm = parsedDossier?.frontmatter;
           if (fm && (fm.title || fm.risk_level || fm.objective)) {
             log('📄 Dossier Summary:');
             if (fm.title) log(`   Title:      ${fm.title}`);
@@ -405,33 +427,28 @@ export function registerRunCommand(program: Command): void {
           process.exit(0);
         }
 
-        const result = await runVerification(resolvedFile, options);
+        const result = await runVerification(resolvedFile, options, report);
 
         if (!result.passed) {
-          console.log('❌ Verification failed - cannot execute\n');
+          report('❌ Verification failed - cannot execute\n');
           finishRunLog({ verification: 'failed', exit_code: 1 });
           cleanupSecureTmp();
           process.exit(1);
         }
 
-        console.log('📝 Audit Log:');
-        console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-        console.log(`   Timestamp:   ${new Date().toISOString()}`);
-        console.log(`   Dossier:     ${file}`);
-        console.log(`   User:        ${process.env.USER}@${os.hostname()}`);
-        console.log(`   LLM:         ${llmOption}`);
-        console.log(`   Action:      RUN`);
-        console.log('   Status:      VERIFIED');
-        console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
+        report('📝 Audit Log:');
+        report('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+        report(`   Timestamp:   ${new Date().toISOString()}`);
+        report(`   Dossier:     ${file}`);
+        report(`   User:        ${process.env.USER}@${os.hostname()}`);
+        report(`   LLM:         ${llmOption}`);
+        report('   Action:      RUN');
+        report('   Status:      VERIFIED');
+        report('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
 
         // High-risk dossiers: show what they declare and ask first. Never blocks a
         // non-interactive session (CI, pipes) or an explicit --force/--no-prompt.
-        let riskFm: DossierFrontmatter | null = null;
-        try {
-          riskFm = parseDossierContent(dossierContent).frontmatter;
-        } catch {
-          // Unparseable metadata was already warned about above.
-        }
+        const riskFm = parsedDossier?.frontmatter;
         if (riskFm) {
           const decision = decideRiskConfirmation(
             riskFm,
@@ -439,18 +456,49 @@ export function registerRunCommand(program: Command): void {
             Boolean(process.stdin.isTTY && process.stdout.isTTY)
           );
           if (decision.action !== 'none') {
-            console.log('⚠️  High-risk dossier');
-            for (const line of decision.lines) console.log(`   ${line}`);
-            console.log('');
+            report('⚠️  High-risk dossier');
+            for (const line of decision.lines) report(`   ${line}`);
+            report('');
             if (decision.action === 'proceed') {
-              console.log(`   Continuing without confirmation (${decision.reason}).\n`);
-            } else if (!(await askYesNo('Continue? [y/N] '))) {
-              console.log('\n❌ Aborted - not executed (pass --force to skip this prompt)\n');
+              report(`   Continuing without confirmation (${decision.reason}).\n`);
+            } else if (
+              !(await askYesNo(
+                'Continue? [y/N] ',
+                handoffContent ? process.stderr : process.stdout
+              ))
+            ) {
+              report('\n❌ Aborted - not executed (pass --force to skip this prompt)\n');
               finishRunLog({ exit_code: 1 });
               cleanupSecureTmp();
               process.exit(1);
             }
           }
+        }
+
+        if (llmOption === 'codex' && parsedDossier) {
+          const unsupported = requiredClaudeTools(parsedDossier.frontmatter);
+          if (unsupported.length > 0) {
+            console.error(
+              `Error: this dossier requires Claude Code tools unavailable in Codex: ${unsupported.join(', ')}. Use a Codex-compatible dossier or explicitly select --llm claude-code.`
+            );
+            finishRunLog({ exit_code: 2 });
+            cleanupSecureTmp();
+            process.exit(2);
+          }
+          const statedRequirement = statedClaudeRequirement(parsedDossier.body);
+          if (statedRequirement) {
+            console.error(
+              `Warning: this dossier describes a Claude Code requirement (${statedRequirement}). Confirm a Codex equivalent before executing the dependent step.`
+            );
+          }
+        }
+
+        if (handoffContent) {
+          console.error('ℹ️  Handing the verified dossier to the current Codex session.\n');
+          finishRunLog({ exit_code: 0 });
+          cleanupSecureTmp();
+          process.stdout.write(dossierContent);
+          return;
         }
 
         if (
@@ -467,11 +515,15 @@ export function registerRunCommand(program: Command): void {
           console.log(`File: ${resolvedFile}`);
           console.log(`LLM:  ${llmOption}\n`);
 
-          const llmToUse = detectLlm(llmOption as string, true);
-          const descriptor = llmToUse
-            ? buildLlmCommand(llmToUse, resolvedFile, options.headless, passthrough)
-            : null;
-          const llmCommand = descriptor ? descriptor.description : null;
+          let llmCommand: string | null =
+            'Hand off the verified dossier to the current Codex session';
+          if (!codexHandoff) {
+            const llmToUse = detectLlm(llmOption, true);
+            llmCommand = llmToUse
+              ? (buildLlmCommand(llmToUse, resolvedFile, options.headless, passthrough)
+                  ?.description ?? null)
+              : null;
+          }
 
           let exitCode = 0;
           try {
@@ -546,7 +598,11 @@ export function registerRunCommand(program: Command): void {
             });
           };
           if (options.headless && descriptor.agent === 'codex') {
-            const outcome = await runHeadlessCodex(descriptor.args, resolvedFile);
+            const outcome = await runHeadlessCodex(
+              descriptor.args,
+              resolvedFile,
+              codexChildEnvironment(true)
+            );
             if ('cause' in outcome) {
               const exitError: AgentExitError = {
                 __agentExit: true,
@@ -569,15 +625,21 @@ export function registerRunCommand(program: Command): void {
           // because spawnSync's 1MB default kills children whose JSON result
           // exceeds it. Interactive: the TUI owns the terminal — nothing to
           // capture.
+          const agentEnv =
+            descriptor.agent === 'codex' || inCodex
+              ? codexChildEnvironment(descriptor.agent === 'codex')
+              : undefined;
           const result = options.headless
             ? spawnSync(descriptor.cmd, descriptor.args, {
                 stdio: ['pipe', 'pipe', 'inherit'],
                 input: descriptor.stdin,
                 maxBuffer: HEADLESS_MAX_BUFFER_BYTES,
+                ...(agentEnv && { env: agentEnv }),
               })
             : spawnSync(descriptor.cmd, descriptor.args, {
                 stdio: descriptor.stdin ? ['pipe', 'inherit', 'inherit'] : 'inherit',
                 input: descriptor.stdin,
+                ...(agentEnv && { env: agentEnv }),
               });
           // Normalize captured stdout to a string (spawnSync types it as
           // string | Buffer depending on the stdio configuration).

@@ -192,6 +192,10 @@ Unsupported flag combinations print a clear per-flag warning; they are never sil
 - **Headless** (`--headless`): `claude -p --output-format json`, `opencode run --format json`, or `codex exec --json`, dossier content piped via stdin. Usage (tokens/cost) is mined from the captured output and recorded in the run log.
 - **Interactive**: `claude <file>` or `opencode run -i -- <prompt>` (a seeded session; the `--` separator keeps the `---` frontmatter from being parsed as flags). Prefer `--headless` for large dossiers — interactive opencode passes the prompt as one argv element (~128KB OS limit).
 
+### Running a skill inside Codex
+
+When an installed skill calls `ai-dossier run` inside Codex, the CLI verifies the nested dossier and hands it back to the current session. Your configured default still applies outside that session. See [Codex session behavior](../docs/how-to/codex-run.md) for explicit overrides and limits.
+
 ### Dry-run preview (`--dry-run`, `--plan-out`)
 
 `ai-dossier run <dossier> --dry-run` verifies the dossier, then prints a **static preview** instead of executing it:
@@ -2031,7 +2035,7 @@ Headless runs execute `claude -p --output-format json` (claude-code) or `opencod
 | `source` | `cache` \| `registry` \| `local` \| `url` |
 | `registry`, `resolution_source` | Registry that served content; how the version was resolved (`pinned`/`registry`/`cache`/`stale-cache`) — registry sources only |
 | `verification` | `passed` \| `failed` \| `skipped` \| `nested-skip` |
-| `llm`, `user`, `cwd`, `nested` | For runs that spawned an agent, the resolved agent CLI (`claude-code`/`opencode`, never the raw `auto` — v0.13.0+); otherwise the `--llm` option in effect. Plus who/where ran it; whether inside an agent host |
+| `llm`, `user`, `cwd`, `nested` | For runs that spawned an agent, the resolved agent CLI (`claude-code`/`opencode`/`codex`, never the raw `auto` — v0.13.0+); otherwise the `--llm` option in effect. Plus who/where ran it; whether inside an agent host |
 | `duration_ms` | Wall-clock ms, action start → entry write (v0.12.0+) |
 | `spawned_command` | Exact agent command spawned (binary + args); prompt excluded — headless prompts travel over stdin, and opencode interactive runs log a redacted form (v0.12.0+; redaction v0.13.0+) |
 | `model` | Model reported by the agent CLI (comma-joined when several ran), else the `--model` alias; null when unknown (v0.12.0+) |
