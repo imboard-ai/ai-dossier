@@ -1,0 +1,342 @@
+{
+  "repo": "imboard-ai/ai-dossier",
+  "capturedAt": "2026-12-20T15:52:01Z",
+  "cycles": [
+    {
+      "issue": 1325,
+      "pr": {
+        "number": 1331,
+        "createdAt": "2026-12-20T07:03:48Z",
+        "mergedAt": "2026-12-20T07:19:03Z",
+        "headSha": "4ab98fc781b452d527b16b8241769bd923073929"
+      },
+      "checks": [
+        {
+          "id": "156114993466",
+          "name": "Test Examples / test-examples (22.23.4)",
+          "headSha": "4ab98fc781b452d527b16b8241769bd923073929",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:04:01.402Z",
+          "completedAt": "2026-12-20T07:05:03.428Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156114993513",
+          "name": "CI / website",
+          "headSha": "4ab98fc781b452d527b16b8241769bd923073929",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:03:59.498Z",
+          "completedAt": "2026-12-20T07:04:28.392Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156114993661",
+          "name": "CI / test (22.23.4)",
+          "headSha": "4ab98fc781b452d527b16b8241769bd923073929",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:04:00.938Z",
+          "completedAt": "2026-12-20T07:18:49.851Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156114993691",
+          "name": "CI / version-bump",
+          "headSha": "4ab98fc781b452d527b16b8241769bd923073929",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:04:01.316Z",
+          "completedAt": "2026-12-20T07:04:09.377Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156114993730",
+          "name": "CI / lint",
+          "headSha": "4ab98fc781b452d527b16b8241769bd923073929",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:04:00.751Z",
+          "completedAt": "2026-12-20T07:04:23.050Z",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "issue": 1326,
+      "pr": {
+        "number": 1332,
+        "createdAt": "2026-12-20T07:19:08Z",
+        "mergedAt": "2026-12-20T07:32:39Z",
+        "headSha": "bd0c776c2faabc5995d1bd9bde82edef3552cd86"
+      },
+      "checks": [
+        {
+          "id": "156119249344",
+          "name": "CI / lint",
+          "headSha": "bd0c776c2faabc5995d1bd9bde82edef3552cd86",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:19:18.861Z",
+          "completedAt": "2026-12-20T07:19:40.209Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156119249537",
+          "name": "CI / test (22.23.4)",
+          "headSha": "bd0c776c2faabc5995d1bd9bde82edef3552cd86",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:19:19.250Z",
+          "completedAt": "2026-12-20T07:32:30.169Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156119249609",
+          "name": "CI / version-bump",
+          "headSha": "bd0c776c2faabc5995d1bd9bde82edef3552cd86",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:19:18.917Z",
+          "completedAt": "2026-12-20T07:19:28.543Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156119249625",
+          "name": "CI / website",
+          "headSha": "bd0c776c2faabc5995d1bd9bde82edef3552cd86",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:19:19.467Z",
+          "completedAt": "2026-12-20T07:19:51.064Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156119249027",
+          "name": "Test Examples / test-examples (22.23.4)",
+          "headSha": "bd0c776c2faabc5995d1bd9bde82edef3552cd86",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:19:19.929Z",
+          "completedAt": "2026-12-20T07:20:21.816Z",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "issue": 1328,
+      "pr": {
+        "number": 1333,
+        "createdAt": "2026-12-20T07:32:57Z",
+        "mergedAt": "2026-12-20T07:42:16Z",
+        "headSha": "d69ca97cc5245c921e8b784e253db7a8384fafb1"
+      },
+      "checks": [
+        {
+          "id": "156123054003",
+          "name": "CI / lint",
+          "headSha": "d69ca97cc5245c921e8b784e253db7a8384fafb1",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:33:24.722Z",
+          "completedAt": "2026-12-20T07:33:45.420Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156123054172",
+          "name": "CI / test (22.23.4)",
+          "headSha": "d69ca97cc5245c921e8b784e253db7a8384fafb1",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:33:17.455Z",
+          "completedAt": "2026-12-20T07:41:52.126Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156123054204",
+          "name": "CI / website",
+          "headSha": "d69ca97cc5245c921e8b784e253db7a8384fafb1",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:33:09.905Z",
+          "completedAt": "2026-12-20T07:33:43.068Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156123054211",
+          "name": "CI / version-bump",
+          "headSha": "d69ca97cc5245c921e8b784e253db7a8384fafb1",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:33:08.417Z",
+          "completedAt": "2026-12-20T07:33:17.840Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156123053601",
+          "name": "Test Examples / test-examples (22.23.4)",
+          "headSha": "d69ca97cc5245c921e8b784e253db7a8384fafb1",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:33:09.398Z",
+          "completedAt": "2026-12-20T07:34:08.636Z",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "issue": 1327,
+      "pr": {
+        "number": 1334,
+        "createdAt": "2026-12-20T07:42:36Z",
+        "mergedAt": "2026-12-20T07:56:33Z",
+        "headSha": "6c18117897daa4e79889085c663fc6d3d50b7a2c"
+      },
+      "checks": [
+        {
+          "id": "156125694135",
+          "name": "CI / website",
+          "headSha": "6c18117897daa4e79889085c663fc6d3d50b7a2c",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:42:49.063Z",
+          "completedAt": "2026-12-20T07:43:22.537Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156125694299",
+          "name": "CI / test (22.23.4)",
+          "headSha": "6c18117897daa4e79889085c663fc6d3d50b7a2c",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:42:48.132Z",
+          "completedAt": "2026-12-20T07:55:55.734Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156125694329",
+          "name": "CI / lint",
+          "headSha": "6c18117897daa4e79889085c663fc6d3d50b7a2c",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:43:03.030Z",
+          "completedAt": "2026-12-20T07:43:23.447Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156125694363",
+          "name": "CI / version-bump",
+          "headSha": "6c18117897daa4e79889085c663fc6d3d50b7a2c",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:42:46.912Z",
+          "completedAt": "2026-12-20T07:42:54.067Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156125695005",
+          "name": "Test Examples / test-examples (22.23.4)",
+          "headSha": "6c18117897daa4e79889085c663fc6d3d50b7a2c",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T07:42:51.287Z",
+          "completedAt": "2026-12-20T07:43:34.007Z",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "issue": 1329,
+      "pr": {
+        "number": 1335,
+        "createdAt": "2026-12-20T08:06:51Z",
+        "mergedAt": "2026-12-20T08:22:49Z",
+        "headSha": "d025e5b0ca2fcf8259d35c5d3fbf74f651d7d244"
+      },
+      "checks": [
+        {
+          "id": "156132344058",
+          "name": "CI / test (22.23.4)",
+          "headSha": "d025e5b0ca2fcf8259d35c5d3fbf74f651d7d244",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T08:07:03.133Z",
+          "completedAt": "2026-12-20T08:22:19.269Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156132344330",
+          "name": "CI / lint",
+          "headSha": "d025e5b0ca2fcf8259d35c5d3fbf74f651d7d244",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T08:07:03.338Z",
+          "completedAt": "2026-12-20T08:07:27.041Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156132344362",
+          "name": "CI / version-bump",
+          "headSha": "d025e5b0ca2fcf8259d35c5d3fbf74f651d7d244",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T08:07:04.068Z",
+          "completedAt": "2026-12-20T08:07:12.409Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156132344412",
+          "name": "CI / website",
+          "headSha": "d025e5b0ca2fcf8259d35c5d3fbf74f651d7d244",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T08:07:04.111Z",
+          "completedAt": "2026-12-20T08:07:36.297Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156132343992",
+          "name": "Test Examples / test-examples (22.23.4)",
+          "headSha": "d025e5b0ca2fcf8259d35c5d3fbf74f651d7d244",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T08:07:06.890Z",
+          "completedAt": "2026-12-20T08:07:48.950Z",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "issue": 1330,
+      "pr": {
+        "number": 1336,
+        "createdAt": "2026-12-20T08:29:41Z",
+        "mergedAt": "2026-12-20T08:43:37Z",
+        "headSha": "24ab094116a3d621f1cb354cc26207d5753d26e6"
+      },
+      "checks": [
+        {
+          "id": "156139106634",
+          "name": "Test Examples / test-examples (22.23.4)",
+          "headSha": "24ab094116a3d621f1cb354cc26207d5753d26e6",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T08:29:52.565Z",
+          "completedAt": "2026-12-20T08:30:40.902Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156139106227",
+          "name": "CI / website",
+          "headSha": "24ab094116a3d621f1cb354cc26207d5753d26e6",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T08:29:53.941Z",
+          "completedAt": "2026-12-20T08:30:27.337Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156139106352",
+          "name": "CI / version-bump",
+          "headSha": "24ab094116a3d621f1cb354cc26207d5753d26e6",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T08:29:54.467Z",
+          "completedAt": "2026-12-20T08:30:02.585Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156139106360",
+          "name": "CI / test (22.23.4)",
+          "headSha": "24ab094116a3d621f1cb354cc26207d5753d26e6",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T08:29:53.083Z",
+          "completedAt": "2026-12-20T08:43:24.903Z",
+          "conclusion": "success"
+        },
+        {
+          "id": "156139106386",
+          "name": "CI / lint",
+          "headSha": "24ab094116a3d621f1cb354cc26207d5753d26e6",
+          "timingSource": "job-log",
+          "startedAt": "2026-12-20T08:29:52.330Z",
+          "completedAt": "2026-12-20T08:30:08.809Z",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ]
+}

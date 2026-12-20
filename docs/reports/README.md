@@ -15,3 +15,5 @@ Gate reports and validation records produced for [RFC-0001](../../rfcs/0001-batc
 Raw evidence backing these reports (baseline tables, agent-log summaries, scheduler event journals, captured corrupt-state files) lives in [`evidence/`](./evidence/).
 
 Two documents here are not gate reports and are not expected to stay frozen. [`batch-cycles-checkpoint.md`](./batch-cycles-checkpoint.md) is the programme checkpoint described above ([#598](https://github.com/imboard-ai/ai-dossier/issues/598)); it date-stamps every claim and names the command that re-derives it, so update it in place whenever the programme moves rather than filing a new one. [`model-scorecard.md`](./model-scorecard.md) is a recurring cost/quality/speed tab per LLM ([#566](https://github.com/imboard-ai/ai-dossier/issues/566)), regenerated weekly (`npm run scorecard`) rather than produced once per gate. Its JSON sidecar lives at [`evidence/model-scorecard.json`](./evidence/model-scorecard.json).
+
+[Cycle timing evidence](./cycle-timing-report.md) describes the local report and the sanitized Codex rollout replay.
