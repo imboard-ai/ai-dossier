@@ -115,6 +115,7 @@ describe('buildDispatchInfo', () => {
     expect(entry.tier).toBe('strong');
     expect(entry.agentCli).toBe('claude');
     expect(entry.escalations).toBe(1);
+    expect(entry.dispatches).toBe(1);
   });
 
   it('counts stalled and fence-written events per issue', () => {
@@ -214,6 +215,249 @@ describe('joinRepoRows', () => {
       reviewFixed: 3,
       reviewEscalated: 0,
     });
+  });
+
+  function attributedRow({ model, events, primary = [], results = [] }) {
+    const since = '2026-08-25T00:00:00Z';
+    const until = '2026-09-02T00:00:00Z';
+    const fallback = aggregateAgentRunLog(
+      results.map((result) => JSON.stringify(result)).join('\n')
+    );
+    const rows = joinRepoRows({
+      repo: 'example/fixture',
+      trails: [],
+      statsReport: { runs: [run(model)] },
+      schedCost: { issues: [] },
+      runEntriesByIssue: new Map([[1, primary]]),
+      runLogCost: new Map([[1, fallback]]),
+      dispatchInfo: buildDispatchInfo(events, since, until),
+      canonicalModelFn,
+      providerOfFn,
+    });
+    return {
+      row: rows[0],
+      scorecard: aggregateScorecard(rows, {
+        windowStart: since,
+        windowEnd: until,
+        generatedAt: until,
+      }),
+    };
+  }
+
+  const tokenUsage = {
+    input_tokens: 3,
+    output_tokens: 4,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  };
+
+  it('uses canonical modelUsage numbers and flags conflicting models and unlabeled resumed launches', () => {
+    const { row, scorecard } = attributedRow({
+      model: 'gate-model',
+      events: [
+        { issue: 1, event: 'spawned', ts: '2026-08-26T00:00:00Z', cmd: 'claude -p', tier: 'mid' },
+        { issue: 1, event: 'spawned', ts: '2026-08-27T00:00:00Z' },
+      ],
+      results: [
+        {
+          type: 'result',
+          uuid: 'a',
+          model: 'actual-a',
+          total_cost_usd: 1,
+          usage: tokenUsage,
+          modelUsage: {
+            'actual-a': {
+              inputTokens: 300,
+              outputTokens: 400,
+              cacheCreationInputTokens: 0,
+              cacheReadInputTokens: 0,
+              costUSD: 10,
+            },
+          },
+        },
+        { type: 'result', uuid: 'b', model: 'actual-b', total_cost_usd: 2, usage: tokenUsage },
+      ],
+    });
+    expect(row).toMatchObject({
+      model: 'actual-a,actual-b',
+      mixedDispatch: true,
+      costUsd: 12,
+      attribution: { attempts: 2, actualModel: 'known', executor: 'partial', tier: 'partial' },
+    });
+    expect(scorecard.grandTotal).toMatchObject({
+      delivered: 1,
+      billableTokensPerDeliveredIssue: 707,
+    });
+    expect(scorecard.coverageByRepo[0]).toMatchObject({
+      comparisonComplete: false,
+      mixedDispatchIssues: 1,
+    });
+    const digest = renderDigest(scorecard, null);
+    expect(digest).toContain('Cheapest/delivered: fixture (incomplete coverage)');
+    expect(digest).toContain('Best delivery rate: fixture (incomplete coverage)');
+    expect(digest).toContain('Fastest: fixture (incomplete coverage)');
+  });
+
+  it('flags a conflicting gate and request even when a single actual model is known', () => {
+    const { row, scorecard } = attributedRow({
+      model: 'gate-model',
+      events: [
+        {
+          issue: 1,
+          event: 'spawned',
+          ts: '2026-08-26T00:00:00Z',
+          model: 'requested-model',
+          cmd: 'claude -p',
+          tier: 'mid',
+        },
+      ],
+      results: [{ type: 'result', model: 'actual-model', total_cost_usd: 4, usage: tokenUsage }],
+    });
+    expect(row).toMatchObject({
+      model: 'actual-model',
+      mixedDispatch: true,
+      attribution: { attempts: 1, actualModel: 'known', executor: 'known', tier: 'known' },
+    });
+    expect(scorecard.coverageByRepo[0].comparisonComplete).toBe(false);
+  });
+
+  it.each([
+    true,
+    false,
+  ])('does not apply a pre-resume completion to the latest launch (historical launch retained: %s)', (retainEarlier) => {
+    const old = {
+      issue: 1,
+      event: 'spawned',
+      ts: '2026-08-01T00:00:00Z',
+      tier: 'mid',
+      cmd: 'codex exec',
+    };
+    const latest = { ...old, ts: '2026-08-26T00:00:00Z' };
+    const { row, scorecard } = attributedRow({
+      model: 'gate-model',
+      events: retainEarlier ? [old, latest] : [latest],
+      primary: [
+        {
+          timestamp: '2026-08-01T02:00:00Z',
+          total_cost_usd: 4,
+          input_tokens: 20,
+          output_tokens: 5,
+          cache_creation_tokens: 0,
+          cache_read_tokens: 0,
+          tier: 'mid',
+          llm: 'codex',
+        },
+      ],
+    });
+    expect(row).toMatchObject({
+      costUsd: null,
+      delivered: true,
+      attribution: { attempts: 2, beforeLatest: true, actualModel: 'partial' },
+      measurements: {
+        cost: { status: 'partial', observedValue: 4 },
+        usage: { status: 'partial', observedValue: 25 },
+      },
+    });
+    expect(scorecard.coverageByRepo[0]).toMatchObject({
+      comparisonComplete: false,
+      fields: { cost: { numerator: 0, denominator: 1, partial: 1 } },
+    });
+    expect(renderDigest(scorecard, null)).toContain(
+      'Cheapest/delivered: fixture (incomplete coverage)'
+    );
+  });
+
+  it('includes an older in-cohort spawn when only one attempt reports after the latest spawn', () => {
+    const old = {
+      issue: 1,
+      event: 'spawned',
+      ts: '2026-08-01T00:00:00Z',
+      tier: 'mid',
+      cmd: 'codex exec',
+    };
+    const { row, scorecard } = attributedRow({
+      model: 'gate-model',
+      events: [old, { ...old, ts: '2026-08-26T00:00:00Z' }],
+      primary: [
+        {
+          timestamp: '2026-08-27T00:00:00Z',
+          total_cost_usd: 4,
+          input_tokens: 20,
+          output_tokens: 5,
+          cache_creation_tokens: 0,
+          cache_read_tokens: 0,
+          tier: 'mid',
+          llm: 'codex',
+        },
+      ],
+    });
+    expect(row.attribution).toMatchObject({ attempts: 2, beforeLatest: false });
+    expect(scorecard.coverageByRepo[0].fields.cost).toMatchObject({
+      numerator: 0,
+      denominator: 1,
+      partial: 1,
+    });
+  });
+
+  it.each([
+    false,
+    true,
+  ])('requires a second launch to corroborate two near-identical records (%s)', (secondLaunch) => {
+    const recorded = {
+      timestamp: '2026-08-26T02:00:00Z',
+      total_cost_usd: 4,
+      input_tokens: 20,
+      output_tokens: 5,
+      cache_creation_tokens: 0,
+      cache_read_tokens: 0,
+      tier: 'mid',
+      llm: 'codex',
+    };
+    const first = {
+      issue: 1,
+      event: 'spawned',
+      ts: '2026-08-26T00:00:00Z',
+      cmd: 'codex exec',
+      tier: 'mid',
+    };
+    const events = secondLaunch ? [first, { ...first, ts: '2026-08-26T02:00:00.500Z' }] : [first];
+    const { row, scorecard } = attributedRow({
+      model: 'single-model',
+      events,
+      primary: [recorded, { ...recorded, timestamp: '2026-08-26T02:00:01Z' }],
+    });
+    if (secondLaunch) {
+      expect(row).toMatchObject({ costUsd: 8, delivered: true, attribution: { ambiguous: false } });
+      return;
+    }
+    expect(row).toMatchObject({ costUsd: null, delivered: true, attribution: { ambiguous: true } });
+    expect(scorecard.coverageByRepo[0]).toMatchObject({
+      comparisonComplete: false,
+      ambiguousIssues: 1,
+      fields: { cost: { numerator: 0, partial: 1, reportedUsd: null } },
+    });
+    expect(renderDigest(scorecard, null)).toContain(
+      'Cheapest/delivered: fixture (incomplete coverage)'
+    );
+  });
+
+  it('bounds untrusted modelUsage labels before bucketing', () => {
+    const unsafe = '\u202eunsafe';
+    const { row } = attributedRow({
+      model: null,
+      events: [
+        { issue: 1, event: 'spawned', ts: '2026-08-26T00:00:00Z', cmd: 'codex exec', tier: 'mid' },
+      ],
+      results: [
+        {
+          type: 'result',
+          model: 'actual-model',
+          modelUsage: { [unsafe]: { inputTokens: 20 }, ['z'.repeat(500)]: {} },
+        },
+      ],
+    });
+    expect(row.model).toBe('actual-model');
+    expect(row.rawModel).toBe('actual-model');
   });
 
   it('falls back to the sched-cost tier when no dispatch info is recorded', () => {
@@ -761,7 +1005,7 @@ describe('main (integration, fixture gh + fixture ~/.dossier)', () => {
     mkdirSync(join(home, '.dossier'), { recursive: true });
     writeFileSync(
       join(home, '.dossier', 'runs.jsonl'),
-      `${JSON.stringify({ unit: 'issue:1', total_cost_usd: 3.5, input_tokens: 100, output_tokens: 200, duration_ms: 120000, tier: null, model: 'sonnet' })}\n`
+      `${JSON.stringify({ unit: 'issue:1', cwd: '/fixture/ai-dossier', total_cost_usd: 3.5, input_tokens: 100, output_tokens: 200, duration_ms: 120000, tier: null, model: 'sonnet' })}\n`
     );
     mkdirSync(join(home, '.dossier', 'sched', 'imboard-ai-ai-dossier'), { recursive: true });
     writeFileSync(
@@ -775,6 +1019,8 @@ describe('main (integration, fixture gh + fixture ~/.dossier)', () => {
       '<!-- runstate:v1 -->\nphase=ship status=done run=r-1-aaaa at=2026-08-26T02:00:00Z next=report\n';
 
     const execFile = (cmd, args) => {
+      if (cmd === 'git' && args[1] === '/fixture/ai-dossier')
+        return 'git@github.com:imboard-ai/ai-dossier.git';
       if (cmd === 'gh') {
         return JSON.stringify([
           { number: 1, comments: [{ body: gateComment }, { body: shipComment }] },
@@ -798,6 +1044,162 @@ describe('main (integration, fixture gh + fixture ~/.dossier)', () => {
     expect(scorecard.totals[0].delivered).toBe(1);
     expect(scorecard.totals[0].costPerDeliveredUsd).toBeCloseTo(3.5);
     expect(digest.split('\n')).toHaveLength(6);
+  });
+
+  it('reports complete, partial, unsupported, estimated, and missing evidence by repository', () => {
+    const repoA = 'example/alpha';
+    const repoB = 'example/beta';
+    const cwdA = '/fixture/alpha';
+    const cwdB = '/fixture/beta';
+    const done = (issue, model, resumed = false) => {
+      const milestone = (phase, at, fields) => ({
+        body: `<!-- runstate:v1 -->\nphase=${phase} status=done run=r-${issue}-aaaa at=${at} ${fields}\n`,
+      });
+      const gate = milestone(
+        'gate',
+        '2026-08-26T00:00:00Z',
+        model ? `model=${model} next=setup` : 'next=setup'
+      );
+      const ship = milestone('ship', '2026-08-27T02:00:00Z', 'next=report');
+      const resume = milestone('implement', '2026-08-27T01:00:00Z', 'next=review');
+      return { number: issue, comments: resumed ? [gate, resume, ship] : [gate, ship] };
+    };
+    const byRepo = {
+      [repoA]: [
+        done(1, 'observed-zero'),
+        done(2, 'subscription'),
+        done(3, 'estimated'),
+        done(4, null),
+        done(5, 'resumed', true),
+        done(6, 'partial', true),
+      ],
+      [repoB]: [done(1, 'other-repo')],
+    };
+    const attempt = (issue, timestamp, values = {}) => ({
+      unit: `issue:${issue}`,
+      cwd: cwdA,
+      timestamp,
+      tier: 'mid',
+      llm: 'codex',
+      input_tokens: 20,
+      output_tokens: 5,
+      cache_creation_tokens: 0,
+      cache_read_tokens: 0,
+      ...values,
+    });
+    const zero = attempt(1, '2026-08-27T00:00:00Z', { total_cost_usd: 0 });
+    const resumed = attempt(5, '2026-08-27T00:00:00Z', { total_cost_usd: 1.25 });
+    const entries = [
+      zero,
+      zero,
+      attempt(2, '2026-08-27T00:00:00Z', { total_cost_usd: 0, cost_available: false }),
+      attempt(3, '2026-08-27T00:00:00Z', { estimated_cost_usd: 9.5 }),
+      resumed,
+      { ...resumed, timestamp: '2026-08-27T02:00:00Z', total_cost_usd: 2.75 },
+      attempt(6, '2026-08-27T00:00:00Z', { total_cost_usd: 1 }),
+      attempt(6, '2026-08-27T02:00:00Z', { total_cost_usd: null, cache_creation_tokens: null }),
+      attempt(1, '2026-08-27T00:00:00Z', { cwd: cwdB, total_cost_usd: 12 }),
+      attempt(4, '2026-08-27T00:00:00Z', { cwd: null, total_cost_usd: 99 }),
+    ];
+    const paths = Object.keys(byRepo).map((repo) =>
+      join(home, '.dossier', 'sched', projectSlug(repo))
+    );
+    const jsonl = (lines) => `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`;
+    for (const dir of paths) mkdirSync(join(dir, 'runs'), { recursive: true });
+    writeFileSync(join(home, '.dossier', 'runs.jsonl'), jsonl(entries));
+    const spawned = (issue, ts, event = 'spawned') => ({
+      issue,
+      ts,
+      event,
+      tier: 'mid',
+      cmd: 'codex exec',
+    });
+    writeFileSync(
+      join(paths[0], 'events.jsonl'),
+      jsonl([
+        spawned(1, '2026-08-26T00:00:00Z'),
+        spawned(5, '2026-08-26T00:00:00Z'),
+        spawned(5, '2026-08-27T00:00:00Z', 'redispatched'),
+        spawned(5, '2026-08-27T00:00:00Z', 'redispatched'),
+        spawned(5, '2026-08-27T00:00:00.001Z'),
+        spawned(6, '2026-08-26T00:00:00Z'),
+        spawned(6, '2026-08-27T00:00:00Z', 'redispatched'),
+        spawned(6, '2026-08-27T00:00:00.001Z'),
+      ])
+    );
+    // A raw result that claims zero cannot fill an explicitly unpriced subscription record.
+    writeFileSync(
+      join(paths[0], 'runs', 'issue-2.log'),
+      jsonl([{ type: 'result', uuid: 'result-1', total_cost_usd: 0 }])
+    );
+    const execFile = (cmd, args) => {
+      if (cmd === 'git') return `https://github.com/${args[1] === cwdA ? repoA : repoB}.git\n`;
+      if (cmd === 'gh' && args[0] === 'pr') return '[]';
+      if (cmd === 'gh') return JSON.stringify(byRepo[args[args.indexOf('--repo') + 1]]);
+      throw new Error(`unexpected command: ${cmd}`);
+    };
+    const { scorecard, markdown, json, digest } = main({
+      repoRoot: REPO_ROOT,
+      repos: [repoA, repoB],
+      dryRun: true,
+      execFile,
+      home,
+      now: new Date('2026-09-02T00:00:00Z'),
+      log: () => {},
+    });
+    expect(scorecard.grandTotal).toMatchObject({
+      n: 7,
+      delivered: 7,
+      deliveryRate: 1,
+      escalations: 2,
+    });
+    expect(scorecard.coverageByRepo).toMatchObject([
+      {
+        repo: repoA,
+        comparisonComplete: false,
+        fields: {
+          actualModel: { numerator: 3, denominator: 6, coverage: 3 / 6, partial: 2 },
+          executor: { numerator: 5, denominator: 6, coverage: 5 / 6 },
+          tier: { numerator: 5, denominator: 6, coverage: 5 / 6 },
+          billableUsage: { numerator: 4, denominator: 6, coverage: 4 / 6, partial: 1, missing: 1 },
+          cost: {
+            numerator: 2,
+            denominator: 6,
+            coverage: 2 / 6,
+            knownZero: 1,
+            unsupported: 1,
+            estimated: 1,
+            partial: 1,
+            missing: 1,
+            reportedUsd: 5,
+            estimatedUsd: 9.5,
+          },
+        },
+      },
+      {
+        repo: repoB,
+        comparisonComplete: true,
+        fields: { cost: { numerator: 1, denominator: 1, coverage: 1, reportedUsd: 12 } },
+      },
+    ]);
+    const models = new Map(scorecard.totals.map((row) => [row.model, row]));
+    expect(models.get('observed-zero').costPerDeliveredUsd).toBe(0);
+    expect(models.get('other-repo').costPerDeliveredUsd).toBe(12);
+    expect(models.get('resumed').costPerDeliveredUsd).toBe(4);
+    expect(models.get('resumed').billableTokensPerDeliveredIssue).toBe(50);
+    expect(models.get('subscription').costPerDeliveredUsd).toBeNull();
+    expect(models.get('estimated').costPerDeliveredUsd).toBeNull();
+    expect(models.get('partial').costPerDeliveredUsd).toBeNull();
+    expect(JSON.parse(json).coverageByRepo).toEqual(scorecard.coverageByRepo);
+    expect(markdown).toContain(
+      '| example/alpha | 3/6 (50%) | 5/6 (83%) | 5/6 (83%) | 4/6 (67%) | 2/6 (33%) | Incomplete |'
+    );
+    expect(markdown).toContain('| example/alpha | 1 | 1 | 1 | 1 | 1 | $5.000 | $9.500 |');
+    expect(digest).toContain('alpha (incomplete coverage)');
+    expect(digest).toContain('beta other-repo ($12.000');
+    expect(scorecard.warnings).toContain(
+      '1 scheduler record(s) lack a verifiable GitHub repository and were omitted.'
+    );
   });
 
   it('normalizes a routing-prefixed, opencode-alias-marked model id (AC2)', () => {
@@ -1328,6 +1730,15 @@ describe('per-dispatch agent run logs — the third source AC1 names', () => {
       expect(agg.duration_ms).toBe(150_000);
       expect(agg.input_tokens).toBe(30);
       expect(agg.cache_read_tokens).toBe(120);
+    });
+
+    it('deduplicates a repeated result and retains a distinct result from the same session', () => {
+      const first = resultLine({ uuid: 'result-1', session_id: 'session-fixture' });
+      const resumed = resultLine({ uuid: 'result-2', session_id: 'session-fixture' });
+      expect(aggregateAgentRunLog(first + first + resumed)).toMatchObject({
+        runs: 2,
+        total_cost_usd: 3,
+      });
     });
 
     it('ignores streamed agent events and keeps only the result record', () => {

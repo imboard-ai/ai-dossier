@@ -39,6 +39,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseAgentUsage } from '@ai-dossier/core';
 import {
   buildBatchRunLogEntries,
   JOURNAL_FILE,
@@ -125,7 +126,16 @@ export function pickCanonicalRun(runs, deliveredPhases = FALLBACK_DELIVERED_PHAS
  * `fence-written` event ever mentioned — shared by `buildDispatchInfo`'s own default and
  * `joinRepoRows`' fallback so the two can't silently drift apart on a future field. */
 function emptyDispatchEntry() {
-  return { tier: null, agentCli: null, stalls: 0, escalations: 0, unverifiedExits: 0 };
+  return {
+    tier: null,
+    agentCli: null,
+    dispatches: 0,
+    launches: [],
+    latestSpawnAt: null,
+    stalls: 0,
+    escalations: 0,
+    unverifiedExits: 0,
+  };
 }
 
 /** Dispatch tier / agent CLI / stall+escalation+unverified-exit counts, keyed by issue. */
@@ -140,16 +150,29 @@ export function buildDispatchInfo(events, sinceIso, untilIso) {
     return entry;
   };
 
+  const seen = new Set();
+  const start = Date.parse(sinceIso);
+  const end = Date.parse(untilIso);
   for (const event of events) {
-    if (typeof event.issue !== 'number') continue;
-    if (typeof event.ts !== 'string' || event.ts < sinceIso || event.ts > untilIso) continue;
+    if (typeof event.issue !== 'number' || typeof event.ts !== 'string') continue;
+    const timestamp = Date.parse(event.ts);
+    if (!Number.isFinite(timestamp) || timestamp > end) continue;
+    const inWindow = timestamp >= start;
+    if (!inWindow && event.event !== 'spawned') continue;
+    if (!addOnce(seen, event)) continue;
     const entry = get(event.issue);
-
+    const executor = typeof event.cmd === 'string' ? event.cmd.trim().split(/\s+/)[0] : '';
+    if (event.event === 'spawned') {
+      // A scored issue contributes its full history. Count successful launches,
+      // including older ones and launches missing executor or tier labels.
+      entry.dispatches++;
+      entry.launches.push({ executor, tier: event.tier, model: event.model });
+      entry.latestSpawnAt = Math.max(entry.latestSpawnAt ?? timestamp, timestamp);
+    }
+    if (!inWindow) continue;
     if (event.event === 'spawned' || event.event === 'redispatched') {
-      if (typeof event.tier === 'string') entry.tier = event.tier;
-      if (typeof event.cmd === 'string' && event.cmd.trim()) {
-        entry.agentCli = event.cmd.trim().split(/\s+/)[0];
-      }
+      if (knownLabel(event.tier)) entry.tier = event.tier;
+      if (executor) entry.agentCli = executor;
     }
     if (event.event === 'redispatched') entry.escalations += 1;
     if (event.event === 'stalled') entry.stalls += 1;
@@ -188,38 +211,129 @@ function sumOrNull(values) {
   return present.length > 0 ? sum(present) : null;
 }
 
+function recordKey(record, excluded) {
+  return JSON.stringify(
+    Object.keys(record)
+      .filter((field) => field !== excluded)
+      .sort()
+      .map((field) => [field, record[field]])
+  );
+}
+
+function addOnce(seen, record) {
+  const key = recordKey(record);
+  if (seen.has(key)) return false;
+  seen.add(key);
+  return true;
+}
+
+function measuredNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function measuredCost(entry) {
+  if (entry.cost_available === false) return { status: 'unsupported' };
+  const estimate =
+    entry.estimated_cost_usd ?? (entry.cost_estimated === true ? entry.total_cost_usd : null);
+  if (measuredNumber(estimate)) return { status: 'estimated', value: estimate };
+  if (entry.cost_estimated !== true && measuredNumber(entry.total_cost_usd)) {
+    return { status: 'known', value: entry.total_cost_usd };
+  }
+  return { status: 'missing' };
+}
+
+function measuredUsage(entry) {
+  const counts = [
+    entry.input_tokens,
+    entry.output_tokens,
+    entry.cache_creation_tokens,
+    entry.cache_read_tokens,
+  ];
+  if (counts.every(measuredNumber)) return { status: 'known', value: sum(counts) };
+  return { status: counts.some(measuredNumber) ? 'partial' : 'missing' };
+}
+
+function issueMeasurement(primary, fallback, attempts, measure) {
+  const samples = primary.map(measure);
+  // A second representation of the same attempts fills an entirely absent field.
+  // A partial or explicitly unpriced primary measurement cannot be completed by
+  // also counting the totals from a log that may describe those same attempts.
+  const chosen = samples.some((sample) => sample.status !== 'missing')
+    ? samples
+    : fallback.map(measure);
+  const known = chosen.filter((sample) => sample.status === 'known');
+  const estimates = chosen.filter((sample) => sample.status === 'estimated');
+  const unsupported = chosen.filter((sample) => sample.status === 'unsupported').length;
+  const observedValue = sumOrNull(known.map((sample) => sample.value));
+  const estimatedValue = sumOrNull(estimates.map((sample) => sample.value));
+  let status = 'missing';
+  if (known.length === attempts) status = 'known';
+  else if (estimates.length === attempts) status = 'estimated';
+  else if (unsupported === attempts) status = 'unsupported';
+  else if (chosen.some((sample) => sample.status !== 'missing')) status = 'partial';
+  return { status, observedValue, estimatedValue, unsupported, fromFallback: chosen !== samples };
+}
+
 /**
  * One run log's `result` records rolled into the same field shape `buildSchedCostReport`
  * produces, so the two are mergeable without a translation layer.
  *
  * A log accumulates across redispatches (the engine appends rather than truncating), so
  * every `result` record in it is summed — that is the issue's whole dispatch cost, which is
- * what `runs.jsonl` reports too.
+ * what `runs.jsonl` reports too. A replay with the same result id counts once.
  */
-export function aggregateAgentRunLog(text) {
-  const results = [];
+export function aggregateAgentRunLog(text, seen = new Set()) {
+  const measurements = [];
   for (const line of text.split('\n')) {
-    // Prefilter before parsing: these logs carry megabytes of streamed agent events, and
-    // only the `result` record (the one line that carries a cost) is worth JSON.parse.
-    if (!line.includes('"total_cost_usd"')) continue;
+    // The log accumulates across dispatches. Normalize one terminal result at
+    // a time so the canonical stream parser does not retain only the last one.
+    if (!line.includes('"result"')) continue;
     try {
       const record = JSON.parse(line);
-      if (record?.type === 'result') results.push(record);
+      if (record?.type !== 'result') continue;
+      // Session ids survive resumption. Only a result id identifies a replay.
+      if (typeof record.uuid === 'string' && record.uuid && seen.has(record.uuid)) continue;
+
+      const parsed = parseAgentUsage(line);
+      const models = Object.entries(record.modelUsage ?? {})
+        .filter(([, usage]) => usage !== null && typeof usage === 'object' && !Array.isArray(usage))
+        .map(([model]) => model);
+      const { result_text: _result, ...usage } = parsed ?? {};
+      measurements.push({
+        ...usage,
+        models: distinctLabels(
+          [...models, usage.model].filter(
+            (model) =>
+              typeof model === 'string' && model.length <= 200 && !/[\p{Cc}\p{Cf}]/u.test(model)
+          )
+        ).slice(0, 16),
+        hasResultId: typeof record.uuid === 'string' && record.uuid !== '',
+        cost_available: record.cost_available ?? usage.cost_available,
+        cost_estimated: record.cost_estimated,
+        estimated_cost_usd: record.estimated_cost_usd,
+        duration_ms: record.duration_ms,
+      });
+      if (typeof record.uuid === 'string' && record.uuid) seen.add(record.uuid);
     } catch {
-      // A truncated final line (the engine was killed mid-write) is not a parse failure
-      // worth reporting — the rest of the log still aggregates.
+      // Ignore truncated result lines while retaining the other attempts.
     }
   }
-  if (results.length === 0) return null;
-  const usage = (key) => results.map((r) => r.usage?.[key]);
+  if (measurements.length === 0) return null;
+  const total = (field) => sumOrNull(measurements.map((sample) => sample[field]));
   return {
-    runs: results.length,
-    total_cost_usd: sumOrNull(results.map((r) => r.total_cost_usd)),
-    input_tokens: sumOrNull(usage('input_tokens')),
-    output_tokens: sumOrNull(usage('output_tokens')),
-    cache_creation_tokens: sumOrNull(usage('cache_creation_input_tokens')),
-    cache_read_tokens: sumOrNull(usage('cache_read_input_tokens')),
-    duration_ms: sumOrNull(results.map((r) => r.duration_ms)),
+    runs: measurements.length,
+    measurements,
+    total_cost_usd: sumOrNull(
+      measurements
+        .map(measuredCost)
+        .filter((sample) => sample.status === 'known')
+        .map((sample) => sample.value)
+    ),
+    input_tokens: total('input_tokens'),
+    output_tokens: total('output_tokens'),
+    cache_creation_tokens: total('cache_creation_tokens'),
+    cache_read_tokens: total('cache_read_tokens'),
+    duration_ms: total('duration_ms'),
   };
 }
 
@@ -232,7 +346,10 @@ export function aggregateAgentRunLog(text) {
  */
 export function mergeCost(primary, fallback) {
   if (!primary && !fallback) return null;
-  const pick = (field) => primary?.[field] ?? fallback?.[field] ?? null;
+  const pick = (field) => {
+    if (field === 'total_cost_usd' && primary?.cost === 'unpriced') return null;
+    return primary?.[field] ?? fallback?.[field] ?? null;
+  };
   const costFromFallback = primary?.total_cost_usd == null && fallback?.total_cost_usd != null;
   return {
     total_cost_usd: pick('total_cost_usd'),
@@ -286,6 +403,102 @@ function phaseSecondsOf(run) {
   return byPhase;
 }
 
+function distinctLabels(values) {
+  return [
+    ...new Set(
+      values
+        .flatMap((value) => (typeof value === 'string' ? value.split(',') : []))
+        .map((value) => value.trim())
+        .filter(knownLabel)
+    ),
+  ];
+}
+
+function labelCoverage(attempts, ...sources) {
+  // These sources can describe the same launches. A field is complete only
+  // when one source covers the cohort, without adding overlapping samples.
+  const covered = Math.max(...sources.map((source) => source.filter(Boolean).length));
+  return covered >= attempts ? 'known' : covered > 0 ? 'partial' : 'missing';
+}
+
+function omitAmbiguousReplays(primary, corroboratedAttempts) {
+  if (primary.length <= corroboratedAttempts) return primary;
+  const keys = primary.map((entry) => recordKey(entry, 'timestamp'));
+  const seen = new Set();
+  const repeated = new Set();
+  for (const key of keys) {
+    if (seen.has(key)) repeated.add(key);
+    seen.add(key);
+  }
+  // Two otherwise identical rows with distinct timestamps may be two
+  // attempts or a second record of one attempt. Retain neither amount when
+  // there are too few independently evidenced launches or result ids.
+  return primary.filter((_, index) => !repeated.has(keys[index]));
+}
+
+function dispatchAttribution(run, dispatch, primary, secondary, normalizeModel) {
+  const launches = dispatch.launches ?? [];
+  const eligible = omitAmbiguousReplays(
+    primary,
+    Math.max(launches.length, secondary.filter((sample) => sample.hasResultId).length, 1)
+  );
+  const ambiguous = eligible.length < primary.length;
+  const completionTimes = primary
+    .map((entry) => Date.parse(entry.timestamp))
+    .filter(Number.isFinite);
+  // A completion before the latest launch cannot describe that launch. Even
+  // when older spawn events are gone, the new attempt increases the minimum.
+  const beforeLatest =
+    dispatch.latestSpawnAt !== null &&
+    completionTimes.length > 0 &&
+    completionTimes.every((time) => time < dispatch.latestSpawnAt);
+  const attempts = Math.max(
+    launches.length,
+    primary.length + Number(beforeLatest),
+    secondary.length,
+    1
+  );
+  const reported = distinctLabels(secondary.flatMap((sample) => sample.models ?? []));
+  const gate = distinctLabels([run.model]);
+  const models = reported.length ? reported : gate;
+  const allModels = distinctLabels([
+    ...reported,
+    ...gate,
+    ...launches.map((launch) => launch.model),
+    ...primary.map((entry) => entry.model),
+  ]);
+  const comparableNames = distinctLabels(allModels.map(normalizeModel));
+  const executorSources = [
+    launches.map((launch) => launch.executor),
+    eligible.map((entry) => entry.llm),
+  ].map((source) =>
+    source.map((value) => (knownLabel(value) ? value.trim().split(/[\\/]/).at(-1) : null))
+  );
+  const tierSources = [
+    launches.map((launch) => launch.tier),
+    eligible.map((entry) => entry.tier),
+  ].map((source) => source.map((value) => (knownLabel(value) ? value.trim() : null)));
+
+  return {
+    attempts,
+    beforeLatest,
+    ambiguous,
+    eligible,
+    models,
+    actualModel: labelCoverage(
+      attempts,
+      secondary.map((sample) => sample.models?.length > 0),
+      [gate.length > 0]
+    ),
+    executor: labelCoverage(attempts, ...executorSources),
+    tier: labelCoverage(attempts, ...tierSources),
+    mixed:
+      comparableNames.length > 1 ||
+      reported.length > 1 ||
+      [executorSources, tierSources].some((sources) => distinctLabels(sources.flat()).length > 1),
+  };
+}
+
 /**
  * Join one repo's runstate trails, sched cost report, and dispatch info into one row per
  * issue. Pure — every input is already-parsed data, so this is unit-testable without gh,
@@ -297,6 +510,7 @@ export function joinRepoRows({
   statsReport,
   schedCost,
   runLogCost = new Map(),
+  runEntriesByIssue,
   dispatchInfo,
   canonicalModelFn,
   providerOfFn,
@@ -315,21 +529,59 @@ export function joinRepoRows({
   for (const [issue, runs] of runsByIssue) {
     const run = pickCanonicalRun(runs, deliveredPhases);
     if (!run) continue;
-    const cost = mergeCost(costByIssue.get(issue), runLogCost.get(issue));
+    const primaryCost = costByIssue.get(issue);
+    const fallback = runLogCost.get(issue);
+    const cost = mergeCost(primaryCost, fallback);
     const dispatch = dispatchInfo.get(issue) ?? emptyDispatchEntry();
+    const tier = dispatch.tier ?? primaryCost?.tier ?? null;
+    const primary = runEntriesByIssue?.get(issue) ?? [];
+    const secondary = fallback?.measurements ?? [];
+    const agentCli =
+      dispatch.agentCli ??
+      primary.findLast((entry) => knownLabel(entry.llm))?.llm ??
+      primaryCost?.provider ??
+      null;
+    const { eligible, ...attribution } = dispatchAttribution(
+      run,
+      dispatch,
+      primary,
+      secondary,
+      canonicalModelFn
+    );
+    const measure = (read) => {
+      const measurement = issueMeasurement(eligible, secondary, attribution.attempts, read);
+      if (attribution.ambiguous && measurement.fromFallback) {
+        return { ...measurement, status: 'partial', observedValue: null, estimatedValue: null };
+      }
+      if (attribution.ambiguous && measurement.status === 'missing') measurement.status = 'partial';
+      return measurement;
+    };
+    const measurements = runEntriesByIssue
+      ? { cost: measure(measuredCost), usage: measure(measuredUsage) }
+      : null;
     const { fixed, escalated, acMet, acTotal } = reviewFieldsOf(milestonesByIssue.get(issue) ?? []);
+    const model =
+      distinctLabels(attribution.models.map(canonicalModelFn)).join(',').slice(0, 200) || null;
+    const rawModel = attribution.models.join(',').slice(0, 200) || null;
 
     rows.push({
       repo,
       issue,
-      model: run.model === null ? null : canonicalModelFn(run.model),
-      rawModel: run.model,
-      provider: run.model === null ? null : providerOfFn(run.model),
-      tier: dispatch.tier ?? cost?.tier ?? null,
-      agentCli: dispatch.agentCli,
+      model,
+      rawModel,
+      provider: attribution.models.length === 1 ? providerOfFn(rawModel) : null,
+      tier,
+      agentCli,
+      measurements,
+      attribution: runEntriesByIssue ? attribution : null,
+      mixedDispatch: attribution.mixed,
       delivered: isDelivered(run, deliveredPhases),
       blocked: isBlocked(run),
-      costUsd: cost?.total_cost_usd ?? null,
+      costUsd: measurements
+        ? measurements.cost.status === 'known'
+          ? measurements.cost.observedValue
+          : null
+        : (cost?.total_cost_usd ?? null),
       inputTokens: cost?.input_tokens ?? null,
       outputTokens: cost?.output_tokens ?? null,
       // Cache tokens are billed, and on this fleet they dominate: issue #540's published
@@ -338,7 +590,13 @@ export function joinRepoRows({
       cacheCreationTokens: cost?.cache_creation_tokens ?? null,
       cacheReadTokens: cost?.cache_read_tokens ?? null,
       apiMinutes: cost?.duration_ms != null ? cost.duration_ms / 60000 : null,
-      costSource: cost?.costSource ?? null,
+      costSource: measurements
+        ? measurements.cost.status === 'known'
+          ? measurements.cost.fromFallback
+            ? 'agent-log'
+            : 'runs.jsonl'
+          : null
+        : (cost?.costSource ?? null),
       stalls: dispatch.stalls,
       escalations: dispatch.escalations,
       unverifiedExits: dispatch.unverifiedExits,
@@ -396,6 +654,84 @@ function phaseMediansOf(rows) {
     .sort((a, b) => b.medianSeconds - a.medianSeconds);
 }
 
+const COVERAGE_FIELDS = {
+  actualModel: 'Actual model',
+  executor: 'Executor',
+  tier: 'Tier',
+  billableUsage: 'Billable usage',
+  cost: 'Reported cost',
+};
+
+function knownLabel(value) {
+  return typeof value === 'string' && !/^(?:unknown|<unknown>|auto|n\/a)?$/i.test(value.trim());
+}
+
+function coverageOf(rows) {
+  const fields = {};
+  for (const key of Object.keys(COVERAGE_FIELDS)) {
+    const statuses = { known: 0, missing: 0, unsupported: 0, estimated: 0, partial: 0 };
+    let knownZero = 0;
+    let observedTotal = null;
+    let estimatedTotal = null;
+    let withUnsupportedDispatch = 0;
+    for (const row of rows) {
+      const measurement =
+        key === 'cost'
+          ? (row.measurements?.cost ?? measuredCost({ total_cost_usd: row.costUsd }))
+          : key === 'billableUsage'
+            ? (row.measurements?.usage ??
+              measuredUsage({
+                input_tokens: row.inputTokens,
+                output_tokens: row.outputTokens,
+                cache_creation_tokens: row.cacheCreationTokens,
+                cache_read_tokens: row.cacheReadTokens,
+              }))
+            : null;
+      if (measurement) {
+        statuses[measurement.status]++;
+        if (measurement.unsupported > 0) withUnsupportedDispatch++;
+        const observed = measurement.observedValue ?? measurement.value;
+        if (measurement.status === 'known' && observed === 0) knownZero++;
+        observedTotal = sumOrNull([observedTotal, observed]);
+        estimatedTotal = sumOrNull([estimatedTotal, measurement.estimatedValue]);
+        continue;
+      }
+      const labels = { actualModel: row.model, executor: row.agentCli, tier: row.tier };
+      const status = row.attribution?.[key] ?? (knownLabel(labels[key]) ? 'known' : 'missing');
+      statuses[status]++;
+    }
+    fields[key] = {
+      numerator: statuses.known,
+      denominator: rows.length,
+      coverage: rows.length ? statuses.known / rows.length : null,
+      knownZero,
+      missing: statuses.missing,
+      unsupported: statuses.unsupported,
+      estimated: statuses.estimated,
+      partial: statuses.partial,
+      ...(key === 'cost'
+        ? {
+            reportedUsd: observedTotal,
+            estimatedUsd: estimatedTotal,
+            withUnsupportedDispatch,
+          }
+        : {}),
+    };
+  }
+  return fields;
+}
+
+function billableTokensOf(row) {
+  if (row.measurements) {
+    const usage = row.measurements.usage;
+    return usage.status === 'known' ? usage.observedValue : null;
+  }
+  if (row.inputTokens == null || row.outputTokens == null) return null;
+  return (
+    row.inputTokens + row.outputTokens + (row.cacheCreationTokens ?? 0) + (row.cacheReadTokens ?? 0)
+  );
+}
+
 /** One bucket's rollup: cost/quality/speed over its rows, plus the confidence count. */
 function bucketFrom(rows) {
   const n = rows.length;
@@ -412,20 +748,20 @@ function bucketFrom(rows) {
   const acMet = sum(conformanceRows.map((r) => r.acMet));
   const acTotal = sum(conformanceRows.map((r) => r.acTotal));
   const deliveredWallClock = delivered.map((r) => r.wallClockMinutes).filter((v) => v != null);
-  // Tokens only from rows carrying BOTH halves: averaging input and output over separately
-  // filtered sample sets produced a figure that was not any real issue's token count, and
-  // silently contributed a 0 term whenever one side was missing.
-  const tokenRows = delivered.filter((r) => r.inputTokens != null && r.outputTokens != null);
-  // A row that reported no cache fields at all contributes its uncached tokens only; the
-  // count is disclosed so a bucket where that happened is not read as a like-for-like total.
+  const tokenRows = delivered.filter((row) => billableTokensOf(row) !== null);
   const cacheTokenRows = tokenRows.filter(
     (r) => r.cacheCreationTokens != null || r.cacheReadTokens != null
   );
-  const billableTokensOf = (r) =>
-    r.inputTokens + r.outputTokens + (r.cacheCreationTokens ?? 0) + (r.cacheReadTokens ?? 0);
 
   return {
     n,
+    ...(rows.some((row) => row.measurements)
+      ? {
+          coverage: coverageOf(rows),
+          deliveredCoverage: coverageOf(delivered),
+          mixedDispatchIssues: rows.filter((row) => row.mixedDispatch).length,
+        }
+      : {}),
     delivered: delivered.length,
     blocked: blocked.length,
     deliveryRate: n > 0 ? delivered.length / n : null,
@@ -497,7 +833,7 @@ function providerBreakdown(rows) {
  */
 export function aggregateScorecard(
   rows,
-  { windowStart, windowEnd, generatedAt, windowDays = null, since = null }
+  { windowStart, windowEnd, generatedAt, windowDays = null, since = null, repositories = [] }
 ) {
   const byKey = new Map();
   const byModel = new Map();
@@ -567,6 +903,26 @@ export function aggregateScorecard(
     buckets,
     totals,
     repoTotals,
+    coverageByRepo: [...new Set([...repositories, ...rows.map((row) => row.repo)])]
+      .sort()
+      .map((repo) => {
+        const cohort = rows.filter((row) => row.repo === repo);
+        const fields = coverageOf(cohort);
+        const mixedDispatchIssues = cohort.filter((row) => row.mixedDispatch).length;
+        const ambiguousIssues = cohort.filter((row) => row.attribution?.ambiguous).length;
+        return {
+          repo,
+          fields,
+          delivered: coverageOf(cohort.filter((row) => row.delivered)),
+          mixedDispatchIssues,
+          ambiguousIssues,
+          mixedDeliveredIssues: cohort.filter((row) => row.mixedDispatch && row.delivered).length,
+          comparisonComplete:
+            mixedDispatchIssues === 0 &&
+            ambiguousIssues === 0 &&
+            Object.values(fields).every((field) => field.coverage === 1),
+        };
+      }),
     grandTotal,
     phases: phaseMediansOf(rows),
   };
@@ -722,6 +1078,57 @@ function regenerateCommand(scorecard) {
   return 'npm run scorecard';
 }
 
+function renderCoverage(records) {
+  const coverageCell = (field) =>
+    `${field.numerator}/${field.denominator} (${fmtPct(field.coverage)})`;
+  const lines = [
+    '## Attribution coverage by repository',
+    '',
+    'The denominator is scored issues in the selected window. Each issue counts once,',
+    'including resumed runs. The issue’s dispatch history through the snapshot contributes',
+    'to its coverage. Actual models come from agent results, with a milestone as evidence',
+    'for one attempt. Executor and tier require recorded labels. Each evidenced dispatch',
+    'must have a label or measurement for an issue to count as covered for that field.',
+    'Billable usage requires all four token counters for every evidenced dispatch.',
+    '',
+    `| Repository | ${Object.values(COVERAGE_FIELDS).join(' | ')} | Comparison |`,
+    '|---|---|---|---|---|---|---|',
+  ];
+  for (const { repo, fields, comparisonComplete } of records) {
+    lines.push(
+      `| ${safeCell(repo)} | ${Object.keys(COVERAGE_FIELDS)
+        .map((key) => coverageCell(fields[key]))
+        .join(' | ')} | ${comparisonComplete ? 'Complete' : 'Incomplete'} |`
+    );
+  }
+  lines.push(
+    '',
+    '| Repository | Known zero USD | Missing USD | Unsupported USD | Estimated USD only | Partial USD | Reported USD subtotal | Estimated USD subtotal |',
+    '|---|---:|---:|---:|---:|---:|---:|---:|'
+  );
+  for (const {
+    repo,
+    fields: { cost },
+  } of records) {
+    lines.push(
+      `| ${safeCell(repo)} | ${cost.knownZero} | ${cost.missing} | ${cost.unsupported} | ${cost.estimated} | ${cost.partial} | ${fmtUsd(cost.reportedUsd)} | ${fmtUsd(cost.estimatedUsd)} |`
+    );
+  }
+  lines.push(
+    '',
+    'A partial issue has mixed or incomplete measurements across dispatches. Subtotals',
+    'include only the measured portions and may be incomplete. Reported USD is telemetry',
+    'from the executor, independent of invoiced spend. Estimated USD stays separate.',
+    'Subscription quota never supplies a USD amount. Model rankings remain provisional',
+    'where coverage is incomplete or multiple dispatch routes contributed to an issue.',
+    'Cost and tokens per delivered issue use complete measurements only. The JSON sidecar',
+    'also gives coverage for delivered issues alone and counts mixed routes and suspected',
+    'replays. When separate attempts cannot be corroborated, ambiguous rows are excluded',
+    'from monetary and token subtotals.'
+  );
+  return lines;
+}
+
 export function renderMarkdown(scorecard, { isFirstSnapshot = true } = {}) {
   const lines = [
     '# Model Scorecard',
@@ -783,6 +1190,8 @@ export function renderMarkdown(scorecard, { isFirstSnapshot = true } = {}) {
     );
   }
 
+  if (scorecard.coverageByRepo?.length) lines.push('', ...renderCoverage(scorecard.coverageByRepo));
+
   const amortizationLines = renderBatchAmortization(scorecard.batchAmortization);
   if (amortizationLines.length > 0) lines.push('', ...amortizationLines);
 
@@ -842,12 +1251,13 @@ export function renderMarkdown(scorecard, { isFirstSnapshot = true } = {}) {
     '  written (`gate` records the bare model id), but 1M-context is billed differently, so',
     '  folding it would blend two cost profiles to fix a formatting slip. Read the two rows',
     '  together when judging quality, separately when judging cost.',
-    '- **Cost comes from two sources, and the column says which.** `~/.dossier/runs.jsonl`',
-    '  is authoritative; where a dispatch predates the telemetry fix (#564) and left it null,',
-    "  the figure is recovered from that dispatch's own agent log under",
-    '  `~/.dossier/sched/<slug>/runs/`. Both are on-host only — a dispatch run from another',
-    '  machine has neither, and its row reads `N/A` because the data is elsewhere, not',
-    '  because it was free.',
+    '- **Telemetry coverage is limited to evidence on this host.** Global `runs.jsonl`',
+    '  scheduler issue records are scoped by the recorded working directory’s local GitHub',
+    '  origin. Entries without an issue unit, including ordinary CLI runs, and entries with',
+    '  an unknown origin do not contribute. Repository-local agent logs can supply an absent',
+    '  measurement, but their totals are never added to overlapping global entries.',
+    '  The count of evidenced dispatches is a lower bound. Older or off-host attempts',
+    '  may have left no dispatch evidence at all.',
     '- **`Δ vs prev` is snapshot-over-snapshot, not a strict 7-day delta.** It compares this',
     '  run against whatever sidecar is on the base branch — two overlapping 30-day windows',
     '  when the weekly cron produced both, and a longer gap whenever a weekly PR went',
@@ -858,11 +1268,11 @@ export function renderMarkdown(scorecard, { isFirstSnapshot = true } = {}) {
     '  whole dispatch history — so an old run on an issue merely touched inside the window',
     '  counts in full. Read the window as "every run on an issue active in the last N days",',
     '  not "every run started in the last N days".',
-    '- **A `<unknown>` tier is usually an artifact of that mismatch, not an untiered',
-    '  dispatch.** Tier and agent CLI come from `events.jsonl` events *inside* the window,',
-    '  while the trail data behind the same row is not time-filtered — so a run whose',
-    '  dispatch event predates the window keeps its outcome columns and loses its tier. The',
-    '  per-model totals fold tiers away and are unaffected; only the per-tier rows split.',
+    '- **Coverage uses recorded launches through the snapshot, including launches before',
+    '  the window.** The scorecard still counts stalls and escalations inside the window.',
+    '  The bucket’s tier and executor display can be unknown when the local history has',
+    '  no row for the selected window. Conflicting gate, requested, or actual model labels',
+    '  are flagged as mixed since their costs cannot safely be ranked under one model.',
     '- **Cost and API-minutes per phase are not separable.** A dispatch is usually one',
     '  continuous agent session covering several phases, so both are recorded per issue, not',
     '  per phase — the per-phase section above reports wall-clock only, which the milestone',
@@ -910,9 +1320,13 @@ export function renderDigest(scorecard, previous) {
   // repo count -- so each dimension is one line listing every repo's winner, rather than
   // one line per repo.
   const repos = [...new Set(scorecard.repoTotals?.map((r) => r.repo) ?? [])].sort();
-  const perRepo = (pick, better, format) => {
+  const perRepo = (pick, better, format, compare = () => true) => {
     const parts = [];
     for (const repo of repos) {
+      if (!compare(repo)) {
+        parts.push(`${safeCell(shortRepo(repo))} (incomplete coverage)`);
+        continue;
+      }
       const rows = scorecard.repoTotals.filter((r) => r.repo === repo);
       const winner = best(rows, pick, better);
       if (winner)
@@ -923,20 +1337,38 @@ export function renderDigest(scorecard, previous) {
     return parts.length > 0 ? parts.join(' · ') : null;
   };
 
+  const hasAttribution = (fields) =>
+    ['actualModel', 'executor', 'tier'].every((field) => fields?.[field].coverage === 1);
+  const comparable = (repo, { delivered = false, cost = false } = {}) => {
+    const rows = scorecard.repoTotals.filter((row) => row.repo === repo);
+    if (!rows.some((row) => row.coverage)) return true; // previous scorecard schema
+    const coverage = scorecard.coverageByRepo?.find((row) => row.repo === repo);
+    const fields = delivered ? coverage?.delivered : coverage?.fields;
+    const mixed = delivered ? coverage?.mixedDeliveredIssues : coverage?.mixedDispatchIssues;
+    return (
+      mixed === 0 &&
+      coverage?.ambiguousIssues === 0 &&
+      hasAttribution(fields) &&
+      (!cost || fields?.cost.coverage === 1)
+    );
+  };
   const byCost = perRepo(
     (r) => r.costPerDeliveredUsd,
     lower,
-    (r) => fmtUsd(r.costPerDeliveredUsd)
+    (r) => fmtUsd(r.costPerDeliveredUsd),
+    (repo) => comparable(repo, { delivered: true, cost: true })
   );
   const byQuality = perRepo(
     (r) => r.deliveryRate,
     higher,
-    (r) => fmtPct(r.deliveryRate)
+    (r) => fmtPct(r.deliveryRate),
+    (repo) => comparable(repo)
   );
   const bySpeed = perRepo(
     (r) => r.medianApiMinutes,
     lower,
-    (r) => `${fmtMin(r.medianApiMinutes)} API-min`
+    (r) => `${fmtMin(r.medianApiMinutes)} API-min`,
+    (repo) => comparable(repo, { delivered: true })
   );
 
   // The drop check stays on the repo-folded totals: it answers "did this MODEL regress",
@@ -945,6 +1377,7 @@ export function renderDigest(scorecard, previous) {
   // regression and gave no sign the others existed, which is the opposite of what a
   // routing alert is for. Same one-line-many-values shape as the per-repo lines above.
   const drops = [];
+  let incompleteDrops = false;
   if (previous && Array.isArray(previous.totals)) {
     const prevByModel = new Map(previous.totals.map((t) => [t.model, t]));
     for (const total of scorecard.totals.filter((t) => t.n > 0)) {
@@ -952,6 +1385,13 @@ export function renderDigest(scorecard, previous) {
       if (!prev || prev.deliveryRate == null || total.deliveryRate == null) continue;
       const delta = total.deliveryRate - prev.deliveryRate;
       if (delta < -DELIVERY_RATE_DROP_THRESHOLD) {
+        if (
+          (total.coverage && (!hasAttribution(total.coverage) || total.mixedDispatchIssues > 0)) ||
+          (prev.coverage && (!hasAttribution(prev.coverage) || prev.mixedDispatchIssues > 0))
+        ) {
+          incompleteDrops = true;
+          continue;
+        }
         drops.push({ model: total.model, delta, from: prev.deliveryRate, to: total.deliveryRate });
       }
     }
@@ -974,8 +1414,8 @@ export function renderDigest(scorecard, previous) {
     byQuality ? `🎯 Best delivery rate: ${byQuality}` : '🎯 Best delivery rate: no data',
     bySpeed ? `⚡ Fastest: ${bySpeed}` : '⚡ Fastest: no data',
     drops.length > 0
-      ? `📉 Delivery rate drop >${dropThresholdPoints}pt: ${namedDrops}${dropOverflow}`
-      : `📉 Delivery rate drop >${dropThresholdPoints}pt: none`,
+      ? `📉 Delivery rate drop >${dropThresholdPoints}pt: ${namedDrops}${dropOverflow}${incompleteDrops ? ' · incomplete attribution for other models' : ''}`
+      : `📉 Delivery rate drop >${dropThresholdPoints}pt: ${incompleteDrops ? 'incomplete attribution' : 'none'}`,
     warningCount > 0
       ? `🔗 docs/reports/model-scorecard.md — ⚠️ ${warningCount} data warning(s)`
       : '🔗 docs/reports/model-scorecard.md',
@@ -1250,9 +1690,7 @@ function batchSummaryOf(repo, kind, rows) {
 function fullCycleSummaryOf(repo, rows) {
   const delivered = rows.filter((r) => r.delivered);
   const gateRuns = sum(delivered.map((r) => 1 + (r.ciFixAttempts ?? 0)));
-  const withTokens = delivered.filter((r) => r.inputTokens != null && r.outputTokens != null);
-  const billable = (r) =>
-    r.inputTokens + r.outputTokens + (r.cacheCreationTokens ?? 0) + (r.cacheReadTokens ?? 0);
+  const withTokens = delivered.map(billableTokensOf).filter((value) => value !== null);
   const costs = delivered.map((r) => r.costUsd).filter((v) => v != null);
   const wall = delivered.map((r) => r.wallClockMinutes).filter((v) => v != null);
   return {
@@ -1272,7 +1710,7 @@ function fullCycleSummaryOf(repo, rows) {
     medianGateWallClockMinutes: null,
     wallClockPerShippedIssueMinutes: wall.length > 0 ? sum(wall) / wall.length : null,
     billableTokensPerShippedIssue:
-      withTokens.length > 0 ? sum(withTokens.map(billable)) / withTokens.length : null,
+      withTokens.length > 0 ? sum(withTokens) / withTokens.length : null,
     tokenSamples: withTokens.length,
     costPerShippedIssueUsd: costs.length > 0 ? sum(costs) / costs.length : null,
     costSamples: costs.length,
@@ -1492,6 +1930,7 @@ function ghMergedBatchPrs(repo, since, execFile) {
  */
 function readRunLogCosts(runLogDir) {
   const byIssue = new Map();
+  const seenByIssue = new Map();
   if (!existsSync(runLogDir)) return byIssue;
   let names;
   try {
@@ -1499,19 +1938,89 @@ function readRunLogCosts(runLogDir) {
   } catch {
     return byIssue;
   }
-  for (const name of names) {
+  for (const name of names.sort()) {
     if (!name.endsWith('.log')) continue;
     const issue = issueFromRunLogName(name);
     if (issue === null) continue;
     let aggregate;
     try {
-      aggregate = aggregateAgentRunLog(readFileSync(join(runLogDir, name), 'utf8'));
+      const seen = seenByIssue.get(issue) ?? new Set();
+      seenByIssue.set(issue, seen);
+      aggregate = aggregateAgentRunLog(readFileSync(join(runLogDir, name), 'utf8'), seen);
     } catch {
       continue;
     }
-    if (aggregate) byIssue.set(issue, aggregate);
+    if (!aggregate) continue;
+    const prior = byIssue.get(issue);
+    if (!prior) {
+      byIssue.set(issue, aggregate);
+      continue;
+    }
+    prior.runs += aggregate.runs;
+    prior.measurements.push(...aggregate.measurements);
+    for (const field of [
+      'total_cost_usd',
+      'input_tokens',
+      'output_tokens',
+      'cache_creation_tokens',
+      'cache_read_tokens',
+      'duration_ms',
+    ]) {
+      prior[field] = sumOrNull([prior[field], aggregate[field]]);
+    }
   }
   return byIssue;
+}
+
+function scopeRunEntries(entries, execFile, until) {
+  const byRepo = new Map();
+  const repoByCwd = new Map();
+  const seen = new Set();
+  let unattributed = 0;
+  const repoOf = (cwd) => {
+    if (typeof cwd !== 'string' || !cwd) return null;
+    if (!repoByCwd.has(cwd)) {
+      let repo = null;
+      try {
+        const origin = String(
+          execFile('git', ['-C', cwd, 'remote', 'get-url', 'origin'], {
+            encoding: 'utf8',
+            timeout: 5000,
+            maxBuffer: 4096,
+          })
+        ).trim();
+        repo =
+          /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i
+            .exec(origin)?.[1]
+            .toLowerCase() ?? null;
+      } catch {
+        // An unavailable local checkout cannot establish repository identity.
+      }
+      repoByCwd.set(cwd, repo);
+    }
+    return repoByCwd.get(cwd);
+  };
+
+  for (const entry of entries) {
+    const match = /^issue:(\d+)$/.exec(entry?.unit ?? '');
+    if (!match) continue;
+    // A timestamped exact replay can be removed. Distinct attempts, including
+    // resumed attempts sharing the same issue, stay in the sample.
+    const completedAt = Date.parse(entry.timestamp);
+    if (Number.isFinite(completedAt) && (completedAt > until || !addOnce(seen, entry))) continue;
+    const repo = repoOf(entry.cwd);
+    if (!repo) {
+      unattributed++;
+      continue;
+    }
+    const issues = byRepo.get(repo) ?? new Map();
+    byRepo.set(repo, issues);
+    const issue = Number(match[1]);
+    const rows = issues.get(issue) ?? [];
+    rows.push(entry);
+    issues.set(issue, rows);
+  }
+  return { byRepo, unattributed };
 }
 
 /** One repo's batch rows: anchors from its trails, merged batch PRs, local journal + logs. */
@@ -1730,7 +2239,17 @@ export function main({
     );
   }
 
-  for (const repo of repos) {
+  const { byRepo: runEntriesByRepo, unattributed } = scopeRunEntries(
+    runsEntries,
+    execFile,
+    now.getTime()
+  );
+  if (unattributed)
+    warnings.push(
+      `${unattributed} scheduler record(s) lack a verifiable GitHub repository and were omitted.`
+    );
+  const repositories = [];
+  for (const repo of new Set(repos)) {
     try {
       log(`scorecard: reading ${repo} since ${start}…`);
       const issuesWithComments = ghIssueListWithComments(repo, start, execFile);
@@ -1748,7 +2267,8 @@ export function main({
       const statsReport = buildStatsReport({ trails, repo });
       warnings.push(...statsReport.warnings.map((w) => `${repo}: ${w}`));
 
-      const schedCost = buildSchedCostReport(runsEntries, issueNumbers);
+      const runEntriesByIssue = runEntriesByRepo.get(repo.toLowerCase()) ?? new Map();
+      const schedCost = buildSchedCostReport([...runEntriesByIssue.values()].flat(), issueNumbers);
 
       const runLogDir = join(schedStateDir(repo, home), RUN_LOG_DIR);
       const runLogCost = readRunLogCosts(runLogDir);
@@ -1765,7 +2285,7 @@ export function main({
           `${repo}: no local events.jsonl at ${eventsPath} — stall/escalation/agent-CLI columns are 0/unknown for this repo on this host.`
         );
       }
-      const dispatchInfo = buildDispatchInfo(events, `${start}T00:00:00Z`, `${end}T23:59:59Z`);
+      const dispatchInfo = buildDispatchInfo(events, `${start}T00:00:00Z`, now.toISOString());
 
       const rows = joinRepoRows({
         repo,
@@ -1773,6 +2293,7 @@ export function main({
         statsReport,
         schedCost,
         runLogCost,
+        runEntriesByIssue,
         dispatchInfo,
         canonicalModelFn: canonicalModel,
         providerOfFn: providerOf,
@@ -1780,6 +2301,7 @@ export function main({
       });
       allRows.push(...rows);
       anyRepoSucceeded = true;
+      repositories.push(repo);
 
       // Batch amortization (#775) is additive: a failure here narrows the report, it never
       // drops the repo's issue rows above.
@@ -1862,10 +2384,18 @@ export function main({
       generatedAt: now.toISOString(),
       windowDays: since ? null : days,
       since,
+      repositories,
     }),
     previous
   );
   scorecard.batchAmortization = aggregateBatchAmortization(allBatchRows, allRows);
+  for (const { repo, fields, comparisonComplete } of scorecard.coverageByRepo) {
+    if (fields.actualModel.denominator && !comparisonComplete) {
+      warnings.push(
+        `${repo}: attribution is incomplete; see covered and total issues before comparing models.`
+      );
+    }
+  }
   scorecard.warnings = warnings;
 
   // An empty result is indistinguishable from a healthy one downstream: `gh` exits 0 with
