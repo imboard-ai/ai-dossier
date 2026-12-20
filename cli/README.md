@@ -176,7 +176,9 @@ safe-run-dossier https://example.com/dossier.ds.md cursor
 
 ### Agent selection (`--llm`)
 
-Accepted values: `claude-code`, `opencode`, `auto` (default). Auto-detection tries `claude` first, then `opencode`, then fails with install hints — machines with only Claude Code installed keep their existing behavior. The default agent is also configurable: `dossier config defaultLlm <claude-code|opencode|auto>`.
+Accepted values: `claude-code`, `opencode`, `codex`, `auto` (default). Auto-detection tries `claude` first, then `opencode`, then fails with install hints — machines with only Claude Code installed keep their existing behavior. The default agent is also configurable: `dossier config defaultLlm <claude-code|opencode|auto>`.
+
+Use `ai-dossier run ./example.ds.md --llm codex` for an interactive [Codex session](../docs/how-to/codex-run.md). Install the `codex` executable on PATH. Codex accepts `--model` and rejects `--headless`, `--budget`, `--permission-mode` and `--allowed-tools`.
 
 | Flag | claude-code | opencode |
 |---|---|---|
