@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +21,7 @@ import {
   buildBatchRows,
   buildDispatchInfo,
   collectBatchAnchors,
+  DEFAULT_OUTCOME_EVIDENCE,
   issueFromRunLogName,
   joinRepoRows,
   main,
@@ -1200,6 +1209,227 @@ describe('main (integration, fixture gh + fixture ~/.dossier)', () => {
     expect(scorecard.warnings).toContain(
       '1 scheduler record(s) lack a verifiable GitHub repository and were omitted.'
     );
+  });
+
+  it('replays independent merge, release, and downstream states and observes late evidence idempotently', () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        new URL('../docs/reports/evidence/model-scorecard-outcomes-fixture.json', import.meta.url),
+        'utf8'
+      )
+    );
+    const ledger = join(home, 'outcomes.json');
+    const writeEvidence = (input) => writeFileSync(ledger, JSON.stringify(input));
+    writeEvidence(fixture);
+    mkdirSync(join(home, '.dossier'), { recursive: true });
+    const telemetry = [0, 4].map((cost, index) => ({
+      unit: `issue:${index + 1}`,
+      cwd: '/fixture/project',
+      timestamp: '2026-09-01T03:00:00Z',
+      total_cost_usd: cost,
+    }));
+    writeFileSync(
+      join(home, '.dossier', 'runs.jsonl'),
+      telemetry.map((row) => JSON.stringify(row)).join('\n')
+    );
+    const issues = fixture.targets.map(({ issue, mergeSha, run }) => ({
+      number: issue,
+      comments: [
+        {
+          body: `<!-- runstate:v1 -->\nphase=gate status=done run=${run} at=2026-09-01T00:00:00Z model=fixture next=setup\n`,
+        },
+        {
+          body: `<!-- runstate:v1 -->\nphase=ship status=done run=${run} at=2026-09-01T02:00:00Z merge_commit=${mergeSha} next=report\n`,
+        },
+      ],
+    }));
+    const options = {
+      repoRoot: REPO_ROOT,
+      repos: ['example/project'],
+      dryRun: true,
+      execFile: (cmd, args) => {
+        if (cmd === 'git' && args[1] === '/fixture/project')
+          return 'https://github.com/example/project.git';
+        if (cmd === 'gh') return args[0] === 'pr' ? '[]' : JSON.stringify(issues);
+        throw new Error(`unexpected command: ${cmd}`);
+      },
+      home,
+      now: new Date('2026-09-02T12:00:00Z'),
+      log: () => {},
+    };
+    const legacy = main(options).scorecard;
+    expect(legacy.grandTotal).toMatchObject({ n: 3, delivered: 3, deliveryRate: 1 });
+    expect(legacy.outcomes.total.verifiedOutcomes).toBe(0);
+    expect(legacy.outcomes.issues.every((row) => row.stages.merge.status === 'unverifiable')).toBe(
+      true
+    );
+
+    const { outcomeEvidence } = parseArgs(['--outcome-evidence', ledger]);
+    const initial = main({ ...options, outcomeEvidence });
+    expect(initial.scorecard.grandTotal).toEqual(legacy.grandTotal);
+    expect(initial.scorecard.outcomes.total).toMatchObject({
+      verifiedOutcomes: 1,
+      knownCostUsd: 0,
+      knownCostPerVerifiedOutcomeUsd: 0,
+      costCoverage: { numerator: 1, denominator: 1, coverage: 1 },
+    });
+    expect(
+      initial.scorecard.outcomes.issues.map((row) =>
+        Object.values(row.stages).map((stage) => stage.status)
+      )
+    ).toEqual([
+      ['verified', 'not-applicable', 'not-applicable'],
+      ['verified', 'failed', 'pending'],
+      ['verified', 'verified', 'unverifiable'],
+    ]);
+    expect(initial.scorecard.outcomes.issues[2].stages.release).toMatchObject({
+      target: '@ai-dossier/cli@0.110.0-next.639.1',
+      observedAt: '2026-09-02T09:00:00.000Z',
+      proofRef: 'docs/reports/model-scorecard-outcomes.md#blocked-auth',
+    });
+
+    const blocked = fixture.observations.find(
+      (row) => row.issue === 3 && row.stage === 'downstream'
+    );
+    const late = {
+      ...blocked,
+      status: 'verified',
+      observedAt: '2026-09-02T18:00:00Z',
+      proofRef: 'docs/reports/model-scorecard-outcomes.md#late-acceptance',
+    };
+    const stale = {
+      ...late,
+      stage: 'release',
+      target: '@ai-dossier/cli@0.110.0-next.638.1',
+      observedAt: '2026-09-02T18:30:00Z',
+    };
+    writeEvidence({ ...fixture, observations: [...fixture.observations, late, stale] });
+    expect(main({ ...options, outcomeEvidence: ledger }).scorecard.outcomes).toEqual(
+      initial.scorecard.outcomes
+    );
+
+    const updatedOptions = {
+      ...options,
+      outcomeEvidence: ledger,
+      now: new Date('2026-09-02T19:00:00Z'),
+    };
+    const updated = main(updatedOptions);
+    expect(updated.scorecard.grandTotal).toEqual(legacy.grandTotal);
+    expect(updated.scorecard.outcomes.total).toMatchObject({
+      verifiedOutcomes: 2,
+      knownCostPerVerifiedOutcomeUsd: 0,
+      costCoverage: { numerator: 1, denominator: 2, coverage: 0.5 },
+    });
+    expect(updated.scorecard.outcomes.issues[2].stages.release.target).toBe(
+      '@ai-dossier/cli@0.110.0-next.639.1'
+    );
+    expect(updated.scorecard.outcomes.issues[2].stages.downstream.proofRef).toBe(late.proofRef);
+    expect(updated.markdown).toContain('| example/project | 3 | 3 | 2 | $0.000 | 1/2 (50%) |');
+    expect(JSON.parse(updated.json).outcomes).toEqual(updated.scorecard.outcomes);
+    writeEvidence({
+      ...fixture,
+      observations: [late, stale, late, ...fixture.observations].reverse(),
+    });
+    expect(main(updatedOptions).scorecard.outcomes).toEqual(updated.scorecard.outcomes);
+
+    writeEvidence({
+      ...fixture,
+      observations: [...fixture.observations, late, { ...late, status: 'failed' }],
+    });
+    const conflict = main(updatedOptions).scorecard.outcomes;
+    expect(conflict.total.verifiedOutcomes).toBe(1);
+    expect(conflict.issues[2].stages.downstream).toMatchObject({
+      status: 'unverifiable',
+      reason: 'conflicting-observations',
+    });
+
+    writeEvidence({ targets: [], observations: [...fixture.observations, late] });
+    const unpinned = main(updatedOptions).scorecard.outcomes;
+    expect(unpinned.total.verifiedOutcomes).toBe(0);
+    expect(unpinned.issues[2].stages.release.reason).toBe('no-bound-release-target');
+
+    // Internally matching proof of another merge cannot certify the canonical ship SHA.
+    const differentSha = 'd'.repeat(40);
+    writeEvidence({
+      targets: fixture.targets.map((row) =>
+        row.issue === 3 ? { ...row, mergeSha: differentSha } : row
+      ),
+      observations: [
+        ...fixture.observations.filter((row) => row.issue !== 3),
+        ...fixture.observations
+          .filter((row) => row.issue === 3)
+          .map((row) => ({
+            ...row,
+            mergeSha: differentSha,
+            status: 'verified',
+            target: row.stage === 'merge' ? differentSha : row.target,
+          })),
+      ],
+    });
+    const wrong = main(updatedOptions).scorecard.outcomes;
+    expect(wrong.total.verifiedOutcomes).toBe(1);
+    expect(wrong.issues[2].stages.merge).toEqual({
+      status: 'unverifiable',
+      reason: 'merge-sha-mismatch',
+    });
+    expect(wrong.issues[2].stages.downstream.status).toBe('unverifiable');
+  });
+
+  it('discovers the default evidence input and preserves a snapshot when the input disappears', () => {
+    const root = join(home, 'repo');
+    mkdirSync(join(root, 'cli'), { recursive: true });
+    symlinkSync(join(REPO_ROOT, 'cli', 'dist'), join(root, 'cli', 'dist'), 'junction');
+    const ledger = join(root, DEFAULT_OUTCOME_EVIDENCE);
+    mkdirSync(join(root, 'docs', 'reports', 'evidence'), { recursive: true });
+    writeFileSync(ledger, JSON.stringify({ targets: [], observations: [] }));
+    const opts = {
+      repoRoot: root,
+      repos: ['example/project'],
+      now: new Date('2026-09-02T12:00:00Z'),
+      home,
+      log: () => {},
+      execFile: (_, args) =>
+        args[0] === 'pr'
+          ? '[]'
+          : JSON.stringify([
+              {
+                number: 1,
+                comments: [
+                  {
+                    body: '<!-- runstate:v1 -->\nphase=ship status=done run=r-1-aaaa at=2026-09-01T02:00:00Z next=report\n',
+                  },
+                ],
+              },
+            ]),
+    };
+    const original = main(opts);
+    expect(original.scorecard.outcomes.evidenceSource).toBe('default');
+    rmSync(ledger);
+    expect(() => main(opts)).toThrow('Prior snapshot used outcome evidence.');
+    expect(
+      readFileSync(join(root, 'docs', 'reports', 'evidence', 'model-scorecard.json'), 'utf8')
+    ).toBe(original.json);
+  });
+
+  it('rejects input/output aliases and malformed evidence without printing the input', () => {
+    const ledger = join(home, 'outcomes.json');
+    const output = join(home, 'aliased.json');
+    const original = '{"targets":[],"observations":[]}';
+    writeFileSync(ledger, original);
+    linkSync(ledger, output);
+    const opts = {
+      repoRoot: REPO_ROOT,
+      outcomeEvidence: ledger,
+      outJson: output,
+      home,
+      execFile: () => {
+        throw new Error('GitHub should not be contacted');
+      },
+    };
+    expect(() => main(opts)).toThrow('Outcome evidence input must be separate');
+    expect(readFileSync(ledger, 'utf8')).toBe(original);
+    writeFileSync(ledger, 'secret-fixture-that-must-not-appear');
+    expect(() => main({ ...opts, dryRun: true })).toThrow(/^Outcome evidence is not valid JSON\.$/);
   });
 
   it('normalizes a routing-prefixed, opencode-alias-marked model id (AC2)', () => {
