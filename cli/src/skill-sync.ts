@@ -128,6 +128,8 @@ export interface PlanOptions {
   /** --outdated: install only what is missing or BEHIND. Otherwise refresh everything. */
   outdated: boolean;
   force?: boolean;
+  /** Runtime-specific collision checks also run for directories absent from inventory. */
+  checkCollision?: (source: string) => string | undefined;
 }
 
 /**
@@ -182,7 +184,15 @@ export function planSync(opts: PlanOptions): PlanItem[] {
       continue;
     }
 
-    if (inst) {
+    if (opts.checkCollision) {
+      const reason = opts.checkCollision(c.name);
+      if (reason) {
+        item.action = 'collision';
+        item.reason = reason;
+        items.push(item);
+        continue;
+      }
+    } else if (inst) {
       const occupied = checkSkillCollision(path.join(skillsDir, skill, 'SKILL.md'), c.name);
       if (occupied.collides && !force) {
         item.action = 'collision';
@@ -193,7 +203,8 @@ export function planSync(opts: PlanOptions): PlanItem[] {
     }
 
     if (outdated) {
-      const status = classify(inst?.version, c.version);
+      const version = opts.checkCollision && inst?.source !== c.name ? undefined : inst?.version;
+      const status = classify(version, c.version);
       const rerender = status === 'current' && inst?.rerender;
       if (status !== 'behind' && status !== 'not-installed' && !rerender) {
         item.action = 'skip';

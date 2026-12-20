@@ -433,9 +433,15 @@ ai-dossier install-skill org/skills/my-skill --for claude   # skip opencode wrap
 ai-dossier install-skill org/skills/my-skill --for both     # force opencode even if dir absent
 ```
 
-`--remove` cleans both locations. `--list` badges each skill with the tools it's installed in (`[claude, opencode]` or `[claude]`).
+For Codex, scope each operation explicitly. Use `--for codex` with `--list`, `--all`, `--owner`, `--outdated` or `--remove <skill>` to manage only the Codex inventory.
 
-### `sync-skills` — regenerate opencode wrappers for existing installs
+By default, `--remove` cleans the Claude and OpenCode locations. `--list` badges each skill with the tools it's installed in (`[claude, opencode]` or `[claude]`).
+
+### `sync-skills` — refresh installed skills
+
+Use `ai-dossier sync-skills --for codex --dry-run` to preview registry updates for managed Codex skills. Omit `--dry-run` to apply updates. This leaves Claude and OpenCode skills alone.
+
+#### OpenCode wrappers (default)
 
 Use after installing opencode on a machine that already has dossier skills, or after any manual change to `~/.claude/skills/`:
 
