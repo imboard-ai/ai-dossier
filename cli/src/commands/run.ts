@@ -11,6 +11,7 @@ import {
   resolveCachedVersion,
   writeCachedContent,
 } from '../cache-resolver';
+import { runHeadlessCodex } from '../codex-exec';
 import * as config from '../config';
 import { buildPlanFile, renderDryRun } from '../dry-run-render';
 import {
@@ -107,7 +108,6 @@ export function registerRunCommand(program: Command): void {
           options.llm || (config.getConfig('defaultLlm') as string | undefined) || 'auto';
         if (llmOption === 'codex') {
           const unsupportedFlags = [
-            options.headless ? '--headless' : null,
             options.budget !== undefined ? '--budget' : null,
             options.permissionMode !== undefined ? '--permission-mode' : null,
             options.allowedTools !== undefined ? '--allowed-tools' : null,
@@ -530,12 +530,39 @@ export function registerRunCommand(program: Command): void {
         try {
           const mode = options.headless ? 'headless' : 'interactive';
           const isOpencode = descriptor.agent === 'opencode';
-          if (descriptor.agent === 'codex' && dossierContent.includes('\0')) {
+          if (descriptor.agent === 'codex' && !options.headless && dossierContent.includes('\0')) {
             // Node would include the offending argument in its validation error.
             throw new Error('The Codex prompt contains a null byte');
           }
           console.log(`   Mode: ${mode}`);
           console.log(`   Executing: ${descriptor.description}\n`);
+          const completeRun = (usage: AgentRunUsage | null) => {
+            console.log('\n✅ Execution completed');
+            finishRunLog({
+              llm: llmToUse,
+              spawned_command: spawnedCommand,
+              exit_code: 0,
+              ...usageLogFields(usage),
+            });
+          };
+          if (options.headless && descriptor.agent === 'codex') {
+            const outcome = await runHeadlessCodex(descriptor.args, resolvedFile);
+            if ('cause' in outcome) {
+              const exitError: AgentExitError = {
+                __agentExit: true,
+                status: outcome.status,
+                signal: null,
+                spawn_error: outcome.cause,
+                usage: null,
+              };
+              throw exitError;
+            }
+            const { text, usage } = outcome;
+            process.stdout.write(text.endsWith('\n') ? text : `${text}\n`);
+            completeRun(usage);
+            cleanupSecureTmp();
+            return;
+          }
           // Headless: capture stdout so the agent's usage report (claude
           // `--output-format json` blob / opencode `--format json` JSONL
           // events) can be mined; stderr still streams. maxBuffer is explicit
@@ -609,13 +636,7 @@ export function registerRunCommand(program: Command): void {
             };
             throw exitError;
           }
-          console.log('\n✅ Execution completed');
-          finishRunLog({
-            llm: llmToUse,
-            spawned_command: spawnedCommand,
-            exit_code: 0,
-            ...usageLogFields(usage),
-          });
+          completeRun(usage);
         } catch (error: unknown) {
           console.log('\n❌ Execution failed');
           // Narrow on the discriminant — never duck-type on `status`, which
