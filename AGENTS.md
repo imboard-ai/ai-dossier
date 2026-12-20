@@ -49,6 +49,16 @@ found no relevant trap.
 Append a row when a run requires a CI fix or surfaces a trap a future agent
 should search for first.
 
+## When report-issue extracts learnings
+
+In `report-issue`’s Step 4c, look for a previous occurrence of any new trap. If
+the failure recurs and a deterministic, inexpensive fixture can distinguish it
+from a correct case, record the earliest existing check that could catch it.
+When adding that check, link the incidents and both cases, explain why the
+check belongs there, and record its measured runtime. Keep the symptom and
+recovery instructions in the trap index and link to the check. If reproducible
+evidence is missing, keep the diagnostic and record the missing evidence.
+
 ## Project Quick Reference
 
 | Directory | Purpose |
