@@ -136,20 +136,45 @@ describe('opencode-sync fs helpers', () => {
 
   it('resolveTargets defaults to claude + auto-detect opencode', () => {
     mockedFs.existsSync.mockReturnValue(true);
-    expect(resolveTargets(undefined)).toEqual({ writeClaude: true, writeOpencode: true });
+    expect(resolveTargets(undefined)).toEqual({
+      writeClaude: true,
+      writeOpencode: true,
+      writeCodex: false,
+    });
 
     mockedFs.existsSync.mockReturnValue(false);
-    expect(resolveTargets(undefined)).toEqual({ writeClaude: true, writeOpencode: false });
+    expect(resolveTargets(undefined)).toEqual({
+      writeClaude: true,
+      writeOpencode: false,
+      writeCodex: false,
+    });
   });
 
   it('resolveTargets --for claude skips opencode even when present', () => {
     mockedFs.existsSync.mockReturnValue(true);
-    expect(resolveTargets('claude')).toEqual({ writeClaude: true, writeOpencode: false });
+    expect(resolveTargets('claude')).toEqual({
+      writeClaude: true,
+      writeOpencode: false,
+      writeCodex: false,
+    });
   });
 
   it('resolveTargets --for both forces opencode regardless of dir', () => {
     mockedFs.existsSync.mockReturnValue(false);
-    expect(resolveTargets('both')).toEqual({ writeClaude: true, writeOpencode: true });
+    expect(resolveTargets('both')).toEqual({
+      writeClaude: true,
+      writeOpencode: true,
+      writeCodex: false,
+    });
+  });
+
+  it('resolveTargets --for codex selects Codex without checking the opencode directory', () => {
+    expect(resolveTargets('codex')).toEqual({
+      writeClaude: false,
+      writeOpencode: false,
+      writeCodex: true,
+    });
+    expect(mockedFs.existsSync).not.toHaveBeenCalled();
   });
 
   it('writeOpencodeWrapper creates when target missing', () => {

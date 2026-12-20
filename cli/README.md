@@ -406,7 +406,7 @@ A dossier is a skill with trust, versioning, and registry distribution added. Th
 
 A **trigger skill** is a thin `SKILL.md` that fires on a phrase and invokes a versioned, signed dossier via `ai-dossier run <registry-path>`. You author and trigger it like any skill, but it gains signing, version pinning, and registry distribution.
 
-### `install-skill` — registry dossier → Claude Code skill
+### `install-skill` — install a registry dossier as a skill
 
 ```bash
 # Install a published skill into ~/.claude/skills/
@@ -424,7 +424,9 @@ Restart Claude Code (or start a new session) to pick up a newly installed skill.
 
 **opencode support (auto-detect)**: When `~/.config/opencode/` exists, `install-skill` also writes a YAML-frontmatter wrapper to `~/.config/opencode/skills/<name>/SKILL.md`. opencode's parser only accepts standard YAML frontmatter (`---`), so legacy dossier skills that use `---dossier` (JSON) frontmatter would otherwise be invisible. Spec-shaped skills as the CLI writes them are already `---` YAML, so opencode reads them from `~/.claude/skills/` and no wrapper is written. The wrapper carries the same `name`, `description`, and body; the signed source in `~/.claude/skills/` is never modified. Delegating skills (body contains `ai-dossier run`) also get an `allowedTools: [Bash(ai-dossier run *)]` line so opencode auto-approves the delegation.
 
-Override with `--for claude|opencode|both`:
+**Codex** is opt-in. Run `ai-dossier install-skill org/skills/my-skill --for codex` to install a single skill in `~/.agents/skills/`. Open a new Codex session to discover it. See [Codex skill installation](../docs/how-to/codex-skills.md).
+
+Override with `--for claude|opencode|both|codex`:
 
 ```bash
 ai-dossier install-skill org/skills/my-skill --for claude   # skip opencode wrapper
