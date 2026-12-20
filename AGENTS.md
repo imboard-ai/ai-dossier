@@ -23,10 +23,31 @@ their cause, and at least three were made worse by reasoning about how something
 
 ## Before planning an issue
 
-Read `docs/agent-traps.md` in full and grep it for terms from the issue title and
-affected paths — it is a grep-first symptom → trap → fix index of traps already
-learned in this repo. Append a row when a run required a CI fix or surfaces a trap a
-future agent should search for first.
+Always follow these invariants:
+
+- Keep work in the assigned worktree. Avoid bare `git worktree prune` and shared
+  `git stash` during parallel work.
+- Verify against the intended commit and workspace. Inspect the actual command and
+  output before diagnosing a failure or reporting a check as passed.
+
+Search the [agent traps index](docs/agent-traps.md) on demand. From the repo root,
+replace the example terms with a distinctive symptom (an error fragment or issue
+title keyword) and an affected path or basename:
+
+```bash
+rg -ni -F -e 'symptom fragment' -e 'affected-file.ts' docs/agent-traps.md
+```
+
+Read the matching rows and note relevant traps in the plan's Risk Areas. If the
+results are noisy, use a more specific phrase or path. If nothing relevant turns
+up, retry with an error code, command name, shorter path, or synonym. If that
+still yields nothing relevant, list the headings with
+`rg -n '^## ' docs/agent-traps.md` and read a focused line range in the closest
+section. If no section applies, continue planning and record that the lookup
+found no relevant trap.
+
+Append a row when a run requires a CI fix or surfaces a trap a future agent
+should search for first.
 
 ## Project Quick Reference
 
