@@ -1,20 +1,16 @@
-import { spawn } from 'node:child_process';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  buildSignedPayload,
-  buildSpecFrontmatter,
-  Ed25519Signer,
-  renderSpecDossier,
-} from '@ai-dossier/core';
+import { pathToFileURL } from 'node:url';
+import { parseDossierContent } from '@ai-dossier/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { writeCodexSkill } from '../../codex-skill';
 
 const tsx = createRequire(import.meta.url).resolve('tsx');
 const cli = path.resolve(__dirname, '../../cli.ts');
+const fixtureScript = path.resolve(__dirname, '../../../test/smoke/codex-fixture.mjs');
 const promptLine = 'Literal prompt: "quotes", $HOME, and café';
 const credential = 'FAKE_CODEX_TOKEN_NEVER_PRINT';
 const response = 'Final answer\nsecond line';
@@ -131,36 +127,40 @@ else process.exit(Number(process.env.STUB_EXIT ?? 0));
     settings: { interruptParent?: boolean; dossier?: string; llm?: string | null } = {}
   ) {
     const llmArgs = settings.llm === null ? [] : ['--llm', settings.llm ?? 'codex'];
+    return invoke(
+      ['run', settings.dossier ?? file, ...llmArgs, ...args],
+      extraEnv,
+      settings.interruptParent
+    );
+  }
+
+  async function invoke(args: string[], extraEnv: NodeJS.ProcessEnv = {}, interruptParent = false) {
     const stdoutPath = path.join(root, 'stdout.txt');
     const stderrPath = path.join(root, 'stderr.txt');
     const stdout = fs.openSync(stdoutPath, 'w');
     const stderr = fs.openSync(stderrPath, 'w');
     try {
-      const child = spawn(
-        process.execPath,
-        ['--import', tsx, cli, 'run', settings.dossier ?? file, ...llmArgs, ...args],
-        {
-          cwd,
-          env: {
-            HOME: home,
-            USERPROFILE: home,
-            PATH: bin,
-            TMPDIR: root,
-            STUB_LAUNCHES: launches,
-            STUB_CLI: cli,
-            STUB_TSX: tsx,
-            ...extraEnv,
-          },
-          // The interactive child inherits these descriptors too.
-          stdio: ['ignore', stdout, stderr],
-          timeout: 15_000,
-        }
-      );
+      const child = spawn(process.execPath, ['--import', tsx, cli, ...args], {
+        cwd,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          PATH: bin,
+          TMPDIR: root,
+          STUB_LAUNCHES: launches,
+          STUB_CLI: cli,
+          STUB_TSX: tsx,
+          ...extraEnv,
+        },
+        // The interactive child inherits these descriptors too.
+        stdio: ['ignore', stdout, stderr],
+        timeout: 15_000,
+      });
       const completion = new Promise<number | null>((resolve, reject) => {
         child.once('error', reject);
         child.once('close', resolve);
       });
-      if (settings.interruptParent) {
+      if (interruptParent) {
         await vi.waitFor(() => expect(fs.existsSync(launches)).toBe(true), { timeout: 10_000 });
         child.kill('SIGTERM');
       }
@@ -429,52 +429,69 @@ else process.exit(Number(process.env.STUB_EXIT ?? 0));
     expect(JSON.parse(readRunLog())).toMatchObject({ exit_code: 143 });
   });
 
-  it('keeps both verified dossier levels in the Codex thread of a discovered signed skill', async () => {
+  it('installs, follows, updates, and removes a signed registry skill from an isolated Codex home', async () => {
+    const generated = spawnSync(process.execPath, [fixtureScript, root], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    expect(generated.status, generated.stderr).toBe(0);
     chooseClaudeDefault();
-    const childDossier = makeDossier('Perform the harmless final fixture step once.\n');
-    const childName = writeCached('org/nested-step', childDossier);
-    const parentDossier = makeDossier(`Run: ai-dossier run ${childName}\n`);
-    const parentName = writeCached('org/parent-step', parentDossier);
-    const triggerBody = `Run: ai-dossier run ${parentName}\n`;
-    const meta = {
-      name: 'run-fixture-skill',
-      title: 'Fixture skill',
-      description: 'Run a local fixture.',
-      version: '1.0.0',
-      checksum: {
-        algorithm: 'sha256',
-        hash: createHash('sha256').update(triggerBody).digest('hex'),
-      },
+    const source = 'walkthrough/codex-smoke-skill';
+    const parentName = 'walkthrough/codex-smoke-parent@1.0.0';
+    const childName = 'walkthrough/codex-smoke-child@1.0.0';
+    const registry = JSON.parse(fs.readFileSync(path.join(root, 'registry.json'), 'utf8'));
+    const env = {
+      DOSSIER_WALKTHROUGH_FIXTURE: root,
+      DOSSIER_REGISTRY_URL: 'https://dossier-walkthrough.invalid',
+      NODE_OPTIONS: `--import=${pathToFileURL(fixtureScript).href}`,
     };
-    const keyFile = path.join(root, 'fixture.private.pem');
-    const { privateKey } = generateKeyPairSync('ed25519');
-    fs.writeFileSync(keyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
-    const signer = new Ed25519Signer(keyFile);
-    const covers = 'spec-frontmatter+body';
-    const signature = await signer.sign(
-      buildSignedPayload(buildSpecFrontmatter(meta), triggerBody, covers)
-    );
-    const trigger = renderSpecDossier(
-      { ...meta, signature: { ...signature, covers } },
-      triggerBody
-    );
-    const skillsDir = path.join(home, '.agents', 'skills');
-    writeCodexSkill(skillsDir, 'org/run-fixture-skill', '1.0.0', trigger, {});
-    const installed = fs.readFileSync(path.join(skillsDir, meta.name, 'SKILL.md'), 'utf8');
-    expect(installed).toBe(trigger);
+    const command = async (args: string[], extraEnv: NodeJS.ProcessEnv = {}) => {
+      const result = await invoke(args, { ...env, ...extraEnv });
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      return result;
+    };
 
-    // The stub caller follows the skill's command, then the command in the verified response.
-    const follow = (instruction: string) => {
-      const dossier = /^Run: ai-dossier run ([^\s]+)$/m.exec(instruction)?.[1];
-      expect(dossier).toBeDefined();
-      return run([], { CODEX_THREAD_ID: nativeThreadId }, { dossier, llm: null });
+    const siblingFiles = ['.claude', '.config/opencode'].map((sibling) =>
+      path.join(home, sibling, 'skills', 'codex-smoke-skill', 'SKILL.md')
+    );
+    for (const file of siblingFiles) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `Existing skill: ${file}\n`);
+    }
+    const siblingBytes = siblingFiles.map((file) => fs.readFileSync(file));
+    const key = fs.readFileSync(path.join(root, 'fixture.pub'), 'utf8').trim();
+    await command(['keys', 'add', '--', key, 'walkthrough-fixture']);
+
+    const installed = await command(['install-skill', source, '--for', 'codex', '--json']);
+    const skillsDir = path.join(home, '.agents', 'skills');
+    const skillFile = path.join(skillsDir, 'codex-smoke-skill', 'SKILL.md');
+    expect(JSON.parse(installed.stdout)).toMatchObject({
+      target: 'codex',
+      source,
+      location: skillFile,
+      version: '1.0.0',
+    });
+    expect(fs.readdirSync(skillsDir)).toEqual(['codex-smoke-skill']);
+    const skill = fs.readFileSync(skillFile, 'utf8');
+    expect(skill).toBe(registry[source]['1.0.0']);
+    expect(parseDossierContent(skill).rawFrontmatter).toMatchObject({
+      name: 'codex-smoke-skill',
+      description: 'Run the Codex walkthrough fixture.',
+    });
+    expect((await command(['verify', skillFile])).stdout).toContain('Signature VERIFIED');
+
+    // Follow the discovered skill's command and then its child inside one simulated native thread.
+    const follow = async (prompt: string) => {
+      const name = /^Run: ai-dossier run ([^\s]+)$/m.exec(prompt)?.[1];
+      if (!name) throw new Error('Fixture did not provide its next dossier command');
+      return command(['run', name], { CODEX_THREAD_ID: nativeThreadId });
     };
-    const parent = await follow(installed);
-    expect(parent.status, parent.stderr).toBe(0);
-    expect(parent.stdout).toBe(parentDossier);
+    const parent = await follow(skill);
     const child = await follow(parent.stdout);
-    expect(child.status, child.stderr).toBe(0);
-    expect(child.stdout).toBe(childDossier);
+    expect(parent.stdout).toBe(registry['walkthrough/codex-smoke-parent']['1.0.0']);
+    expect(child.stdout).toBe(registry['walkthrough/codex-smoke-child']['1.0.0']);
+    expect(parent.stderr).toContain('Signature VERIFIED');
+    expect(child.stderr).toContain('Signature VERIFIED');
     expect(fs.existsSync(launches)).toBe(false);
     expect(
       readRunLog()
@@ -494,7 +511,66 @@ else process.exit(Number(process.env.STUB_EXIT ?? 0));
         })
       )
     );
-  });
+
+    // This time start a Codex process explicitly and check its real nested CLI invocation.
+    const outer = await command(['run', parentName, '--llm', 'codex', '--headless'], {
+      STUB_FOLLOW_DOSSIER: '1',
+      STUB_RECORD_CONTEXT: '1',
+      STUB_EVENTS: events(
+        threadStarted,
+        turnStarted,
+        {
+          ...finalAnswer,
+          item: { ...finalAnswer.item, text: 'DOSSIER_CODEX_SMOKE_OK' },
+        },
+        turnCompleted
+      ),
+    });
+    expect(outer.stdout).toContain('DOSSIER_CODEX_SMOKE_OK');
+    expect(outer.stdout).toContain('Signature VERIFIED');
+    expect(readLaunches()).toEqual([
+      expect.objectContaining({ command: 'codex', context: { scoped: true, thread: null } }),
+    ]);
+    expect(fs.readFileSync(path.join(root, 'nested.status'), 'utf8')).toBe('0');
+    expect(fs.readFileSync(path.join(root, 'nested.stdout'), 'utf8')).toBe(child.stdout);
+    expect(fs.readFileSync(path.join(root, 'recursion.status'), 'utf8')).toBe('2');
+
+    fs.writeFileSync(path.join(root, 'latest-skill-version'), '2.0.0\n');
+    const list = () => command(['install-skill', '--for', 'codex', '--list', '--json']);
+    expect(JSON.parse((await list()).stdout)).toMatchObject({
+      skills: [
+        {
+          source,
+          targets: ['codex'],
+          installedVersion: '1.0.0',
+          latestVersion: '2.0.0',
+          status: 'behind',
+        },
+      ],
+    });
+    const updated = await command(['sync-skills', '--for', 'codex', '--json']);
+    expect(JSON.parse(updated.stdout)).toMatchObject({
+      target: 'codex',
+      results: [{ name: source, status: 'ok', version: '2.0.0' }],
+    });
+    expect(fs.readFileSync(skillFile, 'utf8')).toBe(registry[source]['2.0.0']);
+    expect((await command(['verify', skillFile])).stdout).toContain('Signature VERIFIED');
+    expect(JSON.parse((await list()).stdout)).toMatchObject({
+      skills: [{ targets: ['codex'], installedVersion: '2.0.0', status: 'current' }],
+    });
+    const removed = await command([
+      'install-skill',
+      '--for',
+      'codex',
+      '--remove',
+      'codex-smoke-skill',
+      '--json',
+    ]);
+    expect(JSON.parse(removed.stdout)).toMatchObject({ target: 'codex', source, version: '2.0.0' });
+    expect(JSON.parse((await list()).stdout)).toEqual({ target: 'codex', skills: [] });
+    expect(fs.existsSync(skillFile)).toBe(false);
+    expect(siblingFiles.map((file) => fs.readFileSync(file))).toEqual(siblingBytes);
+  }, 60_000);
 
   it.each([
     { args: [] },

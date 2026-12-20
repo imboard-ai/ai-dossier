@@ -65,3 +65,6 @@ Claude-only requirement such as `AskUserQuestion` or `SubagentHandback` stops a
 Codex run. When a workflow describes a Claude Code requirement in prose, check
 for a Codex equivalent before taking the dependent action. Use a compatible
 dossier or explicitly choose the executor the required tool supports.
+
+For an end-to-end check using signed, read-only fixtures, follow the
+[disposable Codex walkthrough](codex-walkthrough.md).

@@ -194,6 +194,8 @@ Unsupported flag combinations print a clear per-flag warning; they are never sil
 
 ### Running a skill inside Codex
 
+Follow the [Codex walkthrough](../docs/how-to/codex-walkthrough.md) to test installation, execution, and removal in a disposable environment.
+
 When an installed skill calls `ai-dossier run` inside Codex, the CLI verifies the nested dossier and hands it back to the current session. Your configured default still applies outside that session. See [Codex session behavior](../docs/how-to/codex-run.md) for explicit overrides and limits.
 
 ### Dry-run preview (`--dry-run`, `--plan-out`)
