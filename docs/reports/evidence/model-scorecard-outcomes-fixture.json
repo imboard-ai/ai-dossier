@@ -1,0 +1,126 @@
+{
+  "targets": [
+    {
+      "repo": "example/project",
+      "issue": 1,
+      "run": "r-1-aaaa",
+      "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "releaseTarget": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "repo": "example/project",
+      "issue": 2,
+      "run": "r-2-aaaa",
+      "mergeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "releaseTarget": "@ai-dossier/cli@0.110.0-next.638.1"
+    },
+    {
+      "repo": "example/project",
+      "issue": 3,
+      "run": "r-3-aaaa",
+      "mergeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "releaseTarget": "@ai-dossier/cli@0.110.0-next.639.1"
+    }
+  ],
+  "observations": [
+    {
+      "repo": "example/project",
+      "issue": 1,
+      "run": "r-1-aaaa",
+      "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stage": "merge",
+      "status": "verified",
+      "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "observedAt": "2026-09-02T08:00:00Z",
+      "proofRef": "docs/reports/model-scorecard-outcomes.md#docs-only"
+    },
+    {
+      "repo": "example/project",
+      "issue": 1,
+      "run": "r-1-aaaa",
+      "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stage": "release",
+      "status": "not-applicable",
+      "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "observedAt": "2026-09-02T09:00:00Z",
+      "proofRef": "docs/reports/model-scorecard-outcomes.md#docs-only"
+    },
+    {
+      "repo": "example/project",
+      "issue": 1,
+      "run": "r-1-aaaa",
+      "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stage": "downstream",
+      "status": "not-applicable",
+      "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "observedAt": "2026-09-02T10:00:00Z",
+      "proofRef": "docs/reports/model-scorecard-outcomes.md#docs-only"
+    },
+    {
+      "repo": "example/project",
+      "issue": 2,
+      "run": "r-2-aaaa",
+      "mergeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stage": "merge",
+      "status": "verified",
+      "target": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "observedAt": "2026-09-02T08:00:00Z",
+      "proofRef": "docs/reports/model-scorecard-outcomes.md#failed-release"
+    },
+    {
+      "repo": "example/project",
+      "issue": 2,
+      "run": "r-2-aaaa",
+      "mergeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stage": "release",
+      "status": "failed",
+      "target": "@ai-dossier/cli@0.110.0-next.638.1",
+      "observedAt": "2026-09-02T09:00:00Z",
+      "proofRef": "docs/reports/model-scorecard-outcomes.md#failed-release"
+    },
+    {
+      "repo": "example/project",
+      "issue": 2,
+      "run": "r-2-aaaa",
+      "mergeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stage": "downstream",
+      "status": "pending",
+      "target": "@ai-dossier/cli@0.110.0-next.638.1",
+      "observedAt": "2026-09-02T10:00:00Z",
+      "proofRef": "docs/reports/model-scorecard-outcomes.md#failed-release"
+    },
+    {
+      "repo": "example/project",
+      "issue": 3,
+      "run": "r-3-aaaa",
+      "mergeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "stage": "merge",
+      "status": "verified",
+      "target": "cccccccccccccccccccccccccccccccccccccccc",
+      "observedAt": "2026-09-02T08:00:00Z",
+      "proofRef": "docs/reports/model-scorecard-outcomes.md#blocked-auth"
+    },
+    {
+      "repo": "example/project",
+      "issue": 3,
+      "run": "r-3-aaaa",
+      "mergeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "stage": "release",
+      "status": "verified",
+      "target": "@ai-dossier/cli@0.110.0-next.639.1",
+      "observedAt": "2026-09-02T09:00:00Z",
+      "proofRef": "docs/reports/model-scorecard-outcomes.md#blocked-auth"
+    },
+    {
+      "repo": "example/project",
+      "issue": 3,
+      "run": "r-3-aaaa",
+      "mergeSha": "cccccccccccccccccccccccccccccccccccccccc",
+      "stage": "downstream",
+      "status": "unverifiable",
+      "target": "@ai-dossier/cli@0.110.0-next.639.1",
+      "observedAt": "2026-09-02T10:00:00Z",
+      "proofRef": "docs/reports/model-scorecard-outcomes.md#blocked-auth"
+    }
+  ]
+}

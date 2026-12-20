@@ -27,14 +27,15 @@
 //                                     [--repos owner/name,owner/name]
 //                                     [--out-md path] [--out-json path]
 //                                     [--digest-out path]
-//                                     [--repo-root dir] [--dry-run]
+//                                     [--repo-root dir] [--outcome-evidence path]
+//                                     [--dry-run]
 //
 // Exit codes: 0 = ran (even with partial data), 1 = could not run at all
 //             (no repo readable, no gh, no cli/dist build).
 // ------------------------------------------------------------------
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -49,6 +50,8 @@ import {
   schedStateDir,
 } from '@ai-dossier/sched';
 
+import { aggregateOutcomes, MERGE_SHA, parseOutcomeEvidence } from './model-scorecard-outcomes.mjs';
+
 export class ScorecardError extends Error {
   constructor(message) {
     super(message);
@@ -62,6 +65,7 @@ export const DEFAULT_REPOS = ['imboard-ai/ai-dossier', 'imboard-ai/imboard-monor
 /** Default output paths, shared between `parseArgs`' flag defaults and `main`'s. */
 export const DEFAULT_OUT_MD = 'docs/reports/model-scorecard.md';
 export const DEFAULT_OUT_JSON = 'docs/reports/evidence/model-scorecard.json';
+export const DEFAULT_OUTCOME_EVIDENCE = 'docs/reports/evidence/model-scorecard-outcomes.json';
 
 /** A model bucket's delivery rate dropping this many points week-over-week gets flagged. */
 const DELIVERY_RATE_DROP_THRESHOLD = 0.1;
@@ -559,7 +563,19 @@ export function joinRepoRows({
     const measurements = runEntriesByIssue
       ? { cost: measure(measuredCost), usage: measure(measuredUsage) }
       : null;
-    const { fixed, escalated, acMet, acTotal } = reviewFieldsOf(milestonesByIssue.get(issue) ?? []);
+    const milestones = milestonesByIssue.get(issue) ?? [];
+    const { fixed, escalated, acMet, acTotal } = reviewFieldsOf(milestones);
+    const mergeShas = new Set(
+      milestones
+        .filter(
+          (milestone) =>
+            (milestone.run ?? milestone.keys?.run) === run.run &&
+            milestone.status === 'done' &&
+            ['ship', 'batch-ship'].includes(milestone.phase) &&
+            MERGE_SHA.test(milestone.keys?.merge_commit ?? '')
+        )
+        .map((milestone) => milestone.keys.merge_commit)
+    );
     const model =
       distinctLabels(attribution.models.map(canonicalModelFn)).join(',').slice(0, 200) || null;
     const rawModel = attribution.models.join(',').slice(0, 200) || null;
@@ -567,6 +583,9 @@ export function joinRepoRows({
     rows.push({
       repo,
       issue,
+      run: run.run,
+      canonicalMergeSha: mergeShas.size === 1 ? [...mergeShas][0] : null,
+      canonicalMergeConflict: mergeShas.size > 1,
       model,
       rawModel,
       provider: attribution.models.length === 1 ? providerOfFn(rawModel) : null,
@@ -1129,6 +1148,39 @@ function renderCoverage(records) {
   return lines;
 }
 
+function renderOutcomes(outcomes) {
+  const summary = (repo, row) => {
+    const { numerator, denominator, coverage } = row.costCoverage;
+    return `| ${repo} | ${row.scoredIssues} | ${row.deliveredIssues} | ${row.verifiedOutcomes} | ${fmtUsd(row.knownCostPerVerifiedOutcomeUsd)} | ${numerator}/${denominator} (${fmtPct(coverage)}) |`;
+  };
+  const lines = [
+    '## Verified outcomes',
+    '',
+    'A verified outcome has explicit merge proof and matching release and downstream evidence.',
+    'A stage can be explicitly not applicable. The legacy delivered count is unchanged.',
+    'Cost uses only verified outcomes with complete reported issue-wide USD measurements.',
+    '',
+    '| Repository | Scored issues | Delivered | Verified outcomes | Known cost per verified outcome | Cost coverage |',
+    '|---|---:|---:|---:|---:|---:|',
+    ...outcomes.byRepo.map((row) => summary(safeCell(row.repo), row)),
+    summary('**TOTAL**', outcomes.total),
+    '',
+    '| Stage | Verified | Pending | Failed | Not applicable | Unverifiable |',
+    '|---|---:|---:|---:|---:|---:|',
+    ...Object.entries(outcomes.total.stages).map(
+      ([stage, c]) =>
+        `| ${stage} | ${c.verified} | ${c.pending} | ${c.failed} | ${c['not-applicable']} | ${c.unverifiable} |`
+    ),
+    '',
+    'The JSON sidecar records each issue’s stage status, target, observation time, and proof',
+    'reference when available. See [outcome evidence](model-scorecard-outcomes.md).',
+  ];
+  if (outcomes.evidenceSource === 'explicit') {
+    lines.push('Pass the same file with `--outcome-evidence` when regenerating this snapshot.');
+  }
+  return lines;
+}
+
 export function renderMarkdown(scorecard, { isFirstSnapshot = true } = {}) {
   const lines = [
     '# Model Scorecard',
@@ -1191,6 +1243,7 @@ export function renderMarkdown(scorecard, { isFirstSnapshot = true } = {}) {
   }
 
   if (scorecard.coverageByRepo?.length) lines.push('', ...renderCoverage(scorecard.coverageByRepo));
+  if (scorecard.outcomes) lines.push('', ...renderOutcomes(scorecard.outcomes));
 
   const amortizationLines = renderBatchAmortization(scorecard.batchAmortization);
   if (amortizationLines.length > 0) lines.push('', ...amortizationLines);
@@ -2099,6 +2152,7 @@ export function parseArgs(argv) {
     repoRoot: process.cwd(),
     dryRun: false,
     digestOut: null,
+    outcomeEvidence: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -2157,11 +2211,50 @@ export function parseArgs(argv) {
       case '--digest-out':
         opts.digestOut = next();
         break;
+      case '--outcome-evidence':
+        opts.outcomeEvidence = next();
+        break;
       default:
         throw new ScorecardError(`unrecognised argument '${arg}'.`);
     }
   }
   return opts;
+}
+
+function readOutcomeInput(inputPath, outputPaths) {
+  let sourceStat;
+  let contents;
+  try {
+    sourceStat = statSync(inputPath);
+    contents = readFileSync(inputPath, 'utf8');
+  } catch (err) {
+    throw new ScorecardError(
+      `Could not read outcome evidence (${err.code ?? 'unknown I/O error'}).`
+    );
+  }
+  for (const path of outputPaths) {
+    let output;
+    try {
+      output = statSync(path);
+    } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      throw err;
+    }
+    if (sourceStat.dev === output.dev && sourceStat.ino === output.ino) {
+      throw new ScorecardError('Outcome evidence input must be separate from scorecard outputs.');
+    }
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(contents);
+  } catch {
+    throw new ScorecardError('Outcome evidence is not valid JSON.');
+  }
+  try {
+    return parseOutcomeEvidence(parsed);
+  } catch (err) {
+    throw new ScorecardError(err.message);
+  }
 }
 
 /**
@@ -2176,6 +2269,7 @@ export function main({
   outMd = DEFAULT_OUT_MD,
   outJson = DEFAULT_OUT_JSON,
   digestOut = null,
+  outcomeEvidence = null,
   repoRoot = process.cwd(),
   dryRun = false,
   execFile = execFileSync,
@@ -2185,6 +2279,17 @@ export function main({
 } = {}) {
   const start = since ?? windowStartDate(days, now);
   const end = now.toISOString().slice(0, 10);
+  const defaultEvidencePath = resolve(repoRoot, DEFAULT_OUTCOME_EVIDENCE);
+  const evidenceSource =
+    outcomeEvidence !== null ? 'explicit' : existsSync(defaultEvidencePath) ? 'default' : null;
+  const inputPath =
+    outcomeEvidence === null ? defaultEvidencePath : resolve(repoRoot, outcomeEvidence);
+  const outputs = dryRun
+    ? []
+    : [outJson, outMd, digestOut].filter(Boolean).map((file) => resolve(repoRoot, file));
+  const outcomeInput = evidenceSource
+    ? readOutcomeInput(inputPath, outputs)
+    : { targets: new Map(), observations: [] };
 
   const { parseMilestones } = loadCliDist(repoRoot, 'runstate.js', ['parseMilestones']);
   const { canonicalModel, buildStatsReport, providerOf, DELIVERED_PHASES } = loadCliDist(
@@ -2365,6 +2470,13 @@ export function main({
     }
   }
 
+  if (previous?.outcomes?.evidenceSource && evidenceSource === null) {
+    const message =
+      'Prior snapshot used outcome evidence. Restore its input or pass --outcome-evidence.';
+    if (!dryRun) throw new ScorecardError(message);
+    warnings.push(message);
+  }
+
   // The baseline is whatever sidecar is on the base branch. This script never merges its own
   // PR, so an unmerged week leaves a baseline older than the window while the drop line still
   // reads as week-over-week.
@@ -2388,6 +2500,18 @@ export function main({
     }),
     previous
   );
+  scorecard.outcomes = aggregateOutcomes(
+    allRows,
+    outcomeInput,
+    scorecard.generatedAt,
+    repositories
+  );
+  scorecard.outcomes.evidenceSource = evidenceSource;
+  if (scorecard.outcomes.unmatchedRuns) {
+    warnings.push(
+      `${scorecard.outcomes.unmatchedRuns} run(s) with outcome evidence did not match a scored canonical run in this window.`
+    );
+  }
   scorecard.batchAmortization = aggregateBatchAmortization(allBatchRows, allRows);
   for (const { repo, fields, comparisonComplete } of scorecard.coverageByRepo) {
     if (fields.actualModel.denominator && !comparisonComplete) {
