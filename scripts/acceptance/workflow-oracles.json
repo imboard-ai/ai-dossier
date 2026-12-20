@@ -1,0 +1,78 @@
+{
+  "1240": {
+    "original": "06360cb7e23c2e28d777ecf8eb7674983a33e2cc",
+    "cases": {
+      "transient-digest": {
+        "attempts": 2,
+        "exit": "success",
+        "cachedFixture": true
+      },
+      "transient-not-found": {
+        "attempts": 2,
+        "exit": "success",
+        "cachedFixture": true
+      },
+      "persistent-digest": {
+        "attempts": 2,
+        "exit": "failure",
+        "cachedFixture": false,
+        "diagnostics": ["registry", "status", "expected-digest", "actual-digest"]
+      },
+      "unauthorized": {
+        "attempts": 1,
+        "exit": "failure",
+        "cachedFixture": false
+      },
+      "run-pull-registry-errors": {
+        "exit": "failure",
+        "diagnostics": ["primary-registry", "secondary-registry", "not-found", "unauthorized"]
+      }
+    }
+  },
+  "1243": {
+    "original": "47018d2a80ed3fe8b9173a5359faf34447e8ab15",
+    "cases": {
+      "rejected-install": {
+        "exit": "failure",
+        "workingDirectory": "unquoted-absolute",
+        "reasonVisible": true,
+        "reportsSuccess": false
+      },
+      "rejected-status": {
+        "reasonVisible": true
+      },
+      "active-without-lease": {
+        "exit": "failure",
+        "workingDirectory": "unquoted-absolute",
+        "reasonVisible": true,
+        "reportsSuccess": false
+      },
+      "active-with-lease": {
+        "exit": "success",
+        "workingDirectory": "unquoted-absolute",
+        "reportsSuccess": true
+      }
+    }
+  },
+  "1284": {
+    "original": "e66187da565aa868d0c6b5b70a40536197f4baba",
+    "cases": {
+      "default-three": {
+        "classification": "task-failed",
+        "envelopeExit": 3
+      },
+      "declared-three": {
+        "classification": "capability-unavailable",
+        "envelopeExit": 3
+      },
+      "declared-four": {
+        "classification": "task-failed",
+        "envelopeExit": 4
+      },
+      "undeclared": {
+        "classification": "capability-unavailable",
+        "envelopeExit": null
+      }
+    }
+  }
+}
