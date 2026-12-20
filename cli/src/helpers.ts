@@ -303,9 +303,8 @@ export interface LlmExecDescriptor {
   /** Which agent CLI this descriptor spawns — drives usage parsing and run-log recording. */
   agent: 'claude-code' | 'opencode' | 'codex';
   /**
-   * Log-safe command line for runs.jsonl. Set only when `args` carry prompt
-   * content that must not be persisted verbatim (opencode and Codex interactive); the
-   * run log uses this instead of joining `args`.
+   * Log-safe command line for runs.jsonl when arguments contain a prompt or
+   * the invocation needs to describe a prompt passed on stdin.
    */
   commandForLog?: string;
 }
@@ -461,9 +460,19 @@ export function buildLlmCommand(
   if (llm === 'opencode') {
     return buildOpenCodeCommand(file, headless, passthrough);
   }
-  if (llm === 'codex' && !headless) {
+  if (llm === 'codex') {
     const modelArgs = passthrough?.model ? ['--model', passthrough.model] : [];
     const modelFlags = modelArgs.length > 0 ? ` ${modelArgs.join(' ')}` : '';
+    if (headless) {
+      const commandForLog = `codex exec --json${modelFlags} - (stdin: <prompt from ${path.basename(file)}>)`;
+      return {
+        cmd: 'codex',
+        args: ['exec', '--json', ...modelArgs, '-'],
+        description: commandForLog,
+        commandForLog,
+        agent: 'codex',
+      };
+    }
     const commandForLog = `codex${modelFlags} -- "<prompt from ${path.basename(file)}>"`;
     // Preserve terminal stdin and protect leading frontmatter dashes from flag parsing.
     return {

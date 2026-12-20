@@ -178,7 +178,7 @@ safe-run-dossier https://example.com/dossier.ds.md cursor
 
 Accepted values: `claude-code`, `opencode`, `codex`, `auto` (default). Auto-detection tries `claude` first, then `opencode`, then fails with install hints — machines with only Claude Code installed keep their existing behavior. The default agent is also configurable: `dossier config defaultLlm <claude-code|opencode|auto>`.
 
-Use `ai-dossier run ./example.ds.md --llm codex` for an interactive [Codex session](../docs/how-to/codex-run.md). Install the `codex` executable on PATH. Codex accepts `--model` and rejects `--headless`, `--budget`, `--permission-mode` and `--allowed-tools`.
+Use `ai-dossier run ./example.ds.md --llm codex` for an interactive [Codex session](../docs/how-to/codex-run.md). Install the `codex` executable on PATH. For automation, add `--headless`. Codex accepts `--model` and rejects `--budget`, `--permission-mode` and `--allowed-tools`.
 
 | Flag | claude-code | opencode |
 |---|---|---|
@@ -189,7 +189,7 @@ Use `ai-dossier run ./example.ds.md --llm codex` for an interactive [Codex sessi
 
 Unsupported flag combinations print a clear per-flag warning; they are never silently dropped.
 
-- **Headless** (`--headless`): `claude -p --output-format json` or `opencode run --format json`, dossier content piped via stdin. Usage (tokens/cost) is mined from the captured output and recorded in the run log.
+- **Headless** (`--headless`): `claude -p --output-format json`, `opencode run --format json`, or `codex exec --json`, dossier content piped via stdin. Usage (tokens/cost) is mined from the captured output and recorded in the run log.
 - **Interactive**: `claude <file>` or `opencode run -i -- <prompt>` (a seeded session; the `--` separator keeps the `---` frontmatter from being parsed as flags). Prefer `--headless` for large dossiers — interactive opencode passes the prompt as one argv element (~128KB OS limit).
 
 ### Dry-run preview (`--dry-run`, `--plan-out`)

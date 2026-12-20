@@ -20,6 +20,21 @@ opening a session. If the executable is missing, the command fails and reports
 how to install it. Codex selection is explicit. Auto-detection still checks
 Claude Code first and then opencode.
 
-`--headless`, `--budget`, `--permission-mode`, and `--allowed-tools` are
-unsupported with `--llm codex`. Use Codex's own configuration for Codex
-permissions.
+## Headless runs
+
+```bash
+ai-dossier run ./workflow.ds.md --llm codex --headless --model MODEL_NAME
+```
+
+Headless runs use `codex exec --json [--model MODEL_NAME] -`. The verified
+dossier goes through stdin. Codex inherits the working directory and uses its
+configured sandbox policy and normal repository check. [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive/)
+
+After Codex exits successfully and reports a completed turn, `ai-dossier`
+prints the final response on stdout. A malformed or incomplete event stream,
+an agent error, or a launch failure returns status `2`. A nonzero Codex exit
+status is propagated and interruption returns `128` plus the signal number.
+Diagnostics use fixed messages and omit Codex stderr and raw events.
+
+`--budget`, `--permission-mode`, and `--allowed-tools` are unsupported with
+`--llm codex` in either mode.
