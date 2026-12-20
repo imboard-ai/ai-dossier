@@ -144,6 +144,8 @@ jobs:
     needs: [test, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      versions: ${{ steps.release_versions.outputs.versions }}
     env:
       PUBLISH_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && 'stable' || 'next' }}
       PUBLISH_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && 'latest' || 'next' }}
@@ -225,6 +227,22 @@ jobs:
       - name: Build all packages
         run: make build-all
 
+      - name: Record versions for registry verification
+        id: release_versions
+        run: |
+          versions=$(node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { PUBLISHABLE_PACKAGES } from './scripts/prepare-next-release.mjs';
+
+          const entries = PUBLISHABLE_PACKAGES.map((dir) => {
+            const { name, version } = JSON.parse(readFileSync(`${dir}/package.json`, 'utf8'));
+            return [name, version];
+          });
+          console.log(JSON.stringify(Object.fromEntries(entries)));
+          NODE
+          )
+          printf 'versions=%s\n' "$versions" >> "$GITHUB_OUTPUT"
+
       - name: Publish @ai-dossier/core
         if: env.PUBLISH_CHANNEL == 'next' || steps.guard_core.outputs.skip != 'true'
         run: |
@@ -267,13 +285,13 @@ jobs:
   verify:
     needs: publish
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       PUBLISH_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && 'stable' || 'next' }}
       PUBLISH_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && 'latest' || 'next' }}
+      # A verify-only rerun uses the original publish job's outputs.
+      EXPECTED_VERSIONS: ${{ needs.publish.outputs.versions }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -283,24 +301,24 @@ jobs:
       - name: Verify packages are available under the selected channel
         run: |
           echo "Verifying $PUBLISH_CHANNEL packages..."
-          for entry in \
-            "packages/core:@ai-dossier/core" \
-            "packages/worktree-pool:@ai-dossier/worktree-pool" \
-            "packages/sched:@ai-dossier/sched" \
-            "cli:@ai-dossier/cli" \
-            "mcp-server:@ai-dossier/mcp-server"; do
-            directory=${entry%%:*}
-            package=${entry#*:}
-            expected=$(node -p "require('./$directory/package.json').version")
-            verified=false
+          for package in \
+            "@ai-dossier/core" \
+            "@ai-dossier/worktree-pool" \
+            "@ai-dossier/sched" \
+            "@ai-dossier/cli" \
+            "@ai-dossier/mcp-server"; do
+            expected=$(node -p 'JSON.parse(process.env.EXPECTED_VERSIONS || "{}")[process.argv[1]] ?? ""' "$package")
+            if [ -z "$expected" ]; then
+              echo "::error::Missing expected version for $package from the publish job."
+              exit 1
+            fi
             error_file="$RUNNER_TEMP/npm-view-error"
 
             for attempt in 1 2 3 4 5; do
               : > "$error_file"
-              actual=$(npm view "$package@$PUBLISH_TAG" version --prefer-online 2>"$error_file") || actual=""
-              if [ -n "$actual" ] && { [ "$PUBLISH_CHANNEL" = "next" ] || [ "$actual" = "$expected" ]; }; then
+              actual=$(npm view "$package@$PUBLISH_TAG" version --prefer-online --fetch-retries=0 --fetch-timeout=15000 2>"$error_file") || actual=""
+              if [ "$actual" = "$expected" ]; then
                 echo "Verified $package@$PUBLISH_TAG at $actual"
-                verified=true
                 break
               fi
 
@@ -315,16 +333,14 @@ jobs:
               fi
 
               if [ "$attempt" -eq 5 ]; then
-                echo "::error::$package@$PUBLISH_TAG failed verification after 5 attempts ($reason)."
+                echo "::error::$package@$PUBLISH_TAG expected $expected but failed verification after 5 attempts ($reason)."
                 exit 1
               fi
 
               delay=$((15 * (2 ** (attempt - 1))))
-              echo "Attempt $attempt/5 did not verify $package@$PUBLISH_TAG ($reason); retrying in ${delay}s."
+              echo "Attempt $attempt/5 did not verify $package@$PUBLISH_TAG at $expected ($reason); retrying in ${delay}s."
               sleep "$delay"
             done
-
-            [ "$verified" = true ]
           done
           # Behavioral smoke testing happens in the pre-publish `smoke` job
           # against the same tarball; this job only confirms registry publish.
