@@ -12,7 +12,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Command } from 'commander';
+import { type Command, Option } from 'commander';
+import { CONNECTOR_CAPABILITIES, fleetDoctor, formatFleetDoctor } from '../fleet-doctor';
 import { getPackageVersion } from '../package-info';
 
 export interface CheckResult {
@@ -245,18 +246,54 @@ export function registerDoctorCommand(program: Command): void {
     .command('doctor')
     .description('Check your environment for common ai-dossier setup issues')
     .option('--json', 'Output results as JSON')
-    .action((options: { json?: boolean }) => {
-      const results = runAllChecks(process.cwd());
+    .addOption(
+      new Option('--workflow <name>', 'Check readiness for a workflow').choices(['fleet-cycle'])
+    )
+    .option(
+      '--base <branch>',
+      'Base branch for the fleet-cycle check (default: GitHub default branch)'
+    )
+    .addOption(
+      new Option(
+        '--declare <capabilities...>',
+        'Declare external connector capabilities for fleet-cycle'
+      ).choices([...CONNECTOR_CAPABILITIES])
+    )
+    .action(
+      (options: {
+        json?: boolean;
+        workflow?: string;
+        base?: string;
+        declare?: (typeof CONNECTOR_CAPABILITIES)[number][];
+      }) => {
+        if (options.workflow === 'fleet-cycle') {
+          const report = fleetDoctor({
+            cwd: process.cwd(),
+            cliVersion: program.version(),
+            base: options.base,
+            declare: options.declare,
+          });
+          console.log(options.json ? JSON.stringify(report, null, 2) : formatFleetDoctor(report));
+          if (Object.values(report.checks).some((check) => check.status === 'unavailable')) {
+            process.exitCode = 1;
+          }
+          return;
+        }
+        if (options.base !== undefined || options.declare !== undefined) {
+          program.error('--base and --declare require --workflow fleet-cycle');
+        }
+        const results = runAllChecks(process.cwd());
 
-      if (options.json) {
-        console.log(JSON.stringify(results, null, 2));
-      } else {
-        console.log(formatResults(results));
-      }
+        if (options.json) {
+          console.log(JSON.stringify(results, null, 2));
+        } else {
+          console.log(formatResults(results));
+        }
 
-      const hasFails = results.some((r) => r.status === 'fail');
-      if (hasFails) {
-        process.exit(1);
+        const hasFails = results.some((r) => r.status === 'fail');
+        if (hasFails) {
+          process.exit(1);
+        }
       }
-    });
+    );
 }
