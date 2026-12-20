@@ -45,9 +45,9 @@ export function registerRunCommand(program: Command): void {
       'Verify, audit, and execute dossier. Registry names are resolved across all configured registries.'
     )
     .argument('<file>', 'Dossier file, URL, or registry name to run')
-    .option('--llm <name>', 'LLM to use (claude-code, opencode, auto)')
+    .option('--llm <name>', 'LLM to use (claude-code, opencode, codex, auto)')
     .option('--headless', 'Run in headless mode (non-interactive, for CI/CD)')
-    .option('--model <name>', 'Model alias/name (forwarded to claude --model / opencode --model)')
+    .option('--model <name>', 'Model alias/name (forwarded to the selected agent as --model)')
     .option(
       '--budget <usd>',
       'Max USD budget (headless only; claude only — opencode has no equivalent)',
@@ -101,19 +101,31 @@ export function registerRunCommand(program: Command): void {
           console.error('Error: --plan-out requires --dry-run');
           process.exit(1);
         }
+        // Run-log duration includes agent selection, resolution, and verification.
+        const startTime = Date.now();
+        const llmOption =
+          options.llm || (config.getConfig('defaultLlm') as string | undefined) || 'auto';
+        if (llmOption === 'codex') {
+          const unsupportedFlags = [
+            options.headless ? '--headless' : null,
+            options.budget !== undefined ? '--budget' : null,
+            options.permissionMode !== undefined ? '--permission-mode' : null,
+            options.allowedTools !== undefined ? '--allowed-tools' : null,
+          ].filter((flag) => flag !== null);
+          if (unsupportedFlags.length > 0) {
+            console.error(`Error: --llm codex does not support ${unsupportedFlags.join(', ')}`);
+            process.exit(2);
+          }
+        }
         let resolvedFile = file;
         const isUrl = file.startsWith('http://') || file.startsWith('https://');
         const isLocalFile = !isUrl && fs.existsSync(path.resolve(file));
         const nestedHost = detectNestedHost();
-        const isNested = nestedHost !== null;
+        // A Codex selection requests a new session, even from an existing agent host.
+        const isNested = nestedHost !== null && llmOption !== 'codex';
         const log = isNested
           ? (...args: unknown[]) => console.error(...args)
           : (...args: unknown[]) => console.log(...args);
-        // Wall-clock start for the run-log duration field (#458): from action
-        // entry (fetch/resolve/verify included) to the entry write.
-        const startTime = Date.now();
-        const llmOption =
-          options.llm || (config.getConfig('defaultLlm') as string | undefined) || 'auto';
         const passthrough = {
           model: options.model,
           budget: options.budget,
@@ -383,7 +395,7 @@ export function registerRunCommand(program: Command): void {
         }
 
         // Nested session detection (a dry-run only previews, so it never hands off the dossier)
-        if (nestedHost !== null && !options.dryRun) {
+        if (isNested && !options.dryRun) {
           console.error(`ℹ️  Running inside ${nestedHost} — outputting dossier content\n`);
 
           finishRunLog({ verification: 'nested-skip', nested: true, exit_code: 0 });
@@ -505,21 +517,23 @@ export function registerRunCommand(program: Command): void {
         const descriptor = buildLlmCommand(llmToUse, resolvedFile, options.headless, passthrough);
         if (!descriptor) {
           console.log(`❌ Unknown LLM: ${llmToUse}\n`);
-          console.log('Supported: claude-code, opencode, auto\n');
+          console.log('Supported: claude-code, opencode, codex, auto\n');
           finishRunLog({ exit_code: 2 });
           cleanupSecureTmp();
           process.exit(2);
         }
 
-        // The exact spawned command (binary + args), log-safe: descriptors
-        // whose args carry prompt content (opencode interactive) provide a
-        // redacted commandForLog — prompt content never reaches runs.jsonl.
+        // Descriptors carrying prompts provide a redacted command for runs.jsonl.
         const spawnedCommand =
           descriptor.commandForLog ?? [descriptor.cmd, ...descriptor.args].join(' ');
 
         try {
           const mode = options.headless ? 'headless' : 'interactive';
           const isOpencode = descriptor.agent === 'opencode';
+          if (descriptor.agent === 'codex' && dossierContent.includes('\0')) {
+            // Node would include the offending argument in its validation error.
+            throw new Error('The Codex prompt contains a null byte');
+          }
           console.log(`   Mode: ${mode}`);
           console.log(`   Executing: ${descriptor.description}\n`);
           // Headless: capture stdout so the agent's usage report (claude
@@ -576,11 +590,21 @@ export function registerRunCommand(program: Command): void {
             }
           }
           if (result.status !== 0) {
+            let spawnError = result.error?.message ?? null;
+            if (descriptor.agent === 'codex') {
+              const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
+              if (code === 'ENOENT') {
+                spawnError =
+                  'Codex executable not found. Install the Codex CLI and put codex on PATH.';
+              } else if (code === 'E2BIG') {
+                spawnError = 'The Codex prompt exceeds the operating system argument size limit.';
+              }
+            }
             const exitError: AgentExitError = {
               __agentExit: true,
               status: result.status,
               signal: result.signal ?? null,
-              spawn_error: result.error?.message ?? null,
+              spawn_error: spawnError,
               usage,
             };
             throw exitError;

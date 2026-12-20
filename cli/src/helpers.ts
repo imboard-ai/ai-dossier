@@ -301,10 +301,10 @@ export interface LlmExecDescriptor {
   /** Human-readable description for logging */
   description: string;
   /** Which agent CLI this descriptor spawns — drives usage parsing and run-log recording. */
-  agent: 'claude-code' | 'opencode';
+  agent: 'claude-code' | 'opencode' | 'codex';
   /**
    * Log-safe command line for runs.jsonl. Set only when `args` carry prompt
-   * content that must not be persisted verbatim (opencode interactive); the
+   * content that must not be persisted verbatim (opencode and Codex interactive); the
    * run log uses this instead of joining `args`.
    */
   commandForLog?: string;
@@ -315,7 +315,7 @@ export interface LlmExecDescriptor {
  * claude-code: these map to claude flags; budget/permission-mode/allowed-tools
  * only apply in headless (`-p`) mode. opencode: only `model` is forwarded
  * (`--model`); the rest have no opencode CLI equivalent and emit a warning
- * (#459 — see warnUnsupportedOpenCodeFlags).
+ * (#459 — see warnUnsupportedOpenCodeFlags). Codex only forwards `model`.
  */
 export interface LlmPassthroughOptions {
   model?: string;
@@ -460,6 +460,19 @@ export function buildLlmCommand(
 ): LlmExecDescriptor | null {
   if (llm === 'opencode') {
     return buildOpenCodeCommand(file, headless, passthrough);
+  }
+  if (llm === 'codex' && !headless) {
+    const modelArgs = passthrough?.model ? ['--model', passthrough.model] : [];
+    const modelFlags = modelArgs.length > 0 ? ` ${modelArgs.join(' ')}` : '';
+    const commandForLog = `codex${modelFlags} -- "<prompt from ${path.basename(file)}>"`;
+    // Preserve terminal stdin and protect leading frontmatter dashes from flag parsing.
+    return {
+      cmd: 'codex',
+      args: [...modelArgs, '--', fs.readFileSync(file, 'utf8')],
+      description: commandForLog,
+      commandForLog,
+      agent: 'codex',
+    };
   }
   if (llm !== 'claude-code') {
     return null;
