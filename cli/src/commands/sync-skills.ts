@@ -12,7 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Command } from 'commander';
+import { type Command, InvalidArgumentError } from 'commander';
 import {
   CLAUDE_SKILLS_DIR,
   isDossierFrontmatter,
@@ -23,6 +23,7 @@ import {
   removeOpencodeWrapper,
   writeOpencodeWrapper,
 } from '../opencode-sync';
+import { syncCodexSkills } from './install-skill';
 
 interface SyncCounts {
   created: number;
@@ -33,14 +34,39 @@ interface SyncCounts {
   removed: number;
 }
 
+interface SyncOptions {
+  dryRun?: boolean;
+  prune?: boolean;
+  json?: boolean;
+  for?: 'opencode' | 'codex';
+}
+
 export function registerSyncSkillsCommand(program: Command): void {
   program
     .command('sync-skills')
-    .description('Regenerate opencode YAML wrappers for installed dossier skills (idempotent)')
+    .description('Sync installed dossier skills for OpenCode or Codex')
+    .option(
+      '--for <target>',
+      'Sync target: opencode | codex (default: opencode)',
+      (target: string, previous?: string) => {
+        if (target !== 'opencode' && target !== 'codex') {
+          throw new InvalidArgumentError('Choose opencode or codex for --for.');
+        }
+        if (previous !== undefined && target !== previous) {
+          throw new InvalidArgumentError('Choose one --for target per sync.');
+        }
+        return target;
+      }
+    )
     .option('--dry-run', 'Show what would change without writing anything')
     .option('--no-prune', 'Keep opencode wrappers whose source is gone (default: prune them)')
     .option('--json', 'Output as JSON')
-    .action(async (options: { dryRun?: boolean; prune?: boolean; json?: boolean }) => {
+    .action(async (options: SyncOptions) => {
+      if (options.for === 'codex') {
+        await syncCodexSkills(options);
+        return;
+      }
+
       // Default: prune is on. Commander maps --no-prune → prune: false.
       const prune = options.prune !== false;
       const dryRun = options.dryRun === true;

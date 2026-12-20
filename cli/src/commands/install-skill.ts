@@ -10,8 +10,15 @@ import {
   writeCachedContent,
 } from '../cache-resolver';
 import {
+  assertCodexSkillUnedited,
+  type CodexInstalledSkill,
+  CodexSkillEditError,
   checkCodexSkillDestination,
   codexSkillsDir,
+  fingerprintCodexSkill,
+  readCodexInstalledSkill,
+  readCodexInstalledSkills,
+  removeCodexSkill,
   validateCodexSkillSource,
   validateCodexSkillVersion,
   writeCodexSkill,
@@ -48,6 +55,7 @@ interface InstallCtx {
   fresh?: boolean;
   maxAge?: string;
   force?: boolean;
+  existingOnly?: boolean;
 }
 
 interface InstallResult {
@@ -72,6 +80,12 @@ async function installOne(
   ctx: InstallCtx
 ): Promise<InstallResult> {
   const skillName = dossierName.split('/').pop() ?? dossierName;
+  if (ctx.targets.writeCodex) {
+    checkCodexSkillDestination(ctx.skillsDir, dossierName, ctx.force);
+    if (ctx.existingOnly && !readCodexInstalledSkill(ctx.skillsDir, skillName)) {
+      throw new Error(`Codex skill not found: ${skillName}`);
+    }
+  }
   const skillDir = path.join(ctx.skillsDir, skillName);
   const skillFile = path.join(skillDir, 'SKILL.md');
   // Versionless installs resolve through the TTL'd cache.
@@ -110,7 +124,17 @@ async function installOne(
   }
 
   if (ctx.targets.writeCodex) {
-    writeCodexSkill(ctx.skillsDir, dossierName, resolvedVersion, content, ctx.force);
+    const installed = readCodexInstalledSkill(ctx.skillsDir, skillName);
+    if (ctx.existingOnly && !installed) throw new Error(`Codex skill not found: ${skillName}`);
+    const expected =
+      installed && !ctx.force
+        ? await codexFingerprint(installed, { version: resolvedVersion, content })
+        : undefined;
+    writeCodexSkill(ctx.skillsDir, dossierName, resolvedVersion, content, {
+      force: ctx.force,
+      expected,
+      existingOnly: ctx.existingOnly,
+    });
   } else if (ctx.targets.writeClaude) {
     fs.mkdirSync(skillDir, { recursive: true });
     // Emit YAML frontmatter so the runtime can read `name`/`description`: a legacy
@@ -151,6 +175,28 @@ async function installOne(
     cached: fromCache,
     opencode,
   };
+}
+
+/** Older installs need their pinned registry content to establish the original bytes. */
+async function codexFingerprint(
+  installed: CodexInstalledSkill,
+  candidate?: { version: string; content: string }
+) {
+  if (installed.fingerprint) return installed.fingerprint;
+  const { source, version } = installed;
+  if (!source || !version) throw new CodexSkillEditError(installed.dir);
+  try {
+    validateCodexSkillVersion(version);
+    const content =
+      candidate?.version === version
+        ? candidate.content
+        : (readCachedContent(source, version) ??
+          (await multiRegistryGetContent(source, version)).result?.content);
+    if (content) return fingerprintCodexSkill(content, source, version);
+  } catch {
+    // Fail closed when the pinned version cannot establish the original bytes.
+  }
+  throw new CodexSkillEditError(installed.dir);
 }
 
 const LIST_PAGE_SIZE = 500;
@@ -197,12 +243,14 @@ interface BatchOptions {
   fresh?: boolean;
   maxAge?: string;
   json?: boolean;
+  dryRun?: boolean;
+  sync?: boolean;
 }
 
 interface BatchRow {
   name: string;
   skill: string;
-  status: 'ok' | 'skipped' | 'failed' | 'collision';
+  status: 'ok' | 'would-update' | 'skipped' | 'failed' | 'collision';
   installedVersion: string | null;
   version: string | null;
   message?: string;
@@ -211,12 +259,25 @@ interface BatchRow {
 /** `--all` / `--outdated`: plan against the registry, install what the plan says, report each. */
 async function runBatchInstall(opts: BatchOptions, ctx: InstallCtx): Promise<void> {
   const fail = (message: string): never => {
+    if (ctx.targets.writeCodex) codexCommandFailed(message, opts.json);
     if (opts.json) console.log(JSON.stringify({ success: false, error: message }, null, 2));
     else console.error(`\n❌ ${message}\n`);
     process.exit(1);
   };
 
+  const codex = ctx.targets.writeCodex;
+  let installed: InstalledSkill[];
   let registry: RegistrySkill[];
+  try {
+    installed = codex
+      ? readCodexInstalledSkills(ctx.skillsDir)
+      : readInstalledSkills(ctx.skillsDir);
+  } catch (err) {
+    return fail(`Could not read skill inventory: ${(err as Error).message}`);
+  }
+  if (opts.sync && !installed.some((skill) => skill.source)) {
+    return reportBatch([], opts, codex);
+  }
   try {
     const listed = await fetchRegistryDossiers();
     registry = listed.dossiers;
@@ -229,12 +290,21 @@ async function runBatchInstall(opts: BatchOptions, ctx: InstallCtx): Promise<voi
 
   const plan = planSync({
     registry,
-    installed: readInstalledSkills(ctx.skillsDir),
+    installed,
     skillsDir: ctx.skillsDir,
     owner: opts.owner,
     all: !!opts.all,
     outdated: !!opts.outdated,
     force: opts.force,
+    checkCollision: codex
+      ? (source) => {
+          try {
+            checkCodexSkillDestination(ctx.skillsDir, source, ctx.force);
+          } catch (err) {
+            return (err as Error).message;
+          }
+        }
+      : undefined,
   });
 
   const rows: BatchRow[] = [];
@@ -254,21 +324,38 @@ async function runBatchInstall(opts: BatchOptions, ctx: InstallCtx): Promise<voi
       continue;
     }
     try {
-      const r = await installOne(item.name, item.latestVersion, ctx);
+      if (opts.dryRun) {
+        const skill = readCodexInstalledSkill(ctx.skillsDir, item.skill);
+        if (skill) {
+          const expected = await codexFingerprint(skill);
+          assertCodexSkillUnedited(path.join(ctx.skillsDir, item.skill), expected);
+        }
+        rows.push({ ...base, status: 'would-update' });
+        continue;
+      }
+      const r = await installOne(item.name, item.latestVersion, {
+        ...ctx,
+        existingOnly: codex && opts.outdated && !opts.all,
+      });
       rows.push({ ...base, version: r.version, status: 'ok' });
     } catch (err) {
       const e = err as { statusCode?: number; message?: string };
       rows.push({
         ...base,
-        status: 'failed',
+        status: err instanceof CodexSkillEditError ? 'skipped' : 'failed',
         message: e.statusCode === 404 ? 'not found in registry' : (e.message ?? String(err)),
       });
     }
   }
 
+  reportBatch(rows, opts, codex);
+}
+
+function reportBatch(rows: BatchRow[], opts: BatchOptions, codex: boolean): void {
   const count = (s: BatchRow['status']) => rows.filter((r) => r.status === s).length;
   const summary = {
     ok: count('ok'),
+    ...(opts.dryRun ? { wouldUpdate: count('would-update') } : {}),
     skipped: count('skipped'),
     failed: count('failed'),
     collisions: count('collision'),
@@ -276,9 +363,21 @@ async function runBatchInstall(opts: BatchOptions, ctx: InstallCtx): Promise<voi
   const success = summary.failed === 0 && summary.collisions === 0;
 
   if (opts.json) {
-    console.log(JSON.stringify({ success, summary, results: rows }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          success,
+          ...(codex ? { target: 'codex' } : {}),
+          ...(opts.sync ? { dryRun: !!opts.dryRun } : {}),
+          summary,
+          results: rows,
+        },
+        null,
+        2
+      )
+    );
   } else {
-    console.log('');
+    console.log(codex ? '\nCodex skills' : '');
     if (rows.length === 0) console.log('No matching skills.');
     for (const r of rows) {
       const ver =
@@ -286,21 +385,30 @@ async function runBatchInstall(opts: BatchOptions, ctx: InstallCtx): Promise<voi
           ? `${r.installedVersion} -> ${r.version}`
           : (r.version ?? '');
       const tail = r.message ? ` — ${r.message}` : '';
-      const tag =
-        r.status === 'ok'
-          ? 'ok'
-          : r.status === 'skipped'
-            ? 'skip'
-            : r.status === 'failed'
-              ? 'FAIL'
-              : 'COLLISION';
+      const labels = {
+        ok: 'ok',
+        'would-update': 'would update',
+        skipped: 'skip',
+        failed: 'FAIL',
+        collision: 'COLLISION',
+      };
+      const tag = labels[r.status];
       console.log(`  ${tag.padEnd(9)} ${r.name}${ver ? ` (${ver})` : ''}${tail}`);
     }
     console.log(
-      `\n${summary.ok} installed, ${summary.skipped} skipped, ${summary.failed} failed, ${summary.collisions} collisions\n`
+      `\n${opts.dryRun ? `${summary.wouldUpdate} would update` : `${summary.ok} installed`}, ${summary.skipped} skipped, ${summary.failed} failed, ${summary.collisions} collisions\n`
     );
   }
   process.exit(success ? 0 : 1);
+}
+
+export async function syncCodexSkills(
+  options: Pick<BatchOptions, 'dryRun' | 'json'>
+): Promise<void> {
+  await runBatchInstall(
+    { ...options, outdated: true, sync: true },
+    { skillsDir: codexSkillsDir(), targets: resolveTargets('codex') }
+  );
 }
 
 /** Installed vs latest for one installed skill. */
@@ -311,6 +419,13 @@ function describeDrift(
   if (!s.source) return { status: 'unknown-source' };
   const latest = latestByName?.get(s.source)?.version;
   return { status: classify(s.version, latest), latest };
+}
+
+function codexCommandFailed(message: string, json?: boolean): never {
+  if (json)
+    console.log(JSON.stringify({ success: false, target: 'codex', error: message }, null, 2));
+  else console.error(`\n❌ ${message}\n`);
+  process.exit(1);
 }
 
 export function registerInstallSkillCommand(program: Command): void {
@@ -371,30 +486,31 @@ export function registerInstallSkillCommand(program: Command): void {
         }
         const targets = resolveTargets(options.for as SyncTarget | undefined);
 
-        if (
-          targets.writeCodex &&
-          (options.all || options.outdated || options.list || options.remove || options.owner)
-        ) {
-          const message =
-            '--for codex supports installing one named skill. It cannot be combined with --all, --outdated, --list, --remove or --owner.';
-          if (options.json)
-            console.log(JSON.stringify({ success: false, error: message }, null, 2));
-          else console.error(`\n❌ ${message}\n`);
-          process.exit(1);
-        }
-
         const skillsDir = targets.writeCodex
           ? codexSkillsDir()
           : path.join(os.homedir(), '.claude', 'skills');
 
         if (options.list) {
-          const installedAll = readInstalledSkills(skillsDir).filter(
+          let inventory: CodexInstalledSkill[];
+          try {
+            inventory = targets.writeCodex
+              ? readCodexInstalledSkills(skillsDir)
+              : readInstalledSkills(skillsDir);
+          } catch (err) {
+            codexCommandFailed((err as Error).message, options.json);
+          }
+          const installedAll = inventory.filter(
             (sk) => !options.owner || sk.source?.split('/')[0] === options.owner
           );
 
           if (installedAll.length === 0) {
-            if (options.json) console.log(JSON.stringify({ skills: [] }, null, 2));
-            else console.log('\nNo installed skills.\n');
+            if (options.json) {
+              const target = targets.writeCodex ? { target: 'codex' } : {};
+              console.log(JSON.stringify({ ...target, skills: [] }, null, 2));
+            } else
+              console.log(
+                targets.writeCodex ? '\nNo installed Codex skills.\n' : '\nNo installed skills.\n'
+              );
             process.exit(0);
           }
 
@@ -409,15 +525,14 @@ export function registerInstallSkillCommand(program: Command): void {
           }
 
           // Cross-reference opencode installs so we can badge dual-installed skills.
-          const opencodeInstalled = new Set(listOpencodeSkills());
+          const opencodeInstalled = new Set(targets.writeCodex ? [] : listOpencodeSkills());
 
           const rows = installedAll.map((sk) => {
-            const content = fs.readFileSync(path.join(skillsDir, sk.dir, 'SKILL.md'), 'utf8');
-            let description = '';
-            const yamlMatch = content.match(/^---\n([\s\S]*?)\n---/);
-            if (yamlMatch) {
-              const descMatch = yamlMatch[1].match(/description:\s*(.+?)(?:\n|$)/);
-              if (descMatch) description = descMatch[1].trim();
+            let description = sk.description ?? '';
+            if (!targets.writeCodex) {
+              const content = fs.readFileSync(path.join(skillsDir, sk.dir, 'SKILL.md'), 'utf8');
+              const yaml = content.match(/^---\n([\s\S]*?)\n---/)?.[1];
+              description = yaml?.match(/description:\s*(.+?)(?:\n|$)/)?.[1].trim() ?? '';
             }
             const drift = describeDrift(sk, latestByName);
             return {
@@ -426,14 +541,26 @@ export function registerInstallSkillCommand(program: Command): void {
               installedVersion: sk.version ?? null,
               latestVersion: drift.latest ?? null,
               status: drift.status,
-              targets: opencodeInstalled.has(sk.dir) ? ['claude', 'opencode'] : ['claude'],
+              targets: targets.writeCodex
+                ? ['codex']
+                : opencodeInstalled.has(sk.dir)
+                  ? ['claude', 'opencode']
+                  : ['claude'],
               description,
             };
           });
 
           if (options.json) {
             console.log(
-              JSON.stringify({ skills: rows, registryError: registryError ?? null }, null, 2)
+              JSON.stringify(
+                {
+                  ...(targets.writeCodex ? { target: 'codex' } : {}),
+                  skills: rows,
+                  registryError: registryError ?? null,
+                },
+                null,
+                2
+              )
             );
             process.exit(0);
           }
@@ -443,10 +570,13 @@ export function registerInstallSkillCommand(program: Command): void {
             console.log(`  (registry unreachable — latest versions unknown: ${registryError})\n`);
           }
           for (const r of rows) {
-            const badge = r.targets.length > 1 ? ' [claude, opencode]' : ' [claude]';
+            const badge = ` [${r.targets.join(', ')}]`;
             let drift = '';
-            if (r.status === 'unknown-source') drift = ' — unknown source';
-            else if (r.installedVersion || r.latestVersion) {
+            if (r.status === 'unknown-source') {
+              const version =
+                targets.writeCodex && r.installedVersion ? ` v${r.installedVersion}` : '';
+              drift = `${version} — unknown source`;
+            } else if (r.installedVersion || r.latestVersion) {
               drift = ` v${r.installedVersion ?? '?'}`;
               if (r.status === 'behind') drift += ` (latest ${r.latestVersion}) BEHIND`;
               else if (r.status === 'ahead') drift += ` (registry has ${r.latestVersion}) AHEAD`;
@@ -458,6 +588,37 @@ export function registerInstallSkillCommand(program: Command): void {
               console.log(`  ${snippet}`);
             }
             console.log('');
+          }
+          process.exit(0);
+        }
+
+        if (options.remove !== undefined && targets.writeCodex) {
+          try {
+            const installed = readCodexInstalledSkill(skillsDir, options.remove);
+            if (!installed) throw new Error(`Codex skill not found: ${options.remove}`);
+            if (!installed.source) throw new Error(`Unmanaged Codex skill: ${options.remove}`);
+            const expected = options.force ? undefined : await codexFingerprint(installed);
+            removeCodexSkill(skillsDir, installed.source, expected);
+            if (options.json) {
+              console.log(
+                JSON.stringify(
+                  {
+                    success: true,
+                    skill: installed.dir,
+                    source: installed.source,
+                    version: installed.version ?? null,
+                    target: 'codex',
+                  },
+                  null,
+                  2
+                )
+              );
+            } else {
+              const version = installed.version ? ` v${installed.version}` : '';
+              console.log(`\n✅ Removed skill: ${installed.dir}${version} (codex)\n`);
+            }
+          } catch (err) {
+            codexCommandFailed((err as Error).message, options.json);
           }
           process.exit(0);
         }
@@ -493,7 +654,13 @@ export function registerInstallSkillCommand(program: Command): void {
           }
           await runBatchInstall(
             { ...options },
-            { skillsDir, targets, fresh: options.fresh, maxAge: options.maxAge }
+            {
+              skillsDir,
+              targets,
+              fresh: options.fresh,
+              maxAge: options.maxAge,
+              force: options.force,
+            }
           );
           return;
         }
@@ -538,7 +705,6 @@ export function registerInstallSkillCommand(program: Command): void {
           if (targets.writeCodex) {
             validateCodexSkillSource(dossierName);
             if (version !== null) validateCodexSkillVersion(version);
-            checkCodexSkillDestination(skillsDir, dossierName, options.force);
           }
           const r = await installOne(dossierName, version ?? undefined, {
             skillsDir,
@@ -557,6 +723,7 @@ export function registerInstallSkillCommand(program: Command): void {
                 {
                   success: true,
                   skill: skillName,
+                  ...(targets.writeCodex ? { target: 'codex' } : {}),
                   source: dossierName,
                   version: resolvedVersion || null,
                   location: skillFile,
@@ -575,7 +742,7 @@ export function registerInstallSkillCommand(program: Command): void {
             );
           } else {
             console.log(
-              `\n✅ Installed skill '${skillName}'${resolvedVersion ? ` (v${resolvedVersion})` : ''}`
+              `\n✅ Installed skill '${skillName}'${resolvedVersion ? ` (v${resolvedVersion})` : ''}${targets.writeCodex ? ' [codex]' : ''}`
             );
             console.log(`   Location: ${skillFile}`);
             console.log(`   Source: ${dossierName}`);
