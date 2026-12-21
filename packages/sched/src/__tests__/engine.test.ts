@@ -3337,20 +3337,46 @@ describe('zombie-run fencing on redispatch (#504)', () => {
     expect(h.spawnCalls).toHaveLength(1);
   });
 
-  it('#945: a refusal that repeats every tick is journaled once per (unit, reason)', () => {
+  it('#976: repeated takeover probes refuse another issue’s alias and journal once per reason', () => {
     const h = stalling();
-    realTakeoverRepo(h);
-    h.setupInfos.set(504, { worktree: '/etc', poolClaimed: false, branch: 'f/504' });
-    h.deps.rescueExec = createExecFn(30_000);
+    const { worktree } = realTakeoverRepo(h);
+    fs.appendFileSync(path.join(worktree, 'README'), 'private changes');
+    const alias = h.wt('alias-505');
+    fs.symlinkSync(worktree, alias, 'junction');
+    h.setupInfos.set(504, { worktree, poolClaimed: false, branch: 'f/wt-504' });
+    h.setupInfos.set(505, { worktree: alias, poolClaimed: false, branch: 'f/505' });
+    const real = createExecFn(30000);
+    const calls: string[] = [];
+    h.deps.rescueExec = (file, args, cwd) => {
+      calls.push(args.join(' '));
+      // Pause during the outside-lock probe so recovery persists until the next tick.
+      if (args[0] === 'worktree')
+        h.store.withLock((state) => ({ state: setPaused(state, true), result: null }));
+      return real(file, args, cwd);
+    };
     h.advance(HOUR + 1000);
+    h.enqueue([{ issue: 505, mode: 'full', tier: 'mechanical' }]);
     h.tick();
-    // keep the slot awaiting a takeover across several ticks by reading the refusal repeatedly
-    for (let i = 0; i < 3; i++) h.tick();
-    expect(
+    expect(h.state().slots.some((slot) => slot.unit === 'issue:505')).toBe(true);
+    const retry = () => {
+      h.store.withLock((state) => ({ state: setPaused(state, false), result: null }));
+      h.tick();
+    };
+    for (let i = 0; i < 3; i++) retry();
+    expect(calls.filter((c) => c.startsWith('worktree list'))).toHaveLength(3);
+    const failures = () =>
       h
         .events()
-        .filter((e) => e.event === 'work-preserve-failed' && /registered/.test(String(e.detail)))
-    ).toHaveLength(1);
+        .filter((e) => e.event === 'work-preserve-failed')
+        .map((e) => e.detail);
+    expect(failures()).toEqual([expect.stringContaining('claimed-by-issue:505')]);
+    h.setupUnreachable.add(505);
+    retry();
+    expect(failures()).toEqual([
+      expect.stringContaining('claimed-by-issue:505'),
+      expect.stringContaining('unverifiable claim: issue:505'),
+    ]);
+    expect(calls.filter((c) => /commit-tree|push|update-ref/.test(c))).toEqual([]);
   });
 
   it('#945: rescue refs are pruned daily, outside the lock — baseline on the first tick, then once per 24h', () => {

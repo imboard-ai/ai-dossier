@@ -6563,6 +6563,25 @@ describe('#832: the batch tail runs over landed members only, and a tail verdict
     expect(events.filter((e) => e.event === 'batch-blocked')).toHaveLength(1);
   }, 60_000);
 
+  it('#976: a stray excluded gate log permits a tail respawn', async () => {
+    const repo = scratchRepo();
+    const h = batchHarness(repo, ['--mode=batch', '--commit-file=f-{issue}.txt', '--tail-die=1'], {
+      maxSlots: 1,
+    });
+    const id = 'b-976-log';
+    h.enqueue([{ issue: 841, mode: 'slot', batch: id, anchor: 840, tier: 'mid' }]);
+    h.tick();
+    expect(await waitUntilDead(h.spawnDeps, batchSlotPid(h, id) as number)).toBe(true);
+    h.tick();
+    expect(await waitUntilDead(h.spawnDeps, batchSlotPid(h, id) as number)).toBe(true);
+    const tree = findBatch(h.state(), id)?.worktree as string;
+    fs.writeFileSync(path.join(tree, 'gate-token.log'), 'diagnostic');
+    expect(gitAt(['status', '--porcelain'], tree)).toContain('?? gate-token.log');
+    await tickThroughAgents(h, id, 12);
+    expect(tailMemberLists(h, 840)).toHaveLength(MAX_BATCH_AGENT_RESPAWNS + 1);
+    expect(h.deps.journal.read().some((e) => e.event === 'tail-respawn-refused')).toBe(false);
+  }, 60000);
+
   it('#945/#940: a tail that dies leaving uncommitted work is NOT respawned onto it — the work is preserved on a local rescue ref and the batch blocks tail-dirty-worktree', async () => {
     const repo = scratchRepo();
     const h = batchHarness(

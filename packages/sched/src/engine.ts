@@ -1039,7 +1039,7 @@ function spawnUnit(ctx: TickCtx, state: SchedState, unit: string): SchedState {
  * script and its push are all subprocesses). The worktree comes from the run's
  * setup milestone (an issue COMMENT), so it is acted on only when it passes
  * `takeoverWorktreeRefusal` (registered worktree of THIS repo, under the
- * sanctioned roots, not the main checkout, not held by a batch). Journals
+ * sanctioned roots, not the main checkout, not held by a batch or another live issue). Journals
  * `work-preserved` / `work-preserve-failed`; a refusal is journaled once per
  * unit and yields `null`. Nothing here ever blocks the respawn.
  */
@@ -1118,6 +1118,8 @@ function preserveForTakeover(
     worktree: info.worktree,
     state,
     unit,
+    truth: deps.groundTruth,
+    ...(info.branch ? { branch: info.branch } : {}),
   });
   if (refusal !== null) {
     if (firstOccurrence(deps.journal, `${unit}|${refusal}`)) {

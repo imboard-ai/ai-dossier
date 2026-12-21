@@ -548,11 +548,18 @@ function batchWorktreeClaims(state: SchedState): Array<{ path: string; owner: st
  * when it is safe. The path comes from an issue COMMENT (the run's setup
  * milestone), so it is untrusted: it must be a registered worktree of this
  * repo, under the sanctioned worktree roots, never the main checkout, and not
- * one a batch (another live unit) holds.
+ * one a batch or another live issue holds.
  */
 export function takeoverWorktreeRefusal(
   exec: ExecFn,
-  opts: { repoDir: string; worktree: string; state: SchedState; unit: string }
+  opts: {
+    repoDir: string;
+    worktree: string;
+    state: SchedState;
+    unit: string;
+    truth?: Pick<GroundTruth, 'setupInfo'>;
+    branch?: string;
+  }
 ): string | null {
   const { repoDir, worktree } = opts;
   if (!isRegisteredWorktree(exec, repoDir, worktree)) return 'not-a-registered-worktree';
@@ -572,7 +579,18 @@ export function takeoverWorktreeRefusal(
     (c) => c.owner !== opts.unit && realpath(c.path) === real
   );
   if (claim) return `claimed-by-${claim.owner}`;
-  return null;
+  // Legacy callers without a trusted reader cannot clear a competing slot.
+  try {
+    return liveIssueClaimRefusal(
+      opts.state,
+      opts.truth ?? { setupInfo: () => undefined },
+      real,
+      opts.unit,
+      opts.branch
+    );
+  } catch {
+    return 'unverifiable live issue claims';
+  }
 }
 
 /**
