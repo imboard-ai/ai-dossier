@@ -1,0 +1,159 @@
+{
+  "plans": [
+    {
+      "id": "codex-install",
+      "kind": "downstream",
+      "owner": "pilot-owner",
+      "hypothesis": "The pinned CLI can install and discover the skill in a clean client.",
+      "identity": {
+        "repo": "example/pilot",
+        "issue": 1,
+        "run": "r-1-fixture",
+        "mergeSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "releaseTarget": "@example/cli@1.2.3"
+      },
+      "baseline": 0.8,
+      "target": 1,
+      "comparison": "at-least",
+      "minimumObservations": 1,
+      "guardrails": [
+        {
+          "series": "install-seconds",
+          "comparison": "at-most",
+          "threshold": 8
+        }
+      ],
+      "window": {
+        "startsAt": "2026-12-02T01:00:00Z",
+        "endsAt": "2026-12-03T01:00:00Z"
+      }
+    },
+    {
+      "id": "completion",
+      "kind": "metric",
+      "owner": "pilot-owner",
+      "hypothesis": "The guided flow raises synthetic task completion to 85 percent.",
+      "identity": {
+        "repo": "example/pilot",
+        "issue": 2,
+        "run": "r-2-fixture",
+        "mergeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "releaseTarget": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "baseline": 70,
+      "target": 85,
+      "comparison": "at-least",
+      "minimumObservations": 2,
+      "guardrails": [
+        {
+          "series": "error-rate",
+          "comparison": "at-most",
+          "threshold": 3
+        }
+      ],
+      "window": {
+        "startsAt": "2026-12-02T01:00:00Z",
+        "endsAt": "2026-12-03T01:00:00Z"
+      }
+    },
+    {
+      "id": "docs-only",
+      "kind": "not-applicable",
+      "owner": "pilot-owner",
+      "hypothesis": "No consumer behavior changes in this docs-only update.",
+      "reason": "The change requires no downstream measurement.",
+      "proofRef": "synthetic/pilot/scope#docs-only"
+    }
+  ],
+  "samples": [
+    {
+      "pilotId": "codex-install",
+      "series": "install-seconds",
+      "id": "install-time",
+      "value": 4,
+      "occurredAt": "2026-12-02T04:00:00Z",
+      "observedAt": "2026-12-02T04:00:00Z",
+      "proofRef": "synthetic/pilot/observations#install-time"
+    },
+    {
+      "pilotId": "completion",
+      "series": "goal",
+      "id": "cohort-a",
+      "value": 80,
+      "occurredAt": "2026-12-02T05:00:00Z",
+      "observedAt": "2026-12-02T05:00:00Z",
+      "proofRef": "synthetic/pilot/observations#cohort-a"
+    },
+    {
+      "pilotId": "completion",
+      "series": "goal",
+      "id": "cohort-b",
+      "value": 90,
+      "occurredAt": "2026-12-02T06:00:00Z",
+      "observedAt": "2026-12-02T06:00:00Z",
+      "proofRef": "synthetic/pilot/observations#cohort-b"
+    },
+    {
+      "pilotId": "completion",
+      "series": "error-rate",
+      "id": "errors-a",
+      "value": 1,
+      "occurredAt": "2026-12-02T05:00:00Z",
+      "observedAt": "2026-12-02T05:00:00Z",
+      "proofRef": "synthetic/pilot/observations#errors-a"
+    },
+    {
+      "pilotId": "completion",
+      "series": "error-rate",
+      "id": "errors-b",
+      "value": 3,
+      "occurredAt": "2026-12-02T06:00:00Z",
+      "observedAt": "2026-12-02T06:00:00Z",
+      "proofRef": "synthetic/pilot/observations#errors-b"
+    },
+    {
+      "pilotId": "completion",
+      "series": "goal",
+      "id": "late-cohort",
+      "value": 5,
+      "occurredAt": "2026-12-02T07:00:00Z",
+      "observedAt": "2026-12-04T08:00:00Z",
+      "proofRef": "synthetic/pilot/observations#late-cohort"
+    }
+  ],
+  "incidents": [
+    {
+      "pilotId": "completion",
+      "kind": "reopened",
+      "id": "reopened-early",
+      "occurredAt": "2026-12-02T00:20:00Z",
+      "observedAt": "2026-12-04T04:00:00Z",
+      "proofRef": "synthetic/pilot/incidents#reopened-early"
+    },
+    {
+      "pilotId": "completion",
+      "kind": "regression",
+      "id": "regression-late",
+      "occurredAt": "2026-12-06T04:00:00Z",
+      "observedAt": "2026-12-10T04:00:00Z",
+      "proofRef": "synthetic/pilot/incidents#regression-late"
+    },
+    {
+      "pilotId": "completion",
+      "kind": "coverage",
+      "id": "export-complete",
+      "occurredAt": "2026-12-09T00:00:00Z",
+      "observedAt": "2026-12-10T04:00:00Z",
+      "proofRef": "synthetic/pilot/incidents#export-complete",
+      "coveredFrom": "2026-12-02T00:00:00Z"
+    },
+    {
+      "pilotId": "completion",
+      "kind": "regression",
+      "id": "after-seven-days",
+      "occurredAt": "2026-12-09T00:00:00Z",
+      "observedAt": "2026-12-10T04:00:00Z",
+      "proofRef": "synthetic/pilot/incidents#after-seven-days"
+    }
+  ]
+}
