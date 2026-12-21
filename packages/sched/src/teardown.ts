@@ -144,7 +144,7 @@ export function runTeardown(
   if (info.poolClaimed) {
     // Pool membership is validated by the pool's own `return` (it only
     // accepts paths in pool state) — no local containment root applies.
-    return poolReturn(exec, repoDir, info.worktree, member);
+    return poolReturn(exec, repoDir, info.worktree, fsExists, member);
   }
   const root = repoToplevel(exec, repoDir) ?? path.resolve(repoDir);
   if (!isSafeWorktree(root, info.worktree)) {
@@ -156,17 +156,48 @@ export function runTeardown(
   return worktreeRemove(exec, repoDir, info.worktree, fsExists, member?.refusal);
 }
 
+// A successful return renames the spare. Only a complete inventory from
+// the original pool can corroborate an absent and unregistered old path.
+export function poolConfirmsReleased(
+  json: string | null,
+  worktree: string,
+  branch: string
+): boolean {
+  try {
+    const inventory = JSON.parse(json ?? '');
+    return (
+      inventory.pool_dir === path.dirname(worktree) &&
+      Array.isArray(inventory.worktrees) &&
+      inventory.total === inventory.worktrees.length &&
+      inventory.worktrees.every(
+        (row: { path: string; assigned_branch: string | null; status: string }) =>
+          typeof row.path === 'string' &&
+          (path.resolve(inventory.pool_dir, row.path) !== worktree || row.status === 'warm') &&
+          row.assigned_branch !== branch &&
+          (row.status === 'warm' || row.status === 'assigned')
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 function poolReturn(
   exec: ExecFn,
   repoDir: string,
   worktree: string,
+  fsExists: FsExists,
   member?: MemberCheck
 ): TeardownResult {
   // Verify-first idempotency: if the pool already lists this path as a warm
   // (unassigned) spare, a previous return landed and the state write was
   // lost — claim done rather than erroring a second return.
   const statusJson = exec(POOL_BIN, [...POOL_ARGS_PREFIX, 'status', '--json'], repoDir);
-  if (statusJson !== null && poolEntryFor(statusJson, worktree) === 'warm') {
+  if (
+    statusJson !== null &&
+    poolEntryFor(statusJson, worktree) === 'warm' &&
+    (!member || poolConfirmsReleased(statusJson, worktree, member.branch))
+  ) {
     return {
       ...(member ? { alreadyCleared: true } : {}),
       cleanup: 'done',
@@ -174,20 +205,40 @@ function poolReturn(
     };
   }
 
+  let action = ['return'];
   if (member) {
+    if (
+      !fsExists(worktree) &&
+      poolConfirmsReleased(statusJson, worktree, member.branch) &&
+      !listedAsWorktree(exec, repoDir, worktree)
+    ) {
+      return {
+        cleanup: 'done',
+        alreadyCleared: true,
+        detail: 'former pool path gone, unregistered and no longer assigned',
+      };
+    }
     const assignment = poolAssignment(statusJson ?? '', worktree);
     if (
       assignment?.status !== 'assigned' ||
+      typeof assignment.id !== 'string' ||
+      !assignment.id ||
       assignment.assigned_to_issue !== member.issue ||
       assignment.assigned_branch !== member.branch
     )
       return { cleanup: 'failed-pool-return', detail: 'pool ownership mismatch or unavailable' };
     const refusal = member.refusal();
     if (refusal) return { cleanup: 'failed-invalid-worktree', detail: refusal };
+    action = [
+      'return-assigned',
+      '--issue',
+      String(member.issue),
+      '--branch',
+      member.branch,
+      '--id',
+      assignment.id,
+    ];
   }
-  const action = member
-    ? ['return-assigned', '--issue', String(member.issue), '--branch', member.branch]
-    : ['return'];
   const out = exec(
     POOL_BIN,
     [...POOL_ARGS_PREFIX, ...action, '--path', worktree, '--json'],
@@ -276,6 +327,7 @@ function poolAssignment(statusJson: string, worktree: string) {
       const entry = raw as {
         path?: unknown;
         status?: unknown;
+        id?: unknown;
         assigned_branch?: unknown;
         assigned_to_issue?: unknown;
       };

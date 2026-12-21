@@ -5542,6 +5542,7 @@ function realMemberTree(h: KeptWorktreeHarness, issue: number): string {
 /** A cooperative `exec`: `git` succeeds, `rev-parse --show-toplevel` answers the harness repo root. */
 function cooperativeGit(h: KeptWorktreeHarness): ExecFn {
   return (file, args, cwd) => {
+    if (args.includes('--git-common-dir')) return h.store.dir;
     if (args[0] === 'symbolic-ref') return `refs/heads/${memberBranchFor('b-kept', 1, 901)}`;
     if (args[0] === 'rev-parse' && cwd === realMemberTree(h, 901)) return cwd;
     if (args.includes('-z'))
@@ -5928,6 +5929,9 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
     'wrong-branch',
     'unavailable',
     'pool-mismatch',
+    'wrong-repo',
+    'cold-reassigned',
+    'late-claim',
     'pool-unavailable',
     'pool-wrong-branch',
     'pool-ok',
@@ -5942,6 +5946,18 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
       status: 'dissolved',
       member_runs: [memberRun({ issue: 901, branch, worktree: tree, pool_claimed: pool })],
     });
+    if (scenario === 'cold-reassigned') {
+      fs.writeFileSync(
+        path.join(path.dirname(tree), '.pool-state.json'),
+        JSON.stringify({
+          schema_version: '1.0.0',
+          config: { target_spares: 1, max_pool_size: 2, stale_after_hours: 12 },
+          worktrees: [
+            { path: path.basename(tree), status: 'assigned', assigned_branch: 'batch/fresh' },
+          ],
+        })
+      );
+    }
     if (scenario.startsWith('competing')) {
       const alias = `${tree}-alias`;
       fs.symlinkSync(tree, alias);
@@ -5968,6 +5984,20 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
       });
     }
     h.setExec((file, args, cwd) => {
+      if (scenario === 'wrong-repo' && args.includes('--git-common-dir') && cwd === tree)
+        return tree;
+      if (scenario === 'late-claim' && args[0] === 'symbolic-ref') {
+        h.store.withLock((state) => ({
+          state: {
+            ...state,
+            batches: [
+              ...state.batches,
+              { ...createBatch('other', [903], new Date()), worktree: tree },
+            ],
+          },
+          result: null,
+        }));
+      }
       if (file === 'npx' && args.includes('status'))
         return JSON.stringify({
           pool_dir: path.dirname(tree),
@@ -5975,6 +6005,7 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
             {
               path: path.basename(tree),
               status: 'assigned',
+              id: 'pool-1',
               assigned_to_issue: 901,
               assigned_branch: scenario === 'pool-mismatch' ? 'batch/fresh' : branch,
             },
@@ -5995,7 +6026,7 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
     if (scenario === 'pool-ok') {
       expect(run?.torn_down).toBe(true);
       expect(destructive[0]?.args.join(' ')).toContain(
-        `return-assigned --issue 901 --branch ${branch}`
+        `return-assigned --issue 901 --branch ${branch} --id pool-1`
       );
     } else {
       expect(destructive).toEqual([]);
@@ -6006,6 +6037,47 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
         issue: 901,
       });
     }
+  });
+
+  it.each([
+    'missing-status',
+    'recycled',
+    'still-listed',
+  ])('#1256 verifies absent former pool target %s', (scenario) => {
+    const h = keptWorktreeReconcileHarness();
+    const tree = realMemberTree(h, 901);
+    h.patch({
+      status: 'dissolved',
+      member_runs: [
+        memberRun({
+          issue: 901,
+          branch: memberBranchFor('b-kept', 1, 901),
+          worktree: tree,
+          pool_claimed: true,
+        }),
+      ],
+    });
+    h.setFsExists(() => false);
+    h.setExec((file, args) => {
+      if (file === 'npx' && args.includes('status'))
+        return scenario === 'missing-status'
+          ? null
+          : JSON.stringify({
+              pool_dir: path.dirname(tree),
+              total: 1,
+              worktrees: [{ path: 'spare', status: 'warm', assigned_branch: null }],
+            });
+      if (args.includes('list'))
+        return scenario === 'still-listed' ? `worktree ${tree}` : 'worktree main';
+      return null;
+    });
+    h.tick();
+    expect(h.batch()?.member_runs[0].torn_down).toBe(scenario === 'recycled');
+    expect(
+      h.execCalls.some(
+        (c) => DESTRUCTIVE_ARGV.test([c.file, ...c.args].join(' ')) || c.args[0] === 'branch'
+      )
+    ).toBe(false);
   });
 
   it('#1256 a refused record leaves another verified cleanup eligible', () => {
@@ -6205,6 +6277,7 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
             {
               path: tree,
               status: 'assigned',
+              id: 'pool-1',
               assigned_to_issue: 901,
               assigned_branch: memberBranchFor('b-kept', 1, 901),
             },

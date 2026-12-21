@@ -713,6 +713,8 @@ function shellQuote(s: string): string {
  * not exist (#791 DRY/documentation review).
  */
 function keptWorktreeRemedy(candidate: KeptWorktreeCandidate): string {
+  if (candidate.teardownFailedAt)
+    return 'verify current ownership and the teardown-failed journal entry before cleanup';
   const path = shellQuote(candidate.path);
   return candidate.poolClaimed
     ? `${POOL_BIN} ${POOL_ARGS_PREFIX.join(' ')} return --path ${path}`
@@ -767,6 +769,12 @@ export function buildKeptWorktreeWarnings(
   const overflow = candidates.slice(KEPT_WORKTREE_PROBE_LIMIT);
 
   const warnings = probed.map((candidate) => {
+    if (candidate.teardownFailedAt)
+      return keptWorktreeWarning(
+        candidate,
+        'the current owner must be verified before touching the checkout',
+        keptWorktreeRemedy(candidate)
+      );
     let exists: boolean;
     let existsChecked = true;
     try {

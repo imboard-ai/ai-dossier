@@ -2050,7 +2050,7 @@ to skip the check entirely):
   HEAD --not --remotes`), whether it has uncommitted or unpushed work. The remedy is the
   proposed cleanup command. Verify the current owner, checkout and branch before
   acting, especially after an ownership refusal (#1256). For member pool claims use
-  `worktree-pool return-assigned --path P --issue N --branch B` (0.7.9+).
+  `worktree-pool return-assigned --path P --issue N --branch B --id ID` (0.7.9+).
   The displayed `git worktree remove <path>` or `worktree-pool return --path <path>` command,
   is shell-quoted for reporting and never executed by status. `reconcileKeptWorktrees`
   (`batch-dispatch.ts`, run every tick) separately clears the ledger's `worktree`/

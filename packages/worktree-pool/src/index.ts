@@ -7,6 +7,7 @@ export {
   gc,
   type HealedLink,
   init,
+  poolOwnsPath,
   type ReapCandidate,
   type ReapOptions,
   type ReapResult,

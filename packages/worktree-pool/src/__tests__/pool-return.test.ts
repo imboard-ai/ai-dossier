@@ -43,9 +43,9 @@ describe.sequential('pool return failure modes', () => {
   it('#1256 refuses reassignment between inspection and guarded return under lock', () => {
     runPool('replenish --count 1');
     const tree = runPool('claim --issue 901 --branch batch/old-m1-901').trim();
-    const command = `return-assigned --issue 901 --branch batch/old-m1-901 --path "${tree}" --json`;
     const before = state();
     if (!before) throw Error('missing fixture state');
+    const command = `return-assigned --issue 901 --branch batch/old-m1-901 --path "${tree}" --id ${before.worktrees[0].id} --json`;
     const marker = path.join(tree, 'keep');
     fs.writeFileSync(marker, 'untouched');
     const reassigned = {
@@ -56,6 +56,13 @@ describe.sequential('pool return failure modes', () => {
     expect(runPoolExpectingFailure(command).output).toContain('Pool assignment');
     expect(state()).toEqual(reassigned);
     expect(fs.readFileSync(marker, 'utf8')).toBe('untouched');
+    const replacement = {
+      ...before,
+      worktrees: before.worktrees.map((w) => ({ ...w, id: `${w.id}-new` })),
+    };
+    writePoolState(poolDir, replacement);
+    expect(runPoolExpectingFailure(command).output).toContain('Pool assignment');
+    expect(state()).toEqual(replacement);
     writePoolState(poolDir, before);
     expect(JSON.parse(runPool(command)).verification.entry_status).toBe('warm');
   });

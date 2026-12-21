@@ -319,6 +319,18 @@ function readState(poolDir: string): PoolState {
   return validateState(JSON.parse(raw));
 }
 
+/**
+ * Pool entries are direct children of the pool directory. A cold-path
+ * cleanup must reject a stale cold flag for a pool-owned member. Reading
+ * beside the target avoids discovering or initializing a host pool.
+ */
+export function poolOwnsPath(worktree: string): boolean {
+  const dir = path.dirname(worktree);
+  const statePath = getStatePath(dir);
+  if (!fs.statSync(statePath, { throwIfNoEntry: false })) return false;
+  return readState(dir).worktrees.some((w) => toAbs(dir, w.path) === worktree);
+}
+
 function writeState(poolDir: string, state: PoolState): void {
   const statePath = getStatePath(poolDir);
   fs.mkdirSync(path.dirname(statePath), { recursive: true });
@@ -1563,7 +1575,7 @@ function markEntryBroken(
  */
 export async function returnWorktree(
   worktreePath: string,
-  expected?: { issue: number; branch: string }
+  expected?: { issue: number; branch: string; id: string }
 ): Promise<ReturnResult> {
   const gitRoot = findGitRoot();
   const cfg = readPoolFileConfig(gitRoot);
@@ -1590,7 +1602,8 @@ export async function returnWorktree(
       }
       if (
         expected &&
-        (found.status !== 'assigned' ||
+        (found.id !== expected.id ||
+          found.status !== 'assigned' ||
           found.assigned_to_issue !== expected.issue ||
           found.assigned_branch !== expected.branch ||
           git(['symbolic-ref', 'HEAD'], { cwd: absPath }).trim() !==
