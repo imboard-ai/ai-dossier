@@ -4,8 +4,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  assignToIdleSlot,
   createEmptyState,
   createExecFn,
+  enqueueEntries,
   findGatedWorkEvidence,
   firstOccurrence,
   isRegisteredWorktree,
@@ -19,6 +21,7 @@ import {
   selectRescuableUntracked,
   takeoverWorktreeRefusal,
 } from '../index';
+import { liveIssueClaimRefusal } from '../preserve';
 
 const NOW = new Date('2026-09-29T12:34:56.789Z');
 const git = (cwd: string, ...args: string[]) =>
@@ -399,6 +402,33 @@ describe('preserveWork security and robustness (#945 review)', () => {
     const pruned = pruneRescueRefs(exec, wt, new Date(NOW.getTime() + RESCUE_REF_TTL_MS + 1000));
     expect(pruned).toEqual([]);
     expect(git(wt, 'rev-parse', work.ref)).toBe(work.sha);
+  });
+
+  it('#1256 checks live issue branch, parked assignments and descendant claims while skipping reports', () => {
+    const issue = 901;
+    const branch = 'batch/b-kept-m1-901';
+    const tree = fs.realpathSync(wt);
+    const queued = enqueueEntries(createEmptyState(), [{ issue, mode: 'full' }], NOW);
+    const { state } = assignToIdleSlot(queued, 'issue:901', 'implement', NOW);
+    const slot = state.slots[0];
+    const query = (snapshot: typeof state, worktree?: string) =>
+      liveIssueClaimRefusal(
+        snapshot,
+        {
+          setupInfo: () =>
+            worktree ? { worktree, branch: 'some-other', poolClaimed: false } : undefined,
+        },
+        tree,
+        'batch:b-kept',
+        branch
+      );
+    expect(query(state)).toContain('unverifiable');
+    slot.branch = branch;
+    expect(query(state)).toBe('claimed-by-issue:901');
+    slot.role = 'report';
+    expect(query(state)).toBeNull();
+    queued.entries[0].status = 'parked';
+    expect(query(queued, path.join(tree, '.git'))).toBe('claimed-by-issue:901');
   });
 
   describe('takeoverWorktreeRefusal', () => {

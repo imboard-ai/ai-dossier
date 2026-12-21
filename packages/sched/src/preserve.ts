@@ -500,15 +500,30 @@ export function liveIssueClaimRefusal(
   state: SchedState,
   truth: Pick<GroundTruth, 'setupInfo'>,
   tree: string,
-  owner: string
+  owner: string,
+  branch?: string
 ): string | null {
+  const issues = new Set<number>();
   for (const slot of state.slots) {
     if (slot.role === 'report' || !slot.unit?.startsWith('issue:') || slot.unit === owner) continue;
-    const info = truth.setupInfo(Number(slot.unit.slice(6)));
+    if (branch && slot.branch === branch) return `claimed-by-${slot.unit}`;
+    issues.add(Number(slot.unit.slice(6)));
+  }
+  for (const entry of state.entries) {
+    if (entry.status === 'parked' && entry.mode === 'full' && `issue:${entry.issue}` !== owner)
+      issues.add(entry.issue);
+  }
+  for (const issue of issues) {
+    const info = truth.setupInfo(issue);
     if (info === null) continue;
     const actual = info && realpath(info.worktree);
-    if (!actual) return `unverifiable claim: ${slot.unit}`;
-    if (actual === tree) return `claimed-by-${slot.unit}`;
+    if (!actual) return `unverifiable claim: issue:${issue}`;
+    if (
+      actual === tree ||
+      actual.startsWith(tree + path.sep) ||
+      (branch && info?.branch === branch)
+    )
+      return `claimed-by-issue:${issue}`;
   }
   return null;
 }

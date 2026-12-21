@@ -6065,7 +6065,9 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
           : JSON.stringify({
               pool_dir: path.dirname(tree),
               total: 1,
-              worktrees: [{ path: 'spare', status: 'warm', assigned_branch: null }],
+              worktrees: [
+                { path: 'spare', status: 'warm', assigned_branch: null, assigned_to_issue: null },
+              ],
             });
       if (args.includes('list'))
         return scenario === 'still-listed' ? `worktree ${tree}` : 'worktree main';

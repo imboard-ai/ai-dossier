@@ -297,7 +297,8 @@ try {
 } catch (err) {
   if (err instanceof ReturnFailure) {
     // err.step (a ReturnStep), err.entryId, err.worktreePath, err.killedProcesses, err.killErrors
-    // The entry is 'broken' and the directory was NOT destroyed — unless
+    // A null entryId indicates lookup refusal and leaves assignments unchanged.
+    // Otherwise the entry is 'broken' and the directory is preserved unless
     // err.markError is non-null, which means the marking write itself failed
     // and pool state should be re-checked before the next claim.
   }

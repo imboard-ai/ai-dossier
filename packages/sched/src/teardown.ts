@@ -170,11 +170,23 @@ export function poolConfirmsReleased(
       Array.isArray(inventory.worktrees) &&
       inventory.total === inventory.worktrees.length &&
       inventory.worktrees.every(
-        (row: { path: string; assigned_branch: string | null; status: string }) =>
+        (row: {
+          path: string;
+          assigned_branch: string | null;
+          assigned_to_issue: number | null;
+          status: string;
+        }) =>
           typeof row.path === 'string' &&
           (path.resolve(inventory.pool_dir, row.path) !== worktree || row.status === 'warm') &&
           row.assigned_branch !== branch &&
-          (row.status === 'warm' || row.status === 'assigned')
+          ((row.status === 'warm' &&
+            row.assigned_branch === null &&
+            row.assigned_to_issue === null) ||
+            (row.status === 'assigned' &&
+              typeof row.assigned_branch === 'string' &&
+              Number.isSafeInteger(row.assigned_to_issue)) ||
+            (['creating', 'warming', 'broken', 'destroying', 'recycling'].includes(row.status) &&
+              (row.assigned_branch === null || typeof row.assigned_branch === 'string')))
       )
     );
   } catch {

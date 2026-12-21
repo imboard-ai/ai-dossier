@@ -1391,7 +1391,8 @@ export interface ReturnResult {
 
 /**
  * A `return` that failed, tagged with the step that failed (#453 AC1). The
- * pool entry has been left in `status: 'broken'` — not `assigned`, not `warm`
+ * lookup step leaves assignments unchanged (entryId is null). After lookup,
+ * the pool entry has been left in `status: 'broken'`
  * — and the worktree directory is deliberately NOT destroyed, so the failure
  * is inspectable and `gc` can clear it deliberately.
  *
@@ -1403,7 +1404,7 @@ export class ReturnFailure extends Error {
   readonly step: ReturnStep;
   readonly entryId: string | null;
   readonly worktreePath: string;
-  /** Why the entry could NOT be marked broken, or `null` when it was marked. */
+  /** Why the entry could NOT be marked broken, or `null` when marked or refused at lookup. */
   readonly markError: string | null;
   /** Processes killed before the failure (imboard-ai/ai-dossier#760), if any. */
   readonly killedProcesses: KilledProcess[];
@@ -1565,7 +1566,7 @@ function markEntryBroken(
  * Recycle an assigned worktree back to `warm`. The optional expectation is checked
  * under the recycling lock. A lookup refusal preserves the original assignment.
  *
- * Transactional in outcome (#453): it either finishes and returns a verified
+ * Once lookup succeeds (#453), it either finishes and returns a verified
  * `warm` entry, or it leaves the entry `broken` and throws a `ReturnFailure`
  * naming the step. It never leaves the entry `assigned`, never reports success
  * over an unverified pool, and — unlike the pre-#453 behaviour — never
@@ -1602,7 +1603,9 @@ export async function returnWorktree(
       }
       if (
         expected &&
-        (found.id !== expected.id ||
+        (state.worktrees.filter((w) => w.id === found.id || toAbs(poolDir, w.path) === absPath)
+          .length !== 1 ||
+          found.id !== expected.id ||
           found.status !== 'assigned' ||
           found.assigned_to_issue !== expected.issue ||
           found.assigned_branch !== expected.branch ||

@@ -6758,7 +6758,13 @@ function memberOwnershipRefusal(
     const tree = fs.realpathSync(run.worktree);
     if (tree !== run.worktree) return 'noncanonical member tree';
     const snapshot = deps.store.load();
-    const claim = liveIssueClaimRefusal(snapshot, deps.groundTruth, tree, unit(batchId));
+    const claim = liveIssueClaimRefusal(
+      snapshot,
+      deps.groundTruth,
+      tree,
+      unit(batchId),
+      run.branch
+    );
     if (claim) return claim;
     const list = deps.exec('git', ['worktree', 'list', '--porcelain', '-z'], deps.repoDir);
     const rows = list
@@ -6788,11 +6794,19 @@ function memberOwnershipRefusal(
       return 'member checkout changed or unavailable';
     // Polling setup may take seconds. Re-read all local claims afterwards.
     const state = deps.store.load();
-    if (
-      state.slots.some(
-        (slot, i) => slot.unit !== snapshot.slots[i]?.unit || slot.role !== snapshot.slots[i]?.role
-      )
-    )
+    const claimVersion = (s: SchedState) =>
+      JSON.stringify([
+        s.slots.map(({ id, unit, role, branch, run_id, gen }) => [
+          id,
+          unit,
+          role,
+          branch,
+          run_id,
+          gen,
+        ]),
+        s.entries.filter((e) => e.status === 'parked').map((e) => [e.issue, e.mode]),
+      ]);
+    if (claimVersion(state) !== claimVersion(snapshot))
       return 'slot claims changed during ownership verification';
     if (!pooled && poolOwnsPath(tree)) return 'cold target belongs to a pool';
     const matches = (p: string | null) => {
@@ -6801,7 +6815,8 @@ function memberOwnershipRefusal(
       // Only a genuinely absent path can be ruled out. Permission failures
       // or a broken symlink must reach the fail-closed catch below.
       if (!fs.lstatSync(p, { throwIfNoEntry: false })) return false;
-      return fs.realpathSync(p) === tree;
+      const actual = fs.realpathSync(p);
+      return actual === tree || actual.startsWith(tree + path.sep);
     };
     for (const b of state.batches) {
       if (b.id !== batchId && TERMINAL_BATCH_STATUSES.has(b.status)) continue;
@@ -6844,7 +6859,7 @@ function teardownRunTree(
   now: Date
 ): void {
   const cleared = teardownMemberTree(deps, batchId, runTree(run), landed, run.issue, run.index);
-  recordRunTeardown(deps, batchId, run.issue, cleared, now);
+  recordRunTeardown(deps, batchId, run, cleared, now);
 }
 
 /** The one mapping from a member-tree teardown outcome to its run record (#855). */
@@ -6864,14 +6879,26 @@ function teardownOutcomePatch(cleared: boolean, now: Date): Partial<MemberRun> {
 function recordRunTeardown(
   deps: BatchDispatchDeps,
   batchId: string,
-  issue: number,
+  run: MemberRun,
   cleared: boolean,
   now: Date
 ): void {
-  deps.store.withLock((s) => ({
-    state: patchRun(s, batchId, issue, teardownOutcomePatch(cleared, now), now),
-    result: undefined,
-  }));
+  deps.store.withLock((s) => {
+    const batch = findBatch(s, batchId);
+    if (!batch) return { state: s, result: undefined };
+    const member_runs = batch.member_runs.map((r) =>
+      !r.torn_down &&
+      !r.teardown_failed_at &&
+      r.issue === run.issue &&
+      r.index === run.index &&
+      r.branch === run.branch &&
+      r.worktree === run.worktree &&
+      r.pool_claimed === run.pool_claimed
+        ? { ...r, ...teardownOutcomePatch(cleared, now) }
+        : r
+    );
+    return { state: patchBatch(s, batchId, { member_runs }, now), result: undefined };
+  });
 }
 
 /** Merge `patch` into member `issue`'s run record (no-op when it has none). */
@@ -7746,7 +7773,7 @@ function teardownParallelRuns(
           cleanup: 'failed-invalid-worktree',
           detail: 'duplicate member identity',
         });
-        recordRunTeardown(deps, batchId, run.issue, false, now);
+        recordRunTeardown(deps, batchId, run, false, now);
       }
       continue;
     }
@@ -7762,7 +7789,7 @@ function teardownParallelRuns(
     }
     if (batch.worktree_kept) continue;
     if (serial !== null && run.worktree === serial.path) {
-      recordRunTeardown(deps, batchId, run.issue, serial.cleared, now);
+      recordRunTeardown(deps, batchId, run, serial.cleared, now);
     } else {
       teardownRunTree(deps, batchId, run, landed, now);
     }

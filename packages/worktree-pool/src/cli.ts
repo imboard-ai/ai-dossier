@@ -465,7 +465,11 @@ async function main(): Promise<void> {
         console.error(`Pool entry ${err.entryId} is now marked 'broken' and was NOT destroyed.`);
       }
       console.error(`  Worktree left at: ${err.worktreePath}`);
-      console.error("  Inspect with 'worktree-pool status --json'; clear with 'worktree-pool gc'.");
+      console.error(
+        err.entryId === null
+          ? "  Verify current ownership with 'worktree-pool status --json' before touching the checkout."
+          : "  Inspect with 'worktree-pool status --json'; clear with 'worktree-pool gc'."
+      );
     }
     process.exit(1);
   }
