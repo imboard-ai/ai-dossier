@@ -83,6 +83,33 @@ describe('systemd unit rendering (#945 AC1)', () => {
     expect(unit.indexOf('StartLimitBurst')).toBeLessThan(unit.indexOf('[Service]'));
   });
 
+  it('caps the engine and scopes episodes only for installed units (#1288)', () => {
+    expect(unit).toContain('MemoryHigh=384M');
+    expect(unit).toContain('MemoryMax=768M');
+    expect(unit).toContain('Environment=DOSSIER_SCHED_SCOPES=1');
+    const argv = ['agent', 'two words', '$HOME'];
+    try {
+      vi.stubEnv('DOSSIER_SCHED_SCOPES', undefined);
+      expect(schedApi.episodeCommand(argv)).toEqual(argv);
+      vi.stubEnv('DOSSIER_SCHED_SCOPES', '1');
+      expect(schedApi.episodeCommand(argv)).toEqual([
+        '/usr/bin/systemd-run',
+        '--user',
+        '--scope',
+        '--quiet',
+        '--collect',
+        '--',
+        '/usr/bin/env',
+        '-u',
+        'DOSSIER_SCHED_SCOPES',
+        '--',
+        ...argv,
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('pins node, the CLI entry, the project checkout and the nvm PATH', () => {
     expect(unit).toContain(
       'ExecStart=/home/u/.nvm/versions/node/v22.1.0/bin/node /home/u/.nvm/versions/node/v22.1.0/bin/ai-dossier sched start --project imboard-ai-ai-dossier --auto-upgrade --alert-issue 945'

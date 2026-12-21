@@ -130,6 +130,11 @@ export function renderSystemdUnit(spec: ServiceSpec): string {
     `RestartMaxDelaySec=${RESTART_MAX_DELAY_SEC}`,
     // Kill ONLY the engine on stop/restart — dispatched agents outlive it (#679).
     'KillMode=process',
+    // #1288: these apply to the engine cgroup. Dispatch, gates, warm-up
+    // and npm upgrades enter sibling user scopes before doing heavy work.
+    'Environment=DOSSIER_SCHED_SCOPES=1',
+    'MemoryHigh=384M',
+    'MemoryMax=768M',
     // #1301: past the engine's own stop deadline, so its journaled `stop-timeout`
     // (naming any in-flight gate) always lands before systemd's SIGKILL.
     `TimeoutStopSec=${ENGINE_SERVICE_STOP_TIMEOUT_SEC}`,

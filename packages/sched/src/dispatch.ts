@@ -1458,6 +1458,29 @@ export function procChildren(): Array<{ pid: number; state: string }> | null {
 }
 
 /**
+ * Installed systemd engines have a cgroup memory ceiling. Move heavy work
+ * to sibling scopes before executing it. --scope execs in place: the PID,
+ * process group, cwd and stdio tracked by the scheduler stay intact. Drop
+ * the opt-in flag so descendants stay in the episode's scope.
+ */
+export function episodeCommand(command: readonly string[]): string[] {
+  if (process.env.DOSSIER_SCHED_SCOPES !== '1') return [...command];
+  return [
+    '/usr/bin/systemd-run',
+    '--user',
+    '--scope',
+    '--quiet',
+    '--collect',
+    '--',
+    '/usr/bin/env',
+    '-u',
+    'DOSSIER_SCHED_SCOPES',
+    '--',
+    ...command,
+  ];
+}
+
+/**
  * Real process I/O: detached spawn with output to a log file, unref'd.
  *
  * Pid-reuse guard (decision 1, option C — hybrid): every pid this instance
@@ -1532,7 +1555,8 @@ export function createSpawnDeps(cwd?: string): SpawnDeps {
             `⚠ sched: could not write dispatch preamble to ${logFile}: ${(err as Error).message}\n`
           );
         }
-        const child = spawn(cmd[0], cmd.slice(1), {
+        const [file, ...args] = episodeCommand(cmd);
+        const child = spawn(file, args, {
           ...(cwd ? { cwd } : {}),
           detached: true,
           stdio: ['pipe', out, out],

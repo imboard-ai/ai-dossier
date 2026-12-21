@@ -105,6 +105,7 @@ import {
   buildBatchTailPrompt,
   buildMemberPrompt,
   DispatchProfileError,
+  episodeCommand,
   fileSizeOrZero,
   journalCmdModelFields,
   KILL_ESCALATION_MS,
@@ -136,7 +137,7 @@ import {
   prOfMilestone,
   wrongProcedureShippedPr,
 } from './groundtruth';
-import { type Journal, unitEvent } from './journal';
+import { type Journal, journalSummary, unitEvent } from './journal';
 import {
   advanceNoMergeMechanism,
   NO_MERGE_MECHANISM_REASON,
@@ -1007,10 +1008,10 @@ function warmColdBatchWorktree(
 
   const commands = resolveWarmCommands(projectDir, cfg);
   for (const [i, cmd] of commands.entries()) {
-    const [bin, ...args] = cmd;
-    if (bin === undefined) return fail(`pm:${i + 1}/${commands.length}:empty-command`);
+    const [bin, ...args] = episodeCommand(cmd);
+    if (!cmd.length) return fail(`pm:${i + 1}/${commands.length}:empty-command`);
     if ((deps.warmExec ?? deps.exec)(bin, args, projectDir) === null) {
-      return fail(`pm:${i + 1}/${commands.length}:${bin}`);
+      return fail(`pm:${i + 1}/${commands.length}:${cmd[0]}`);
     }
   }
   const pm = commands[0]?.[0] ?? 'none';
@@ -7700,12 +7701,9 @@ export function runBatchTick(
   //   durable deduplication record across ticks and process restarts.
   const profileCache = new Map<string, ResolvedDispatch>();
   const missingProfileBatches = new Set<string>();
-  const missingProfileNotices = new Set(
-    deps.journal
-      .read()
-      .filter((event) => event.event === 'dispatch-profile-missing' && event.unit !== undefined)
-      .map((event) => event.unit as string)
-  );
+  // History is relevant only on the exceptional post-merge path. In
+  // particular an idle worker must never materialize events.jsonl (#1288).
+  let missingProfileNotices: Set<string> | undefined;
   const dispatchFor = (batch: BatchEntry): ResolvedDispatch | null => {
     if (batch.dispatch_profile === null) return dispatch;
     const cached = profileCache.get(batch.dispatch_profile);
@@ -7745,6 +7743,13 @@ export function runBatchTick(
         return null;
       } else {
         const batchUnit = unit(batch.id);
+        missingProfileNotices ??= journalSummary(
+          deps.journal.filePath,
+          () => new Set<string>(),
+          (seen, e) => {
+            if (e.event === 'dispatch-profile-missing' && e.unit) seen.add(e.unit);
+          }
+        )();
         if (!missingProfileNotices.has(batchUnit)) {
           journalEvent(deps, 'dispatch-profile-missing', batchUnit, {
             detail: `profile '${batch.dispatch_profile}' is no longer configured; the post-merge tail runs on the default dispatch`,

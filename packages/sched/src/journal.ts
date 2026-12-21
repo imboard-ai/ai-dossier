@@ -10,6 +10,85 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { JournalEvent, JournalEventName } from './types';
 
+/**
+ * Fold only newly appended, newline-terminated events. The caller owns a
+ * compact summary, never the history. Snapshot the end so a busy writer
+ * cannot keep a tick here forever. Keep a split record as bytes, including
+ * across ticks. Skip damaged or oversized (>1 MiB) telemetry records.
+ */
+export function journalSummary<T>(
+  file: string,
+  initial: () => T,
+  visit: (summary: T, event: JournalEvent) => void
+): () => T {
+  let summary = initial();
+  let identity = '';
+  let offset = 0;
+  let pending = Buffer.alloc(0);
+  let skipping = false;
+  const maxLine = 1024 * 1024;
+  return () => {
+    let fd: number | undefined;
+    try {
+      fd = fs.openSync(file, 'r');
+      const { dev, ino, size } = fs.fstatSync(fd);
+      const key = `${dev}:${ino}`;
+      if (key !== identity || size < offset) {
+        identity = key;
+        offset = 0;
+        pending = Buffer.alloc(0);
+        skipping = false;
+        summary = initial();
+      }
+      if (size === offset) return summary;
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      let position = offset;
+
+      while (position < size) {
+        const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - position), position);
+        if (!n) break;
+        const chunk = buffer.subarray(0, n);
+        let start = 0;
+        for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+          const part = chunk.subarray(start, end);
+          start = end + 1;
+          if (skipping || pending.length + part.length > maxLine) {
+            skipping = false;
+            pending = Buffer.alloc(0);
+            continue;
+          }
+          const line = pending.length ? Buffer.concat([pending, part]) : part;
+          if (pending.length) pending = Buffer.alloc(0);
+          let event: JournalEvent;
+          try {
+            event = JSON.parse(line.toString('utf8'));
+          } catch {
+            continue;
+          }
+          if (typeof event?.event === 'string') visit(summary, event);
+        }
+        if (start < n && !skipping) {
+          skipping = pending.length + n - start > maxLine;
+          pending = skipping ? Buffer.alloc(0) : Buffer.concat([pending, chunk.subarray(start)]);
+        }
+        position += n;
+        offset = position;
+      }
+    } catch {
+      // As with readJsonl, journal I/O must never crash a tick.
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // A telemetry close failure must not stop the engine either.
+        }
+      }
+    }
+    return summary;
+  };
+}
+
 /** The journal file name — the single source (persist.ts's journalPath uses it). */
 export const JOURNAL_FILE = 'events.jsonl';
 
