@@ -91,6 +91,7 @@ import {
   transitionBatch,
   transitionIssue,
   transitionSlot,
+  validateState,
 } from '../index';
 // Same rationale as the `evictMemberAndContinue` import above: a test-only
 // path builder, not part of the package's public `index.ts` surface.
@@ -7357,6 +7358,72 @@ describe('#1310: an evicted member does not stop the survivors, unless its code 
     await t.settle();
     expect(t.batch().blocked_reason).toBeNull();
     expect(tailMemberLists(t.h, 13180)).toEqual([[...t.survivors, 13189].join(',')]);
+  }, 90_000);
+
+  it('#1317: parked exits survive partial preservation, reload and explicit requeue', async () => {
+    const id = 'b-1317-partial';
+    const t = evictingBatch(id, 13170, GREEN, {}, { size: 3 });
+    t.h.store.withLock((state) => ({
+      state: patchBatch(state, id, { eviction_groups: [[13172, 13173]] }, new Date()),
+      result: undefined,
+    }));
+    await t.settle();
+    expect(t.batch()).toMatchObject({ status: 'awaiting-merge', members: [13171] });
+    expect(tailMemberLists(t.h, 13170)).toEqual(['13171']);
+    const saved = t.h.state();
+    const parked = saved.entries.find((e) => e.issue === 13172);
+    if (!parked) throw new Error('missing parked member');
+    const branch = memberBranchFor(id, 2, 13172);
+    expect(parked).toMatchObject({ status: 'evicted', batch: id, failure_evidence: { branch } });
+    t.h.store.withLock((state) => ({
+      state: requeueParkedMember(state, 13172).state,
+      result: null,
+    }));
+    expect(t.h.state().entries.find((e) => e.issue === 13172)).toMatchObject({
+      status: 'requeued',
+      mode: 'full',
+      batch: null,
+      failure_evidence: { branch },
+    });
+    for (const status of ['stopped', 'failed'] as const) {
+      expect(() => validateState(transitionIssue(saved, 13172, status))).not.toThrow();
+    }
+    const batch = findBatch(saved, id);
+    if (!batch) throw new Error('missing preserved batch');
+    for (const invalid of ['main', 'batch/other-m2-13172', 'batch/b-1317-partial-m2-13173']) {
+      const wrongBranch = structuredClone(saved);
+      const entry = wrongBranch.entries.find((e) => e.issue === 13172);
+      const record = wrongBranch.batches[0].evictions.find((e) => e.issue === 13172);
+      if (!entry?.failure_evidence || !record) throw new Error('missing eviction evidence');
+      record.branch = entry.failure_evidence.branch = invalid;
+      expect(() => validateState(wrongBranch)).toThrow(/not listed in batch/);
+    }
+    expect(() => validateState(transitionIssue(saved, 13172, 'blocked'))).toThrow(
+      /not listed in batch/
+    );
+    batch.evictions = batch.evictions.filter((e) => e.issue !== 13172);
+    expect(() => validateState(saved)).toThrow(/not listed in batch/);
+  }, 90_000);
+
+  it('#1317: a preserved parallel batch retains completed member runs after requeue', async () => {
+    const id = 'b-1317-par';
+    const t = evictingBatch(id, 13180, GREEN, {}, { size: 3 });
+    delete t.h.config.member_parallelism;
+    t.h.config.max_slots = 3;
+    t.h.config.dissolve_policy = { fraction: 0, min_evictions_before_dissolve: 0 };
+    await t.settle();
+    expect(t.batch()).toMatchObject({
+      status: 'awaiting-merge',
+      member_dispatch: 'parallel',
+      members: [13181, 13182],
+    });
+    const saved = t.h.state();
+    const loaded = validateState(JSON.parse(JSON.stringify(saved)));
+    expect(() => validateState(requeueParkedMember(loaded, 13183).state)).not.toThrow();
+    const parkedRun = saved.batches[0].member_runs.find((run) => run.issue === 13183);
+    if (!parkedRun) throw new Error('missing member run');
+    parkedRun.status = 'running';
+    expect(() => validateState(saved)).toThrow(/must be a batch member/);
   }, 90_000);
 
   it('a batch preserved past the threshold tells the tail about its evicted commits too', async () => {
