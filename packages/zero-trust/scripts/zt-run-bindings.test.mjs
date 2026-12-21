@@ -1049,11 +1049,13 @@ test.each([
           fs.writeFileSync(path.join(config.executionProfile.stateDir,'active-run'), c.run.runId);
           if (session) {
             const adopting = session.adopt(broker,c.run,next);
-            if (mode === 'adopting') {
-              process.stdout.write('ADOPTING\\n');
-              await new Promise(r => setTimeout(r,150));
-            }
+            if (mode === 'adopting') process.stdout.write('ADOPTING\\n');
             await adopting;
+            // Hold VM admission until the controller handles the signal, however
+            // late the parent runs. The start case signals after VM creation.
+            if (mode === 'adopting' && !c.signal.aborted) {
+              await new Promise(r => c.signal.addEventListener('abort', r, { once: true }));
+            }
           }
           else broker.registerUserToken('ghu_'+'c'.repeat(30),new Date(Date.now()+3600000).toISOString());
           await c.createVm({scope:'container'});
