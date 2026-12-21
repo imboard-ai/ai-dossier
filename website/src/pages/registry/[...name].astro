@@ -11,13 +11,15 @@ export async function getStaticPaths() {
 
 const { d } = Astro.props;
 const sig = d.signature;
+const pin = /^[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(d.version);
+const ref = pin ? d.name + '@' + d.version : d.name;
 ---
 <Base title={`${d.title} (${d.name})`} description={d.description ? trimTo(d.description, 160) : `${d.title} (${d.name}) on the AI Dossier registry`}>
   <p class="back"><a href="/registry/">&larr; All dossiers</a></p>
   <h1>{d.title}</h1>
   <p class="meta">
     <code>{d.name}</code>
-    <span class="badge">v{d.version}</span>
+    <span class="badge">{d.version ? "v" + d.version : "Version unavailable"}</span>
     <span class={`badge risk-${d.riskLevel}`}>risk: {d.riskLevel}</span>
     {sig && <span class="badge signed">signed</span>}
     {d.status && <span class="badge">{d.status}</span>}
@@ -26,9 +28,12 @@ const sig = d.signature;
   {d.objective && d.objective !== d.description && <p><strong>Objective:</strong> {d.objective}</p>}
 
   <h2>Use it</h2>
-  <CopyCommand label="Inspect metadata" command={`ai-dossier info ${d.name}`} />
-  <CopyCommand label="Download to the current directory" command={`ai-dossier pull ${d.name}`} />
-  <CopyCommand label="Verify, then run" command={`ai-dossier run ${d.name}`} />
+  <p><a href="/docs/how-to/verify-signed-skill/">Verify a signed agent skill before running it</a> or <a href="/docs/how-to/share-claude-code-skill-with-codex/">share a Claude Code skill with Codex</a>.</p>
+  <p>{pin ? "These commands pin the version shown at build time. Omit @version to request the latest release." : "These commands request the latest release because no supported version pin is available."} An unpinned run can reuse a cached version.</p>
+  <p>The public registry serves only the current version. If a pin is unavailable, review the new source before updating it. Compare checksums because content can change under the same version.</p>
+  <CopyCommand label="Inspect metadata" command={`ai-dossier info ${ref}`} />
+  <CopyCommand label="Download to the CLI cache" command={`ai-dossier pull ${ref}`} />
+  <CopyCommand label="Preview without running" command={`ai-dossier run ${ref} --dry-run`} />
   <p class="muted">Needs the <a href="/docs/getting-started/installation/">CLI</a>.</p>
 
   <h2>Trust and risk</h2>

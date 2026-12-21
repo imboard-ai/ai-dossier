@@ -1,6 +1,6 @@
-# Verify a signed skill in two minutes
+# Verify a signed agent skill before running it
 
-See why a valid signature can still be blocked. You need Linux or macOS with Bash, curl and
+In two minutes, check a signer, verify a signed skill and see an edited copy rejected without running the skill. You need Linux or macOS with Bash, curl and
 `ai-dossier` on your PATH (tested with the global CLI 0.110.0 on Node 24).
 No GitHub login, model subscription or workflow execution is involved.
 
