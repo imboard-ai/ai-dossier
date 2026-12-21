@@ -7107,6 +7107,7 @@ describe('#1310: an evicted member does not stop the survivors, unless its code 
     expect(gitAt(['log', '--format=%s', 'origin/main..HEAD'], worktree)).not.toMatch(
       /try again|Revert|13204/
     );
+    expect(gitAt(['rev-list', '--count', 'origin/main..HEAD'], worktree).trim()).toBe('3');
     expect(tailMemberLists(t.h, 13200)).toEqual([t.survivors.join(',')]);
   }, 90_000);
 
@@ -7222,12 +7223,30 @@ describe('#1310: an evicted member does not stop the survivors, unless its code 
     expect(t.batch().status).toBe('awaiting-merge');
   }, 90000);
 
-  it('refuses an orphan revert when an earlier rebase skipped the merged original', async () => {
+  it.each([
+    true,
+    false,
+  ])('refuses an orphan revert after rebase (recorded=%s)', async (recorded) => {
     const t = evictingBatch('b-1322-orphan', 13270, UNREADABLE);
     t.gate.next = UNREADABLE;
     await t.settle();
     const wt = t.batch().worktree as string;
     const own = t.batch().evictions[0].reverted_commits[0];
+    if (!recorded)
+      t.h.store.withLock((state) => ({
+        state: patchBatch(
+          state,
+          'b-1322-orphan',
+          {
+            evictions: (findBatch(state, 'b-1322-orphan') as BatchEntry).evictions.map((e) => ({
+              ...e,
+              reverted_commits: [],
+            })),
+          },
+          new Date()
+        ),
+        result: undefined,
+      }));
     gitAt(['checkout', '--detach', 'origin/main'], wt);
     gitAt(['cherry-pick', own], wt);
     gitAt(['push', 'origin', 'HEAD:main'], wt);
@@ -7239,6 +7258,33 @@ describe('#1310: an evicted member does not stop the survivors, unless its code 
     await t.settle();
     expect(t.batch().blocked_reason).toBe('members-mismatch:unsafe-eviction-replay');
     expect(tailMemberLists(t.h, 13270)).toEqual([]);
+  }, 90_000);
+
+  it('a stop during survivor replay prevents publication and dispatch', async () => {
+    const id = 'b-1322-stop';
+    const t = evictingBatch(id, 13280, UNREADABLE);
+    t.gate.next = UNREADABLE;
+    await t.settle();
+    const wt = t.batch().worktree as string;
+    const remote = () => gitAt(['ls-remote', 'origin', t.batch().branch as string], wt);
+    const before = remote();
+    let stopped = false;
+    failBatchExec(t.h, (file, args) => {
+      if (!stopped && file === 'git' && args[0] === 'cherry-pick') {
+        stopped = true;
+        t.h.store.withLock((state) => ({
+          state: stopBatch(state, id, 'test').state,
+          result: undefined,
+        }));
+      }
+      return false;
+    });
+    t.gate.next = GREEN;
+    t.resume();
+    await tickUntil(t.h, id, (b) => b.status === 'stopped');
+    expect(stopped).toBe(true);
+    expect(remote()).toBe(before);
+    expect(tailMemberLists(t.h, 13280)).toEqual([]);
   }, 90_000);
 
   it('a branch log that cannot be read refuses instead of looking clean', async () => {

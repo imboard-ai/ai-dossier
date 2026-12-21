@@ -2348,6 +2348,7 @@ function spawnTailAgent(
   // #887: read outside the store lock (a cache miss runs `gh api`).
   const mechanism = deps.groundTruth.mergeMechanism?.();
   const pending = findBatch(before, batchId);
+  if (!pending || !['reviewing', 'shipping', 'validating'].includes(pending.status)) return;
   // #945/#940: a RESPAWN (the previous tail exited unverified) never lands on
   // work it cannot see — preserve first, outside the store lock.
   let resumeNote: string | null = null;
@@ -2766,10 +2767,9 @@ function stripEvictions(
   // name in its revert. Refuse an orphan rather than ship a deletion.
   const shas = new Set(boundary.map((c) => c.sha));
   for (const [sha, targets] of raw) {
-    if (!targets.some((target) => recorded.has(target))) continue;
     const linked = reverts.get(sha);
     if (!linked || linked.length !== 1 || !shas.has(linked[0])) return false;
-    drop.add(linked[0]);
+    if (targets.some((target) => recorded.has(target))) drop.add(linked[0]);
   }
   for (const c of boundary) {
     if ((c.issue !== null && removed.has(c.issue)) || recorded.has(c.sha)) drop.add(c.sha);
@@ -2833,12 +2833,24 @@ function stripEvictions(
   try {
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-survivors-'));
     if (git('worktree', 'add', '--detach', scratch, base) === undefined) return false;
-    const picked = deps.exec(
-      'git',
-      ['cherry-pick', '--allow-empty', ...keep.map((c) => c.sha)],
-      scratch
-    );
-    if (picked === null) return false;
+    // A surviving member may have a later repair. Fold it into that
+    // member's original commit, keeping the author and (#N) subject.
+    // Leave unrelated operator commits independent. A dependency on the
+    // old order either conflicts or fails the exact tree check below.
+    const groups = new Map<number | string, string[]>();
+    for (const c of keep) {
+      const key = c.issue !== null && batch.members.includes(c.issue) ? c.issue : c.sha;
+      const group = groups.get(key) ?? [];
+      group.push(c.sha);
+      groups.set(key, group);
+    }
+    for (const commits of groups.values()) {
+      if (
+        deps.exec('git', ['cherry-pick', '--no-commit', ...commits], scratch) === null ||
+        deps.exec('git', ['commit', '--allow-empty', '-C', commits[0]], scratch) === null
+      )
+        return false;
+    }
     const head = deps.exec('git', ['rev-parse', 'HEAD'], scratch)?.trim();
     if (!head || !GIT_OID_RE.test(head) || !tree || git('rev-parse', `${head}^{tree}`) !== tree)
       return false;
