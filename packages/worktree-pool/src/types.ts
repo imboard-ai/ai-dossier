@@ -44,6 +44,8 @@ export interface PoolFileConfig {
   project_subdir?: string;
   /** Explicit warm-up commands (argv arrays). Wins over auto-detection. */
   warm_commands?: string[][];
+  /** Run after every claim in the final branch directory. */
+  claim_commands?: string[][];
   /** Git ref that pool worktrees are created from and reset to. */
   base_ref: string;
 }
