@@ -652,6 +652,48 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
       return { launcher, output: () => out, closed };
     };
 
+    function holdGate() {
+      const finish = path.join(root, 'finish');
+      fs.writeFileSync(
+        path.join(root, 'during'),
+        `while [ ! -e "${finish}" ]; do sleep 0.05; done\n`
+      );
+      return finish;
+    }
+    function expectPair(pair: ReturnType<typeof startLauncher>[]) {
+      expect(launches()).toBe(1);
+      for (const p of pair)
+        expect(JSON.parse(p.output())).toMatchObject({ status: 0, outcome: 'ok' });
+    }
+    it(
+      'two adopters of a dead launcher read one live result (#1237)',
+      { timeout: 30000 },
+      async () => {
+        const finish = holdGate();
+        const first = startLauncher();
+        try {
+          await vi.waitUntil(() => launches() === 1, WAIT);
+          const record = readInFlight(inFlight, worktree, CAP);
+          if (!record) throw new Error('missing fixture gate');
+          first.launcher.kill('SIGKILL');
+          await first.closed;
+          const pair = [startLauncher(), startLauncher()];
+          await vi.waitUntil(
+            () =>
+              pair.every((p) =>
+                fs.existsSync(path.join(record.run_dir, `reader-${p.launcher.pid}`))
+              ),
+            WAIT
+          );
+          fs.writeFileSync(finish, '');
+          await Promise.all(pair.map((p) => p.closed));
+          expectPair(pair);
+        } finally {
+          fs.writeFileSync(finish, '');
+        }
+      }
+    );
+
     it(
       'two concurrent launchers run one gate and both read its result',
       { timeout: 30000 },
@@ -667,11 +709,7 @@ exec "${gitPath}" "$@"
 `,
           { mode: 0o755 }
         );
-        fs.writeFileSync(
-          path.join(root, 'during'),
-          `while [ ! -e "${root}/finish" ]; do sleep 0.05; done
-`
-        );
+        const finish = holdGate();
         const pair = [startLauncher(), startLauncher()];
         await vi.waitUntil(
           () => pair.every((p) => fs.existsSync(path.join(root, `probe-${p.launcher.pid}`))),
@@ -684,14 +722,12 @@ exec "${gitPath}" "$@"
         );
         const observed = launches();
         const record = readInFlight(inFlight, worktree, CAP);
-        fs.writeFileSync(path.join(root, 'finish'), '');
+        fs.writeFileSync(finish, '');
         await Promise.all(pair.map((p) => p.closed));
         expect(observed).toBeLessThan(2);
         expect(record).not.toBeNull();
         expect(fs.existsSync(record?.run_dir ?? '')).toBe(false);
-        expect(launches()).toBe(1);
-        for (const p of pair)
-          expect(JSON.parse(p.output())).toMatchObject({ status: 0, outcome: 'ok' });
+        expectPair(pair);
       }
     );
 
