@@ -4,10 +4,13 @@ import {
   collectMetrics,
   divergence,
   fetchJson,
+  latestLedger,
   parseLedgerComment,
   rankFor,
   renderLedger,
+  run,
 } from './adoption-funnel.mjs';
+import { verificationTable, verificationWeek } from './verification-week.mjs';
 
 const current = {
   collected_at: '2026-10-01T00:00:00.000Z',
@@ -110,8 +113,6 @@ describe('adoption funnel ledger', () => {
   });
 });
 
-import { verificationTable, verificationWeek } from './verification-week.mjs';
-
 describe('guided verification', () => {
   const row = { entry: 'guide', agent: 'none', visits: 8, starts: 6, copies: null, confirmed: 3 };
   const prior = { week: '2026-12-14', rows: [row] };
@@ -148,4 +149,34 @@ describe('guided verification', () => {
     expect(parseLedgerComment(body)).toEqual(ledger);
     expect(body).toContain('4 (+1)');
   });
+});
+
+it('never posts raw input even when providers are offline', async () => {
+  let posted;
+  const fetchImpl = async (url, options) => {
+    if (options.method === 'POST') {
+      posted = JSON.parse(options.body).body;
+      return { ok: true };
+    }
+    if (url.includes('/comments?')) return { ok: true, json: async () => [] };
+    throw new Error('offline');
+  };
+  await run({ repo: 'org/project', issue: 985, fetchImpl, verificationInput: 'secret' });
+  expect(posted).not.toContain('secret');
+  expect(parseLedgerComment(posted).verification).toBeNull();
+  expect(posted).toContain('Unavailable. Downloads');
+});
+
+it('takes the newest Actions ledger across chronological pages despite forged markers', async () => {
+  const comment = (stars, login = 'github-actions[bot]') => ({
+    user: { login },
+    body: renderLedger({ ...current, github: { ...current.github, stars } }, null),
+  });
+  const pages = [Array(100).fill(comment(1)), [comment(2), comment(3), comment(4, 'other')]];
+  const fetchImpl = async (url) => ({
+    ok: true,
+    json: async () => pages[Number(new URL(url).searchParams.get('page')) - 1],
+  });
+  const result = await latestLedger({ repo: 'org/project', issue: 985, fetchImpl });
+  expect(result.github.stars).toBe(3);
 });

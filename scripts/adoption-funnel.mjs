@@ -180,11 +180,20 @@ export function renderLedger(current, previous) {
 }
 
 export async function latestLedger({ repo, issue, fetchImpl = fetch, token }) {
-  const comments = await fetchJson(
-    `https://api.github.com/repos/${repo}/issues/${issue}/comments?per_page=100&sort=created&direction=desc`,
-    { fetchImpl, token }
-  );
-  return comments.map((comment) => parseLedgerComment(comment.body)).find(Boolean) ?? null;
+  // The issue comments endpoint returns oldest first even with direction=desc.
+  let latest = null;
+  for (let page = 1; ; page++) {
+    const comments = await fetchJson(
+      `https://api.github.com/repos/${repo}/issues/${issue}/comments?per_page=100&page=${page}`,
+      { fetchImpl, token }
+    );
+    for (const comment of comments) {
+      if (comment.user?.login !== 'github-actions[bot]') continue;
+      const parsed = parseLedgerComment(comment.body);
+      if (Array.isArray(parsed?.packages)) latest = parsed;
+    }
+    if (comments.length < 100) return latest;
+  }
 }
 
 export async function run({ repo, issue, verificationInput, fetchImpl = fetch, token }) {

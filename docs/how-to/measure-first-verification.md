@@ -32,7 +32,7 @@ Do not infer unique people, abandonment or conversion rates from the differences
 1. Close the Monday through Sunday UTC tally. Before the Monday 07:00 UTC
    workflow, set the Actions repository variable `VERIFICATION_WEEK` to JSON
    like this synthetic example for the run on 2026-12-21. Include one row per
-   observed route and agent pair. Only supply aggregates suitable for public release.
+   observed route and agent pair. Actions variables can appear in workflow logs. Only supply aggregates suitable for public release.
 
    ```json
    {"week":"2026-12-14","rows":[{"entry":"guide","agent":"none","visits":8,"starts":6,"copies":null,"confirmed":3}]}

@@ -22,7 +22,7 @@ export function verificationWeek(input, collectedAt) {
       return null;
     const seen = new Set();
     for (const row of data.rows) {
-      const key = row.entry + '/' + row.agent;
+      const key = `${row.entry}/${row.agent}`;
       if (
         seen.has(key) ||
         !entries.includes(row.entry) ||
@@ -43,7 +43,7 @@ export function verificationWeek(input, collectedAt) {
 
 export function verificationTable(current, prior) {
   const title = '### First verification · optional sessions';
-  if (!current) return title + '\n\nUnavailable. Downloads do not confirm verification.';
+  if (!current) return `${title}\n\nUnavailable. Downloads do not confirm verification.`;
   const previous = verificationWeek(JSON.stringify(prior), current.week);
   const rows = current.rows.map((row) => {
     const before = previous?.rows.find((r) => r.entry === row.entry && r.agent === row.agent);
@@ -52,9 +52,9 @@ export function verificationTable(current, prior) {
       if (value === null) return 'unavailable';
       const last = before?.[stage];
       if (last == null) return String(value);
-      return value + ' (' + (value >= last ? '+' : '') + (value - last) + ')';
+      return `${value} (${value >= last ? '+' : ''}${value - last})`;
     });
-    return '| ' + [row.entry, row.agent, ...values].join(' | ') + ' |';
+    return `| ${[row.entry, row.agent, ...values].join(' | ')} |`;
   });
   return [
     title,
