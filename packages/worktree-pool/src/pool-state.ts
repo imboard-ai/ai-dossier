@@ -34,13 +34,15 @@ export function normalizePoolFileConfig(raw: unknown): PoolFileConfig {
     }
   }
 
-  if (Array.isArray(obj.warm_commands)) {
-    const commands = obj.warm_commands.filter(
+  for (const key of ['warm_commands', 'claim_commands'] as const) {
+    const rawCommands = obj[key];
+    if (!Array.isArray(rawCommands)) continue;
+    const commands = rawCommands.filter(
       (cmd): cmd is string[] =>
         Array.isArray(cmd) && cmd.length > 0 && cmd.every((part) => typeof part === 'string')
     );
     if (commands.length > 0) {
-      cfg.warm_commands = commands.map((cmd) => [...cmd]);
+      cfg[key] = commands.map((cmd) => [...cmd]);
     }
   }
 

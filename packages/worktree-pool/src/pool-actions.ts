@@ -361,7 +361,12 @@ function copyEnvFiles(gitRoot: string, targetDir: string): void {
         if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'worktrees')
           continue;
         walk(fullPath, depth + 1, relPath);
-      } else if (entry.isFile() && entry.name.startsWith('.env') && entry.name !== '.env.example') {
+      } else if (
+        entry.isFile() &&
+        entry.name.startsWith('.env') &&
+        entry.name !== '.env.example' &&
+        entry.name !== '.env.test'
+      ) {
         const dest = path.join(targetDir, relPath);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.copyFileSync(fullPath, dest);
@@ -370,6 +375,50 @@ function copyEnvFiles(gitRoot: string, targetDir: string): void {
   }
 
   walk(gitRoot, 0, '');
+}
+
+// Include ignored files and spares created by earlier pool versions. Git
+// skips tracked files, symlinked directories and nested repositories.
+function clearTestEnv(root: string): void {
+  const paths = execFileSync(
+    'git',
+    [
+      'ls-files',
+      '--others',
+      '-z',
+      '--',
+      ':(glob)**/.env.test',
+      ':(exclude,glob)**/node_modules/**',
+    ],
+    { cwd: root, encoding: 'utf8' }
+  );
+  for (const file of paths.split('\0')) {
+    if (!file) continue;
+    const target = path.join(root, file);
+    if (
+      path.basename(file) !== '.env.test' ||
+      fs.realpathSync(path.dirname(target)) !== path.join(fs.realpathSync(root), path.dirname(file))
+    )
+      throw new Error('Unsafe test env path');
+    fs.unlinkSync(target);
+  }
+}
+
+function prepareClaim(root: string, cfg: PoolFileConfig): void {
+  clearTestEnv(root);
+  if (!cfg.claim_commands) return;
+  const dir = fs.realpathSync(resolveProjectDir(root, cfg.project_subdir));
+  const relative = path.relative(fs.realpathSync(root), dir);
+  if (relative.split(path.sep)[0] === '..' || path.isAbsolute(relative))
+    throw new Error('Claim directory outside worktree');
+  for (const [bin, ...args] of cfg.claim_commands) {
+    try {
+      execFileSync(bin, args, { cwd: dir, stdio: 'ignore', timeout: WARM_COMMAND_TIMEOUT_MS });
+    } catch {
+      clearTestEnv(root);
+      throw new Error('Pool claim command failed');
+    }
+  }
 }
 
 // --- Warm-up commands ---
@@ -1121,7 +1170,7 @@ export function claim(issue: number, branch: string): ClaimResult | null {
         return false;
       }
       const report = classifyPath(ctx, toAbs(poolDir, candidate.path));
-      if (!report.broken) return true;
+      if (!report.broken) return report.owned;
       brokenSkipped.push(report);
       return false;
     });
@@ -1135,6 +1184,7 @@ export function claim(issue: number, branch: string): ClaimResult | null {
   const absPath = toAbs(poolDir, worktree.path);
   const branchDir = branch.replace(/\//g, '-');
   const newAbsPath = toAbs(poolDir, branchDir);
+  let preparing = false;
   let createdBranch = false;
   let renamed = false;
 
@@ -1154,7 +1204,10 @@ export function claim(issue: number, branch: string): ClaimResult | null {
       git(['reset', '--hard', cfg.base_ref], { cwd: absPath });
 
       if (lockChanged) {
+        preparing = true;
+        clearTestEnv(absPath);
         runWarmCommands(absPath, cfg);
+        preparing = false;
       }
     }
 
@@ -1179,9 +1232,17 @@ export function claim(issue: number, branch: string): ClaimResult | null {
         fs.renameSync(absPath, newAbsPath);
         renamed = true;
         git(['worktree', 'repair', newAbsPath], { cwd: gitRoot });
-        return { state, result: undefined };
+        // GC must see the assigned worktree while a claim hook runs.
+        return {
+          state: updateWorktree(state, worktree.id, { path: branchDir }),
+          result: undefined,
+        };
       });
     }
+
+    preparing = true;
+    prepareClaim(newAbsPath, cfg);
+    preparing = false;
 
     // Delete temp branch
     try {
@@ -1189,16 +1250,6 @@ export function claim(issue: number, branch: string): ClaimResult | null {
     } catch {
       // may already be deleted
     }
-
-    // Update state with new relative path
-    withLock(poolDir, (state) => ({
-      state: updateWorktree(state, worktree.id, {
-        path: branchDir,
-        assigned_branch: branch,
-        assigned_to_issue: issue,
-      }),
-      result: undefined,
-    }));
 
     return {
       path: newAbsPath,
@@ -1215,10 +1266,21 @@ export function claim(issue: number, branch: string): ClaimResult | null {
     let revertError: string | null = null;
     try {
       if (renamed) {
-        fs.renameSync(newAbsPath, absPath);
-        git(['worktree', 'repair', absPath], { cwd: gitRoot });
+        withLock(poolDir, (state) => {
+          fs.renameSync(newAbsPath, absPath);
+          git(['worktree', 'repair', absPath], { cwd: gitRoot });
+          return {
+            state: updateWorktree(state, worktree.id, { path: worktree.path }),
+            result: undefined,
+          };
+        });
       }
       if (createdBranch) {
+        if (
+          cfg.claim_commands &&
+          git(['status', '--porcelain', '--untracked-files=no'], { cwd: absPath })
+        )
+          throw new Error('Tracked changes after claim failure');
         git(['checkout', worktree.temp_branch], { cwd: absPath });
         git(['branch', '-D', branch], { cwd: absPath });
       }
@@ -1229,7 +1291,7 @@ export function claim(issue: number, branch: string): ClaimResult | null {
       state: updateWorktree(
         state,
         worktree.id,
-        revertError === null
+        revertError === null && !preparing
           ? { status: 'warm', assigned_to_issue: null, assigned_branch: null }
           : {
               status: 'broken',
@@ -1239,7 +1301,10 @@ export function claim(issue: number, branch: string): ClaimResult | null {
                 worktree.path
               ),
               broken_step: 'claim-revert',
-              broken_reason: `claim failed (${sanitizeReason(messageOf(err))}); revert failed: ${revertError}`,
+              broken_reason:
+                revertError === null
+                  ? 'Claim preparation failed; possible lingering hook processes'
+                  : `claim failed (${sanitizeReason(messageOf(err))}); revert failed: ${revertError}`,
             }
       ),
       result: undefined,
@@ -1519,6 +1584,7 @@ export async function returnWorktree(worktreePath: string): Promise<ReturnResult
             `pool dir ${poolDir} tracks ${state.worktrees.length} entries`
         );
       }
+      if (found.status === 'broken') throw new Error('Cannot return a quarantined worktree');
       return {
         state: updateWorktree(state, found.id, { status: 'recycling' }),
         result: { ...found },
@@ -1562,7 +1628,10 @@ export async function returnWorktree(worktreePath: string): Promise<ReturnResult
     );
     liveTempBranch = newTempBranch;
 
-    step('clean', () => git(['clean', '-fd'], { cwd: livePath }));
+    step('clean', () => {
+      git(['clean', '-fd'], { cwd: livePath });
+      clearTestEnv(livePath);
+    });
 
     const assignedBranch = entry.assigned_branch;
     if (assignedBranch) {
@@ -1598,6 +1667,7 @@ export async function returnWorktree(worktreePath: string): Promise<ReturnResult
     step('warm-commands', () => {
       if (lockfileChangedSince(gitRoot, entry.base_commit, newAbsPath, cfg)) {
         runWarmCommands(newAbsPath, cfg);
+        clearTestEnv(newAbsPath);
       }
     });
 
@@ -1923,6 +1993,51 @@ export async function gc(opts: GcOptions = {}): Promise<GcResult> {
 
   for (const c of candidates) {
     try {
+      if (c.kind === 'stale') {
+        // A claim may have won while GC waited for confirmation. Reserve
+        // the spare before releasing the lock for asynchronous destruction.
+        const reserved = withLock(poolDir, (s) => {
+          const current = findStaleWorktrees(s).find((w) => w.id === c.id);
+          if (
+            !current ||
+            current.status !== 'warm' ||
+            toAbs(poolDir, current.path) !== c.path ||
+            !classifyPath(buildOwnershipContext(gitRoot, poolDir, s), c.path).owned
+          )
+            return { state: s, result: false };
+          return {
+            state: updateWorktree(s, c.id, {
+              status: 'broken',
+              broken_reason: 'Stale spare pending GC',
+            }),
+            result: true,
+          };
+        });
+        if (!reserved) continue;
+      }
+      if (c.kind === 'orphan-state') {
+        // A claim can rename its spare between the state read and directory
+        // scan. Never remove an assignment based on the old directory name.
+        const observed = state.worktrees.find((w) => w.id === c.id);
+        const removedRow = withLock(poolDir, (s) => {
+          const current = s.worktrees.find((w) => w.id === c.id);
+          if (
+            !current ||
+            current.path !== observed?.path ||
+            current.status !== observed.status ||
+            (classifyPath(buildOwnershipContext(gitRoot, poolDir, s), toAbs(poolDir, current.path))
+              .owned &&
+              fs.existsSync(toAbs(poolDir, current.path)))
+          )
+            return { state: s, result: false };
+          deletePoolTempBranch(gitRoot, c.tempBranch);
+          return { state: removeWorktree(s, c.id), result: true };
+        });
+        if (!removedRow) continue;
+        orphanIds.push(c.id);
+        removed++;
+        continue;
+      }
       if (c.path !== null) {
         // Kill before destroy (#760) — a candidate here is about to be
         // `git worktree remove --force`d or `rmSync`'d; anything still

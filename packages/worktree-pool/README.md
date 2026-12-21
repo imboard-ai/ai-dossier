@@ -346,6 +346,7 @@ Lives at the repo root. Every key is optional; `worktree-pool init` writes `pool
 |-----|---------|-------------|
 | `pool_dir` | `../worktrees` | Directory holding pool worktrees, relative to the repo root |
 | `project_subdir` | _(none)_ | Package root relative to the worktree root, for repos whose `package.json` is nested (e.g. `"main"`). Warm commands run here, and the lockfile is looked for here |
+| `claim_commands` | _(none)_ | Trusted argv arrays run in order on every claim after branch checkout and worktree rename |
 | `warm_commands` | _(detected)_ | Explicit warm-up commands as argv arrays. Wins over detection |
 | `base_ref` | `origin/main` | Ref that pool worktrees are branched from and reset to. The remote to fetch is taken from its prefix (`upstream/develop` fetches `upstream`) |
 
@@ -360,6 +361,31 @@ Lives at the repo root. Every key is optional; `worktree-pool init` writes `pool
   ]
 }
 ```
+
+
+### Branch-specific test configuration
+
+Starting with 0.7.8, the pool skips `.env.test` when copying environment files
+from the main checkout. Return and claim remove untracked copies (including
+ignored files) at the root and in subdirectories. This also covers spares
+created by older versions. Tracked files and `node_modules` contents are
+preserved. Keep shared settings in another file, such as `.env.local`.
+
+For projects that generate test settings from the current branch, add this
+key to the trusted checkout's `.worktree-pool.json`:
+
+```json
+{
+  "claim_commands": [["bash", "scripts/ensure-test-env.sh"]]
+}
+```
+
+Commands run in the final worktree under `project_subdir` (the root by default)
+even when the lockfile is unchanged. The pool runs them before returning the
+path to setup-issue-workflow Step 5.1, so that workflow can skip warmup on a
+pool hit. A nonzero exit or timeout rejects the claim and clears partial
+untracked `.env.test` files. Failed preparation quarantines the spare as broken to prevent reuse after a partial hook. Make hooks idempotent and avoid modifying tracked
+files. As with warm commands, malformed argv entries are skipped. Only configure commands and branches you trust.
 
 ### Package-manager detection
 

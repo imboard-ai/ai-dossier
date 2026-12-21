@@ -255,6 +255,101 @@ describe.sequential('pool-cli integration', () => {
     expect(env.pm).toBe('yarn');
   });
 
+  it('isolates .env.test across replenishment, old spares and consecutive claims', () => {
+    fs.mkdirSync(path.join(repo.root, 'app'));
+    fs.writeFileSync(path.join(repo.root, 'app', 'file'), '');
+    fs.writeFileSync(path.join(repo.root, '.gitignore'), '.env*\nnode_modules/\n');
+    commitAndPush('fixture');
+    for (const file of ['.env.test', 'app/.env.test', '.env.local'])
+      fs.writeFileSync(path.join(repo.root, file), 'main');
+    writePoolConfig(repo.root, poolDir, {
+      project_subdir: 'app',
+      warm_commands: [['echo', 'ok']],
+      claim_commands: [
+        [
+          'node',
+          '-e',
+          `const fs=require('fs'); if(fs.existsSync('.env.test')) process.exit(1); fs.writeFileSync('.env.test',require('child_process').execSync('git branch --show-current'))`,
+        ],
+      ],
+    });
+    runPool('replenish --count 1');
+    const spare = () => path.join(poolDir, String(readPoolState()?.worktrees[0].path));
+    expect(fs.existsSync(path.join(spare(), '.env.test'))).toBe(false);
+    expect(fs.readFileSync(path.join(spare(), '.env.local'), 'utf8')).toBe('main');
+    fs.writeFileSync(path.join(spare(), 'app/.env.test'), 'stale');
+    fs.mkdirSync(path.join(spare(), 'node_modules'));
+    fs.writeFileSync(path.join(spare(), 'node_modules', 'marker'), 'warm');
+    for (const n of [1, 2]) {
+      const wt = runPool(`claim --issue ${n} --branch feature/${n}`).trim();
+      expect(fs.readFileSync(path.join(wt, 'app/.env.test'), 'utf8').trim()).toBe(`feature/${n}`);
+      expect(fs.existsSync(path.join(wt, 'node_modules/marker'))).toBe(true);
+      runPool(`return --path "${wt}"`);
+      expect(fs.existsSync(path.join(spare(), 'app/.env.test'))).toBe(false);
+    }
+  });
+
+  it('drops partial env on hook failure without following links', () => {
+    fs.writeFileSync(path.join(repo.root, '.gitignore'), '.env.test\n');
+    commitAndPush('ignored test env');
+    writePoolConfig(repo.root, poolDir, {
+      warm_commands: [['echo', 'ok']],
+      claim_commands: [
+        ['node', '-e', "require('fs').writeFileSync('.env.test','partial');process.exit(1)"],
+      ],
+    });
+    runPool('replenish --count 1');
+    const spare = path.join(poolDir, String(readPoolState()?.worktrees[0].path));
+    const external = path.join(repo.root, '.env.test');
+    fs.writeFileSync(external, 'main');
+    fs.symlinkSync(external, path.join(spare, '.env.test'));
+    expect(() => runPool('claim --issue 5 --branch issue/5')).toThrow();
+    expect(fs.readFileSync(external, 'utf8')).toBe('main');
+    expect(fs.existsSync(path.join(spare, '.env.test'))).toBe(false);
+    expect(readPoolState()?.worktrees[0].status).toBe('broken');
+    expect(() => runPool(`return --path "${spare}"`)).toThrow();
+    expect(readPoolState()?.worktrees[0].status).toBe('broken');
+  });
+
+  it('keeps an active claim registered during GC inside the hook', () => {
+    writePoolConfig(repo.root, poolDir, {
+      warm_commands: [['echo', 'ok']],
+      claim_commands: [
+        [
+          'node',
+          '-e',
+          "require('child_process').execFileSync(process.argv[2],[process.argv[3],'gc','--yes'],{cwd:process.argv[1]})",
+          repo.root,
+          path.resolve(__dirname, '../../../../node_modules/.bin/tsx'),
+          path.resolve(__dirname, '../cli.ts'),
+        ],
+      ],
+    });
+    runPool('replenish --count 1');
+    const wt = runPool('claim --issue 3 --branch issue/3').trim();
+    expect(readPoolState()?.worktrees[0]).toMatchObject({
+      status: 'assigned',
+      path: path.basename(wt),
+      assigned_branch: 'issue/3',
+    });
+  });
+
+  it('preserves a tracked test env and refuses hooks outside the worktree', () => {
+    fs.writeFileSync(path.join(repo.root, '.env.test'), 'tracked');
+    commitAndPush('tracked fixture');
+    writePoolConfig(repo.root, poolDir, { warm_commands: [['echo', 'ok']] });
+    runPool('replenish --count 1');
+    const spare = path.join(poolDir, String(readPoolState()?.worktrees[0].path));
+    fs.symlinkSync(repo.root, path.join(spare, 'external'), 'dir');
+    writePoolConfig(repo.root, poolDir, {
+      project_subdir: 'external',
+      claim_commands: [['node', '-e', "require('fs').writeFileSync('.env.test','overwritten')"]],
+    });
+    expect(() => runPool('claim --issue 4 --branch issue/4')).toThrow();
+    expect(fs.readFileSync(path.join(repo.root, '.env.test'), 'utf8')).toBe('tracked');
+    expect(fs.readFileSync(path.join(spare, '.env.test'), 'utf8')).toBe('tracked');
+  });
+
   it('replenish runs configured warm_commands inside project_subdir', () => {
     const appDir = path.join(repo.root, 'app');
     fs.mkdirSync(appDir);
