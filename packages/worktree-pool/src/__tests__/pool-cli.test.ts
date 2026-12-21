@@ -307,6 +307,8 @@ describe.sequential('pool-cli integration', () => {
     expect(fs.readFileSync(external, 'utf8')).toBe('main');
     expect(fs.existsSync(path.join(spare, '.env.test'))).toBe(false);
     expect(readPoolState()?.worktrees[0].status).toBe('broken');
+    expect(() => runPool(`return --path "${spare}"`)).toThrow();
+    expect(readPoolState()?.worktrees[0].status).toBe('broken');
   });
 
   it('keeps an active claim registered during GC inside the hook', () => {

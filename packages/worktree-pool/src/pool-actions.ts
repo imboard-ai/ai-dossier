@@ -1204,8 +1204,10 @@ export function claim(issue: number, branch: string): ClaimResult | null {
       git(['reset', '--hard', cfg.base_ref], { cwd: absPath });
 
       if (lockChanged) {
+        preparing = true;
         clearTestEnv(absPath);
         runWarmCommands(absPath, cfg);
+        preparing = false;
       }
     }
 
@@ -1582,6 +1584,7 @@ export async function returnWorktree(worktreePath: string): Promise<ReturnResult
             `pool dir ${poolDir} tracks ${state.worktrees.length} entries`
         );
       }
+      if (found.status === 'broken') throw new Error('Cannot return a quarantined worktree');
       return {
         state: updateWorktree(state, found.id, { status: 'recycling' }),
         result: { ...found },
@@ -1990,6 +1993,28 @@ export async function gc(opts: GcOptions = {}): Promise<GcResult> {
 
   for (const c of candidates) {
     try {
+      if (c.kind === 'stale') {
+        // A claim may have won while GC waited for confirmation. Reserve
+        // the spare before releasing the lock for asynchronous destruction.
+        const reserved = withLock(poolDir, (s) => {
+          const current = findStaleWorktrees(s).find((w) => w.id === c.id);
+          if (
+            !current ||
+            current.status !== 'warm' ||
+            toAbs(poolDir, current.path) !== c.path ||
+            !classifyPath(buildOwnershipContext(gitRoot, poolDir, s), c.path).owned
+          )
+            return { state: s, result: false };
+          return {
+            state: updateWorktree(s, c.id, {
+              status: 'broken',
+              broken_reason: 'Stale spare pending GC',
+            }),
+            result: true,
+          };
+        });
+        if (!reserved) continue;
+      }
       if (c.kind === 'orphan-state') {
         // A claim can rename its spare between the state read and directory
         // scan. Never remove an assignment based on the old directory name.
