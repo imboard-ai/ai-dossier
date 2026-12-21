@@ -708,7 +708,7 @@ function shellQuote(s: string): string {
  * The `git worktree remove` / `worktree-pool return` remedy text for a
  * candidate — never executed here, only printed. The pool invocation is
  * built from `teardown.ts`'s own `POOL_BIN`/`POOL_ARGS_PREFIX` (the same
- * `npx -y @ai-dossier/worktree-pool@^0.7.0` pin teardown.ts actually runs),
+ * `npx -y @ai-dossier/worktree-pool@^0.7.9` pin teardown.ts actually runs),
  * not a hand-written `ai-dossier worktree-pool` string — that binary does
  * not exist (#791 DRY/documentation review).
  */

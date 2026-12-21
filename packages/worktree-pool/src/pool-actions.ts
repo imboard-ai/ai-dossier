@@ -1550,7 +1550,8 @@ function markEntryBroken(
 }
 
 /**
- * Recycle an assigned worktree back to `warm`.
+ * Recycle an assigned worktree back to `warm`. The optional expectation is checked
+ * under the recycling lock. A lookup refusal preserves the original assignment.
  *
  * Transactional in outcome (#453): it either finishes and returns a verified
  * `warm` entry, or it leaves the entry `broken` and throws a `ReturnFailure`
@@ -1560,7 +1561,10 @@ function markEntryBroken(
  * (recorded id, actual on-disk path, a pool-owned temp branch) so `status`
  * shows it and `gc` can remove it.
  */
-export async function returnWorktree(worktreePath: string): Promise<ReturnResult> {
+export async function returnWorktree(
+  worktreePath: string,
+  expected?: { issue: number; branch: string }
+): Promise<ReturnResult> {
   const gitRoot = findGitRoot();
   const cfg = readPoolFileConfig(gitRoot);
   const poolDir = resolvePoolDirSync(gitRoot);
@@ -1583,6 +1587,16 @@ export async function returnWorktree(worktreePath: string): Promise<ReturnResult
           `Worktree not found in pool state: ${worktreePath} (resolved to ${absPath}); ` +
             `pool dir ${poolDir} tracks ${state.worktrees.length} entries`
         );
+      }
+      if (
+        expected &&
+        (found.status !== 'assigned' ||
+          found.assigned_to_issue !== expected.issue ||
+          found.assigned_branch !== expected.branch ||
+          git(['symbolic-ref', 'HEAD'], { cwd: absPath }).trim() !==
+            `refs/heads/${expected.branch}`)
+      ) {
+        throw new Error('Pool assignment or checked-out branch changed before return');
       }
       if (found.status === 'broken') throw new Error('Cannot return a quarantined worktree');
       return {

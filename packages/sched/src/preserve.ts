@@ -41,6 +41,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { projectRootFor } from './dossier-root';
+import type { GroundTruth } from './groundtruth';
 import type { ExecFn } from './project';
 import { isSafeWorktree } from './teardown';
 import type { SchedState } from './types';
@@ -489,6 +490,27 @@ export function isRegisteredWorktree(exec: ExecFn, repoDir: string, worktree: st
   return list
     .split('\n')
     .some((l) => l.startsWith('worktree ') && l.slice('worktree '.length) === worktree);
+}
+
+/**
+ * Reject a competing issue slot or an unreadable setup trail. The trusted
+ * reader distinguishes a verified absence (null) from a failed poll.
+ */
+export function liveIssueClaimRefusal(
+  state: SchedState,
+  truth: Pick<GroundTruth, 'setupInfo'>,
+  tree: string,
+  owner: string
+): string | null {
+  for (const slot of state.slots) {
+    if (slot.role === 'report' || !slot.unit?.startsWith('issue:') || slot.unit === owner) continue;
+    const info = truth.setupInfo(Number(slot.unit.slice(6)));
+    if (info === null) continue;
+    const actual = info && realpath(info.worktree);
+    if (!actual) return `unverifiable claim: ${slot.unit}`;
+    if (actual === tree) return `claimed-by-${slot.unit}`;
+  }
+  return null;
 }
 
 /** Every worktree path the state's batches hold, with the unit that owns it. */

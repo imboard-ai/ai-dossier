@@ -111,6 +111,7 @@ Commands:
   status [--json]                 Show pool inventory (--json for callers)
   replenish [--count N]             Pre-warm spares up to target
   claim --issue N --branch B      Claim a warm worktree, print path
+  return-assigned --path P --issue N --branch B [--json]  Verify assignment under lock before return
   return --path P [--json]        Return worktree to pool (kills its processes first)
   refresh                         Fetch + rebuild all warm worktrees
   gc [--dry-run] [--yes]          Remove stale/orphaned worktrees (kills their processes first)
@@ -285,6 +286,7 @@ async function main(): Promise<void> {
         break;
       }
 
+      case 'return-assigned':
       case 'return': {
         const wtPath = flags.path ? String(flags.path) : null;
         if (!wtPath) {
@@ -293,7 +295,21 @@ async function main(): Promise<void> {
         }
         // Failures fall through to the outer catch, which prints the step and
         // exits 1 (#453). The entry is left `broken`, never `assigned`.
-        const returned = await returnWorktree(wtPath);
+        // A distinct command makes older clients reject the guarded operation
+        // instead of silently ignoring new flags on an ordinary return.
+        let expected: { issue: number; branch: string } | undefined;
+        if (command === 'return-assigned') {
+          if (
+            typeof flags.issue !== 'string' ||
+            !/^[1-9]\d*$/.test(flags.issue) ||
+            !Number.isSafeInteger(Number(flags.issue)) ||
+            typeof flags.branch !== 'string' ||
+            !flags.branch
+          )
+            throw new Error('return-assigned requires --issue N and --branch B');
+          expected = { issue: Number(flags.issue), branch: flags.branch };
+        }
+        const returned = await returnWorktree(wtPath, expected);
         if (boolFlag(flags.json)) {
           console.log(JSON.stringify(returned, null, 2));
           break;

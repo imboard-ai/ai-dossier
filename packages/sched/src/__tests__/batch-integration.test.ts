@@ -5541,7 +5541,17 @@ function realMemberTree(h: KeptWorktreeHarness, issue: number): string {
 
 /** A cooperative `exec`: `git` succeeds, `rev-parse --show-toplevel` answers the harness repo root. */
 function cooperativeGit(h: KeptWorktreeHarness): ExecFn {
-  return (file, args) => {
+  return (file, args, cwd) => {
+    if (args[0] === 'symbolic-ref') return `refs/heads/${memberBranchFor('b-kept', 1, 901)}`;
+    if (args[0] === 'rev-parse' && cwd === realMemberTree(h, 901)) return cwd;
+    if (args.includes('-z'))
+      return (
+        'worktree main\0\0worktree ' +
+        realMemberTree(h, 901) +
+        '\0branch refs/heads/' +
+        memberBranchFor('b-kept', 1, 901) +
+        '\0\0'
+      );
     if (file !== 'git') return null;
     if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return h.store.dir;
     return '';
@@ -5869,7 +5879,13 @@ describe("#834: reconcileKeptWorktrees clears a done batch's live member_runs[] 
     const realPath = realMemberTree(h, 901);
     h.patch({
       status: 'done',
-      member_runs: [memberRun({ worktree: realPath, pool_claimed: false })],
+      member_runs: [
+        memberRun({
+          branch: memberBranchFor('b-kept', 1, 901),
+          worktree: realPath,
+          pool_claimed: false,
+        }),
+      ],
     });
     // A cooperative mock — `git` succeeds (branch delete/push included),
     // and `fsExists` reports the tree already gone post-remove — so the
@@ -5903,17 +5919,140 @@ describe("#834: reconcileKeptWorktrees clears a done batch's live member_runs[] 
  * re-injected into `teardownParallelRuns`, then to PASS once restored.
  */
 describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[] and never marks a failed teardown torn down", () => {
+  function historicalTree(h: KeptWorktreeHarness) {
+    const tree = realMemberTree(h, 901);
+    fs.mkdirSync(tree, { recursive: true });
+    return tree;
+  }
+  it.each([
+    'wrong-branch',
+    'unavailable',
+    'pool-mismatch',
+    'pool-unavailable',
+    'pool-wrong-branch',
+    'pool-ok',
+    'competing-cold',
+    'competing-pool',
+  ])('#1256 historical cleanup %s', (scenario) => {
+    const h = keptWorktreeReconcileHarness();
+    const tree = historicalTree(h);
+    const branch = memberBranchFor('b-kept', 1, 901);
+    const pool = scenario.includes('pool');
+    h.patch({
+      status: 'dissolved',
+      member_runs: [memberRun({ issue: 901, branch, worktree: tree, pool_claimed: pool })],
+    });
+    if (scenario.startsWith('competing')) {
+      const alias = `${tree}-alias`;
+      fs.symlinkSync(tree, alias);
+      h.store.withLock((state) => {
+        const now = new Date();
+        const a = assignToIdleSlot(
+          enqueueEntries(
+            state,
+            [{ issue: 901, mode: 'slot', batch: 'fresh', more_members_expected: true }],
+            now
+          ),
+          'batch:fresh#901',
+          'implement',
+          now
+        );
+        const running = transitionSlot(a.state, a.slotId, 'running', { pid: 99999999 }, now);
+        return {
+          state: {
+            ...running,
+            batches: running.batches.map((b) => (b.id === 'fresh' ? { ...b, worktree: alias } : b)),
+          },
+          result: null,
+        };
+      });
+    }
+    h.setExec((file, args, cwd) => {
+      if (file === 'npx' && args.includes('status'))
+        return JSON.stringify({
+          pool_dir: path.dirname(tree),
+          worktrees: [
+            {
+              path: path.basename(tree),
+              status: 'assigned',
+              assigned_to_issue: 901,
+              assigned_branch: scenario === 'pool-mismatch' ? 'batch/fresh' : branch,
+            },
+          ],
+        });
+      if (file === 'npx' && args.includes('return-assigned'))
+        return JSON.stringify({ verification: { entry_status: 'warm' } });
+      if (args.includes('-z') && scenario.endsWith('unavailable')) return null;
+      if (args.includes('-z') && scenario.endsWith('wrong-branch'))
+        return `worktree main\0\0worktree ${tree}\0branch refs/heads/other\0\0`;
+      return cooperativeGit(h)(file, args, cwd);
+    });
+    h.tick();
+    const run = h.batch()?.member_runs[0];
+    const destructive = h.execCalls.filter(
+      (c) => DESTRUCTIVE_ARGV.test([c.file, ...c.args].join(' ')) || c.args[0] === 'branch'
+    );
+    if (scenario === 'pool-ok') {
+      expect(run?.torn_down).toBe(true);
+      expect(destructive[0]?.args.join(' ')).toContain(
+        `return-assigned --issue 901 --branch ${branch}`
+      );
+    } else {
+      expect(destructive).toEqual([]);
+      expect(run?.torn_down).toBe(false);
+      expect(run?.teardown_failed_at).toBeTruthy();
+      expect(h.events().find((e) => e.event === 'teardown-failed')).toMatchObject({
+        worktree: tree,
+        issue: 901,
+      });
+    }
+  });
+
+  it('#1256 a refused record leaves another verified cleanup eligible', () => {
+    const h = keptWorktreeReconcileHarness();
+    const tree = historicalTree(h);
+    const gone = realMemberTree(h, 902);
+    h.patch({
+      status: 'dissolved',
+      member_runs: [
+        memberRun({ issue: 901, branch: 'wrong', worktree: tree }),
+        memberRun({
+          issue: 902,
+          index: 2,
+          branch: memberBranchFor('b-kept', 2, 902),
+          worktree: gone,
+        }),
+      ],
+    });
+    h.setFsExists((p) => p !== gone);
+    h.setExec(cooperativeGit(h));
+    h.tick();
+    expect(h.batch()?.member_runs.map((r) => r.torn_down)).toEqual([false, true]);
+    expect(
+      h.execCalls.some(
+        (c) => DESTRUCTIVE_ARGV.test([c.file, ...c.args].join(' ')) || c.args[0] === 'branch'
+      )
+    ).toBe(false);
+  });
+
   it.each([
     'success',
     'failed',
     'kept',
   ] as const)('#1245 historical cleanup %s never retargets a fresh entry or its slot', (outcome) => {
     const h = keptWorktreeReconcileHarness();
-    const tree = realMemberTree(h, 901);
+    const tree = historicalTree(h);
     h.patch({
       status: 'dissolved',
       worktree_kept: outcome === 'kept',
-      member_runs: [memberRun({ issue: 901, worktree: tree, status: 'running' })],
+      member_runs: [
+        memberRun({
+          issue: 901,
+          branch: memberBranchFor('b-kept', 1, 901),
+          worktree: tree,
+          status: 'running',
+        }),
+      ],
     });
     h.store.withLock((state) => {
       const assigned = assignToIdleSlot(
@@ -5939,12 +6078,12 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
     });
     const before = h.store.load();
     let removed = false;
-    h.setExec((file, args) => {
+    h.setExec((file, args, cwd) => {
       if (file === 'git' && args[0] === 'worktree' && args[1] === 'remove') {
         if (outcome === 'failed') return null;
         removed = true;
       }
-      return cooperativeGit(h)(file, args, h.store.dir);
+      return cooperativeGit(h)(file, args, cwd);
     });
     h.setFsExists(() => !removed);
     h.tick();
@@ -6008,15 +6147,22 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
 
   it('AC2: a failed teardown leaves torn_down=false, records teardown_failed_at, and journals exactly once across ticks (never re-attempted)', () => {
     const h = keptWorktreeReconcileHarness();
-    const tree = realMemberTree(h, 901);
+    const tree = historicalTree(h);
     h.patch({
       status: 'stopped',
-      member_runs: [memberRun({ issue: 901, worktree: tree, pool_claimed: false })],
+      member_runs: [
+        memberRun({
+          issue: 901,
+          branch: memberBranchFor('b-kept', 1, 901),
+          worktree: tree,
+          pool_claimed: false,
+        }),
+      ],
     });
     // `git worktree remove` fails and the tree is still on disk afterwards.
-    h.setExec((file, args) => {
+    h.setExec((file, args, cwd) => {
       if (file === 'git' && args[0] === 'worktree' && args[1] === 'remove') return null;
-      return cooperativeGit(h)(file, args, h.store.dir);
+      return cooperativeGit(h)(file, args, cwd);
     });
     h.setFsExists(() => true);
 
@@ -6039,19 +6185,34 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
 
   it('AC2 (pool): a pool return the pool does not confirm leaves torn_down=false', () => {
     const h = keptWorktreeReconcileHarness();
-    const tree = realMemberTree(h, 901);
+    const tree = historicalTree(h);
     h.patch({
       status: 'dissolved',
       member_runs: [
-        memberRun({ issue: 901, worktree: tree, pool_claimed: true, status: 'evicted' }),
+        memberRun({
+          issue: 901,
+          branch: memberBranchFor('b-kept', 1, 901),
+          worktree: tree,
+          pool_claimed: true,
+          status: 'evicted',
+        }),
       ],
     });
-    h.setExec((file, args) => {
+    h.setExec((file, args, cwd) => {
       if (file === 'npx' && args.includes('status')) {
-        return JSON.stringify({ worktrees: [{ path: tree, status: 'assigned' }] });
+        return JSON.stringify({
+          worktrees: [
+            {
+              path: tree,
+              status: 'assigned',
+              assigned_to_issue: 901,
+              assigned_branch: memberBranchFor('b-kept', 1, 901),
+            },
+          ],
+        });
       }
-      if (file === 'npx' && args.includes('return')) return null; // non-zero exit
-      return cooperativeGit(h)(file, args, h.store.dir);
+      if (file === 'npx' && args.includes('return-assigned')) return null; // non-zero exit
+      return cooperativeGit(h)(file, args, cwd);
     });
     h.setFsExists(() => true);
 
@@ -6065,18 +6226,24 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
 
   it('AC3: a normal non-kept terminal batch tears down exactly as before — worktree removed, torn_down=true', () => {
     const h = keptWorktreeReconcileHarness();
-    const tree = realMemberTree(h, 901);
+    const tree = historicalTree(h);
     h.patch({
       status: 'stopped',
       member_runs: [
-        memberRun({ issue: 901, worktree: tree, pool_claimed: false, status: 'running' }),
+        memberRun({
+          issue: 901,
+          branch: memberBranchFor('b-kept', 1, 901),
+          worktree: tree,
+          pool_claimed: false,
+          status: 'running',
+        }),
       ],
     });
     // On disk before the remove, gone after it.
     let removed = false;
-    h.setExec((file, args) => {
+    h.setExec((file, args, cwd) => {
       if (file === 'git' && args[0] === 'worktree' && args[1] === 'remove') removed = true;
-      return cooperativeGit(h)(file, args, h.store.dir);
+      return cooperativeGit(h)(file, args, cwd);
     });
     h.setFsExists(() => !removed);
 

@@ -146,6 +146,7 @@ import type { SchedStore } from './persist';
 import {
   findGatedWorkEvidence,
   firstOccurrence,
+  liveIssueClaimRefusal,
   type PreservedWork,
   type PreserveOutcome,
   preservedWorkInstruction,
@@ -214,6 +215,7 @@ import {
 import {
   type FsExists,
   isSafeWorktree,
+  listedAsWorktree,
   POOL_ARGS_PREFIX,
   POOL_BIN,
   poolEntryFor,
@@ -1550,14 +1552,15 @@ function teardownMemberWorktree(
     batchId,
     { worktree, branch, poolClaimed: batch.member_pool_claimed === true },
     landed,
-    batch.members[batch.executing_member - 1]
+    batch.members[batch.executing_member - 1],
+    batch.executing_member
   );
   return { path: worktree, cleared };
 }
 
 /** #855: the `teardown-failed` tail for a member tree that stays on disk. */
 const TREE_LEFT_FOR_OPERATOR =
-  'tree left on disk for the operator and NOT retried (it may hold work); inspect it, then remove it (`git worktree remove`, or `worktree-pool return` if pool-claimed) — `sched status` names it';
+  'tree left on disk for the operator and NOT retried (it may hold work); verify current ownership before removal or guarded pool return (`return-assigned`) — `sched status` names it';
 
 /**
  * What `teardownMemberWorktree` did with the serial-field tree (#855): its
@@ -1588,13 +1591,22 @@ function teardownMemberTree(
   tree: { worktree: string; branch: string | null; poolClaimed: boolean },
   landed: boolean,
   /** The member whose tree this is — named in the journal line. */
-  issue: number | undefined
+  issue: number | undefined,
+  index: number
 ): boolean {
   const { worktree, branch } = tree;
   const context = {
     ...(issue !== undefined ? { issue } : {}),
     worktree,
   };
+  if (issue === undefined || branch === null || branch !== memberBranchFor(batchId, index, issue)) {
+    journalEvent(deps, 'teardown-failed', unit(batchId), {
+      ...context,
+      cleanup: 'failed-invalid-worktree',
+      detail: `member identity mismatch — ${TREE_LEFT_FOR_OPERATOR}`,
+    });
+    return false;
+  }
   if (branch !== null && !SAFE_REF_RE.test(branch)) {
     journalEvent(deps, 'teardown-failed', unit(batchId), {
       ...context,
@@ -1611,11 +1623,16 @@ function teardownMemberTree(
     deps.exec,
     deps.repoDir,
     { worktree, poolClaimed: tree.poolClaimed, branch },
-    deps.fsExists
+    deps.fsExists,
+    {
+      issue,
+      branch,
+      refusal: () => memberOwnershipRefusal(deps, batchId, { worktree, branch, issue }),
+    }
   );
   const treeCleared = !t.cleanup.startsWith('failed');
   let branchCleanup = 'skipped';
-  if (branch !== null && treeCleared) {
+  if (branch !== null && treeCleared && !t.alreadyCleared) {
     // `-d` refuses an unmerged branch; the eviction path forces it
     // deliberately (see doc). Run from repoDir — the worktree is gone.
     const flag = landed ? '-d' : '-D';
@@ -6297,6 +6314,20 @@ export function reconcileKeptWorktrees(deps: BatchDispatchDeps, now: Date): void
 
     if (clearedFields.length === 0 && !mightClearRuns) continue;
 
+    // A missing directory alone cannot turn an ownership refusal into
+    // success while Git still lists it. Probe outside the state lock.
+    const verifiedGone = new Set(
+      batch.member_runs
+        .filter(
+          (r) =>
+            r.teardown_failed_at &&
+            !r.pool_claimed &&
+            !r.torn_down &&
+            !fsExists(r.worktree) &&
+            !listedAsWorktree(deps.exec, deps.repoDir, r.worktree)
+        )
+        .map((r) => r.worktree)
+    );
     const clearedRunIssues: number[] = [];
     deps.store.withLock((s) => {
       const b = findBatch(s, batch.id);
@@ -6308,6 +6339,13 @@ export function reconcileKeptWorktrees(deps: BatchDispatchDeps, now: Date): void
         const updatedRuns: MemberRun[] = b.member_runs.map((run) => {
           if (!isLeftoverMemberRun(b, run)) return run;
           if (!goneOrReturned(run.worktree, run.pool_claimed)) return run;
+          if (
+            run.teardown_failed_at &&
+            (run.pool_claimed
+              ? poolEntryFor(poolStatusJson ?? '', run.worktree) !== 'warm'
+              : !verifiedGone.has(run.worktree))
+          )
+            return run;
           clearedRunIssues.push(run.issue);
           return { ...run, torn_down: true };
         });
@@ -6694,6 +6732,58 @@ function memberParallelism(config: SchedConfig): number {
   return config.member_parallelism ?? config.max_slots;
 }
 
+/** Historical state can outlive a claim. Check the linked checkout immediately before mutation. */
+function memberOwnershipRefusal(
+  deps: BatchDispatchDeps,
+  batchId: string,
+  run: Pick<MemberRun, 'worktree' | 'issue' | 'branch'>
+): string | null {
+  try {
+    const tree = fs.realpathSync(run.worktree);
+    if (tree !== run.worktree) return 'noncanonical member tree';
+    const state = deps.store.load();
+    const matches = (p: string | null) =>
+      p !== null && (path.resolve(p) === tree || (fs.existsSync(p) && fs.realpathSync(p) === tree));
+    for (const b of state.batches) {
+      if (b.id !== batchId && TERMINAL_BATCH_STATUSES.has(b.status)) continue;
+      if (
+        matches(b.worktree) ||
+        (b.id !== batchId && matches(b.member_worktree)) ||
+        b.member_runs.some(
+          (r) => !r.torn_down && (b.id !== batchId || r.issue !== run.issue) && matches(r.worktree)
+        )
+      )
+        return `competing batch claim: ${b.id}`;
+    }
+    const claim = liveIssueClaimRefusal(state, deps.groundTruth, tree, unit(batchId));
+    if (claim) return claim;
+    const list = deps.exec('git', ['worktree', 'list', '--porcelain', '-z'], deps.repoDir);
+    const rows = list
+      ?.split('\0\0')
+      .slice(1)
+      .map((row) => row.split('\0'));
+    if (
+      !rows?.some(
+        (fields) =>
+          fields[0] === `worktree ${tree}` &&
+          !fields.some((field) => field.startsWith('prunable')) &&
+          fields.includes(`branch refs/heads/${run.branch}`)
+      )
+    )
+      return 'member worktree registration or checked-out branch mismatch';
+    const top = deps.exec('git', ['rev-parse', '--show-toplevel'], tree);
+    if (
+      !top ||
+      fs.realpathSync(top) !== tree ||
+      deps.exec('git', ['symbolic-ref', 'HEAD'], tree) !== `refs/heads/${run.branch}`
+    )
+      return 'member checkout changed or unavailable';
+    return null;
+  } catch {
+    return 'member ownership unavailable';
+  }
+}
+
 /** The teardown target of a member run (or a freshly prepared member tree). */
 function runTree(r: MemberRun | MemberWorktree): {
   worktree: string;
@@ -6717,7 +6807,7 @@ function teardownRunTree(
   landed: boolean,
   now: Date
 ): void {
-  const cleared = teardownMemberTree(deps, batchId, runTree(run), landed, run.issue);
+  const cleared = teardownMemberTree(deps, batchId, runTree(run), landed, run.issue, run.index);
   recordRunTeardown(deps, batchId, run.issue, cleared, now);
 }
 
@@ -6973,7 +7063,7 @@ function spawnParallelMembers(
         reason: 'member-worktree-orphaned',
         detail: `batch left executing while member ${next.index}'s tree ${member.worktree} was prepared — tearing it down`,
       });
-      teardownMemberTree(deps, batchId, runTree(member), false, next.issue);
+      teardownMemberTree(deps, batchId, runTree(member), false, next.issue, next.index);
     }
   }
 }

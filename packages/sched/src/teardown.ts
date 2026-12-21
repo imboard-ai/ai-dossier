@@ -33,7 +33,7 @@ import type { CleanupStatus } from './types';
 export const TEARDOWN_TIMEOUT_MS = 120_000;
 
 /**
- * Pool CLI invocation. Requires ≥0.7.0 — `return`/`gc` kill any process still
+ * Pool CLI invocation. Requires ≥0.7.9 for guarded member returns. Since 0.7.0 — `return`/`gc` kill any process still
  * running out of a worktree before recycling/removing it, and a `reap`
  * command sweeps up what escapes that (#760); before that, `status --json`,
  * `return --json`, and the `verification.entry_status` self-check (#453) all
@@ -49,10 +49,18 @@ export const TEARDOWN_TIMEOUT_MS = 120_000;
  * exact pin instead of duplicating it.
  */
 export const POOL_BIN = 'npx';
-export const POOL_ARGS_PREFIX = ['-y', '@ai-dossier/worktree-pool@^0.7.0'];
+export const POOL_ARGS_PREFIX = ['-y', '@ai-dossier/worktree-pool@^0.7.9'];
 
+/** Guarded member return requires pool >=0.7.9. Older clients reject the command. */
+interface MemberCheck {
+  issue: number;
+  branch: string;
+  refusal: () => string | null;
+}
 /** The outcome recorded on the entry's `cleanup` and in the journal. */
 export interface TeardownResult {
+  /** No destructive work is authorized when the target is already gone. */
+  alreadyCleared?: boolean;
   /** `done` or `failed-<step>` — the entry's `cleanup` value verbatim. */
   cleanup: CleanupStatus;
   /** Human-readable detail for the journal (empty when none). */
@@ -103,7 +111,7 @@ function worktreeList(exec: ExecFn, repoDir: string): string | null {
 }
 
 /** Whether `worktree` still appears in git's worktree listing. */
-function listedAsWorktree(exec: ExecFn, repoDir: string, worktree: string): boolean {
+export function listedAsWorktree(exec: ExecFn, repoDir: string, worktree: string): boolean {
   const list = worktreeList(exec, repoDir);
   if (list === null) return true; // unknown — assume still present (conservative)
   return list
@@ -120,7 +128,8 @@ export function runTeardown(
   exec: ExecFn,
   repoDir: string,
   info: SetupInfo,
-  fsExists: FsExists = defaultFsExists
+  fsExists: FsExists = defaultFsExists,
+  member?: MemberCheck
 ): TeardownResult {
   // The worktree path originates from an issue comment written by the spawned
   // agent — validate it before any destructive subprocess (CWE-22).
@@ -135,7 +144,7 @@ export function runTeardown(
   if (info.poolClaimed) {
     // Pool membership is validated by the pool's own `return` (it only
     // accepts paths in pool state) — no local containment root applies.
-    return poolReturn(exec, repoDir, info.worktree);
+    return poolReturn(exec, repoDir, info.worktree, member);
   }
   const root = repoToplevel(exec, repoDir) ?? path.resolve(repoDir);
   if (!isSafeWorktree(root, info.worktree)) {
@@ -144,28 +153,52 @@ export function runTeardown(
       detail: `worktree path rejected (must be a resolved path under the repo's worktrees root ${path.join(root, 'worktrees')}): ${info.worktree}`,
     };
   }
-  return worktreeRemove(exec, repoDir, info.worktree, fsExists);
+  return worktreeRemove(exec, repoDir, info.worktree, fsExists, member?.refusal);
 }
 
-function poolReturn(exec: ExecFn, repoDir: string, worktree: string): TeardownResult {
+function poolReturn(
+  exec: ExecFn,
+  repoDir: string,
+  worktree: string,
+  member?: MemberCheck
+): TeardownResult {
   // Verify-first idempotency: if the pool already lists this path as a warm
   // (unassigned) spare, a previous return landed and the state write was
   // lost — claim done rather than erroring a second return.
   const statusJson = exec(POOL_BIN, [...POOL_ARGS_PREFIX, 'status', '--json'], repoDir);
   if (statusJson !== null && poolEntryFor(statusJson, worktree) === 'warm') {
-    return { cleanup: 'done', detail: 'already returned to pool (idempotent re-run)' };
+    return {
+      ...(member ? { alreadyCleared: true } : {}),
+      cleanup: 'done',
+      detail: 'already returned to pool (idempotent re-run)',
+    };
   }
 
+  if (member) {
+    const assignment = poolAssignment(statusJson ?? '', worktree);
+    if (
+      assignment?.status !== 'assigned' ||
+      assignment.assigned_to_issue !== member.issue ||
+      assignment.assigned_branch !== member.branch
+    )
+      return { cleanup: 'failed-pool-return', detail: 'pool ownership mismatch or unavailable' };
+    const refusal = member.refusal();
+    if (refusal) return { cleanup: 'failed-invalid-worktree', detail: refusal };
+  }
+  const action = member
+    ? ['return-assigned', '--issue', String(member.issue), '--branch', member.branch]
+    : ['return'];
   const out = exec(
     POOL_BIN,
-    [...POOL_ARGS_PREFIX, 'return', '--path', worktree, '--json'],
+    [...POOL_ARGS_PREFIX, ...action, '--path', worktree, '--json'],
     repoDir
   );
   if (out === null) {
     return {
       cleanup: 'failed-pool-return',
-      detail:
-        'worktree-pool return failed (non-zero exit, timeout, or npx unavailable) — entry left unverified; inspect `worktree-pool status`',
+      detail: member
+        ? 'guarded pool return refused or failed (assignment changed, unsupported client or command failure) — check ownership and pool version >=0.7.9'
+        : 'worktree-pool return failed (non-zero exit, timeout, or npx unavailable) — entry left unverified; inspect `worktree-pool status`',
     };
   }
   // Verified before claimed: the pool's own self-check must report the
@@ -190,13 +223,20 @@ function worktreeRemove(
   exec: ExecFn,
   repoDir: string,
   worktree: string,
-  fsExists: FsExists
+  fsExists: FsExists,
+  refusal?: () => string | null
 ): TeardownResult {
   // Verify-first idempotency: already gone → a previous remove landed.
   if (!fsExists(worktree) && !listedAsWorktree(exec, repoDir, worktree)) {
-    return { cleanup: 'done', detail: 'worktree already removed (idempotent re-run)' };
+    return {
+      ...(refusal ? { alreadyCleared: true } : {}),
+      cleanup: 'done',
+      detail: 'worktree already removed (idempotent re-run)',
+    };
   }
 
+  const reason = refusal?.();
+  if (reason) return { cleanup: 'failed-invalid-worktree', detail: reason };
   const out = exec('git', ['worktree', 'remove', '--force', '--', worktree], repoDir);
   if (out === null) {
     return {
@@ -222,15 +262,29 @@ function worktreeRemove(
  * duplicating the `worktree-pool status --json` parse.
  */
 export function poolEntryFor(statusJson: string, worktree: string): string | null {
+  return poolAssignment(statusJson, worktree)?.status ?? null;
+}
+
+function poolAssignment(statusJson: string, worktree: string) {
   try {
     const parsed: unknown = JSON.parse(statusJson);
     if (parsed === null || typeof parsed !== 'object') return null;
-    const worktrees = (parsed as { worktrees?: unknown }).worktrees;
+    const { worktrees, pool_dir } = parsed as { worktrees?: unknown; pool_dir?: unknown };
     if (!Array.isArray(worktrees)) return null;
     for (const raw of worktrees) {
       if (raw === null || typeof raw !== 'object') continue;
-      const entry = raw as { path?: unknown; status?: unknown };
-      if (entry.path === worktree && typeof entry.status === 'string') return entry.status;
+      const entry = raw as {
+        path?: unknown;
+        status?: unknown;
+        assigned_branch?: unknown;
+        assigned_to_issue?: unknown;
+      };
+      if (typeof entry.path !== 'string' || typeof entry.status !== 'string') continue;
+      const absolute =
+        typeof pool_dir === 'string' && path.isAbsolute(pool_dir)
+          ? path.resolve(pool_dir, entry.path)
+          : entry.path;
+      if (absolute === worktree) return { ...entry, status: entry.status };
     }
     return null;
   } catch {

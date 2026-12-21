@@ -2048,8 +2048,11 @@ to skip the check entirely):
   indefinitely until returned); and, via two local, read-only `git` probes scoped to
   that worktree's own `HEAD` (`git --no-optional-locks status --porcelain`, `git log
   HEAD --not --remotes`), whether it has uncommitted or unpushed work. The remedy is the
-  exact `git worktree remove <path>` or `worktree-pool return --path <path>` command,
-  properly shell-quoted — report-only, never executed. `reconcileKeptWorktrees`
+  proposed cleanup command. Verify the current owner, checkout and branch before
+  acting, especially after an ownership refusal (#1256). For member pool claims use
+  `worktree-pool return-assigned --path P --issue N --branch B` (0.7.9+).
+  The displayed `git worktree remove <path>` or `worktree-pool return --path <path>` command,
+  is shell-quoted for reporting and never executed by status. `reconcileKeptWorktrees`
   (`batch-dispatch.ts`, run every tick) separately clears the ledger's `worktree`/
   `pool_claimed` fields once there is DEFINITIVE evidence the cleanup already
   happened — the path no longer exists, or the pool itself reports it back as a warm
