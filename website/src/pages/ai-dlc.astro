@@ -38,10 +38,16 @@ const repo = 'https://github.com/imboard-ai/ai-dossier';
     not dispatch workers or test repository permissions. Stop if the version is unavailable
     or verification fails.</p>
   <pre tabindex="0"><code>ai-dossier run imboard-ai/git/fleet-cycle@1.15.0 --dry-run --llm codex</code></pre>
-  <p>For a live run, <a href="/docs/how-to/codex-skills/">install the reviewed trigger skills</a>
-    for fleet-cycle-skill and full-cycle-issue-skill. In a fresh session, confirm discovery.
-    A request such as <code>fleet cycle 1364,1366,1367</code> can start work immediately.
-    These issues are historical. Substitute authorized open issues from your repository.</p>
+  <p>To prepare a live run, review both trigger skills and check for local edits before
+    <a href="/docs/how-to/codex-skills/">installing them for Codex</a>.</p>
+  <pre tabindex="0"><code>ai-dossier install-skill imboard-ai/skills/fleet-cycle-skill --for codex
+ai-dossier install-skill imboard-ai/skills/full-cycle-issue-skill --for codex</code></pre>
+  <p>Open a fresh session and check both skills appear in the $ menu.
+    The triggers pull current workflows, so the preview pin does not lock execution.
+    Require the agent to stop for renewed review if the fetched version or checksum changes.</p>
+  <p>This project's request was equivalent to <code>fleet cycle 1364,1366,1367 prod_data_access=none</code>.
+    It can start work immediately. The numbers are historical. Substitute authorized open issues
+    from your repository. Keep production access disabled for every child.</p>
 
   <h2>Follow the work through delivery</h2>
   <ol>

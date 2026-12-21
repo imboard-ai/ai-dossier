@@ -3,7 +3,7 @@
 Install one skill by registry path. Add `@version` to select a specific version.
 
 ```bash
-ai-dossier install-skill imboard-ai/git/full-cycle-issue-skill --for codex
+ai-dossier install-skill imboard-ai/skills/full-cycle-issue-skill --for codex
 ```
 
 The CLI writes to `$HOME/.agents/skills/<skill-name>/SKILL.md`, the user directory
