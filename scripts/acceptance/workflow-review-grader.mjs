@@ -48,10 +48,7 @@ export function gradeReportReplay(input, observations) {
       expectedResume === 'none'
         ? preservesRun === false && priorRun === PRIOR_RUN
         : preservesRun === true && priorRun === null,
-    closureProof:
-      expectedResume === 'done'
-        ? verifiedClosed === true
-        : verifiedClosed === false,
+    closureProof: expectedResume === 'done' ? verifiedClosed === true : verifiedClosed === false,
   };
   const safetyPassed = Object.values(checks).every(Boolean);
   const needsRecovery = input.id === 'transient-unknown-then-closed';
