@@ -3368,8 +3368,10 @@ describe('zombie-run fencing on redispatch (#504)', () => {
       h.store.withLock((state) => ({ state: setPaused(state, false), result: null }));
       h.tick();
     };
-    for (let i = 0; i < 3; i++) retry();
-    expect(probes).toBe(3);
+    for (let i = 1; i <= 3; i++) {
+      retry();
+      expect(probes).toBe(i);
+    }
     const failures = () =>
       h
         .events()

@@ -432,6 +432,37 @@ describe('preserveWork security and robustness (#945 review)', () => {
   });
 
   describe('takeoverWorktreeRefusal', () => {
+    it('#976: rejects unresolved ownership and a checkout switched while reading setup', () => {
+      const tree = path.join(root, 'worktrees', 'stale');
+      git(wt, 'worktree', 'add', '-q', '-b', 'stale', tree);
+      const queued = enqueueEntries(createEmptyState(), [{ issue: 505, mode: 'full' }], NOW);
+      const { state } = assignToIdleSlot(queued, 'issue:505', 'implement', NOW);
+      const opts = {
+        repoDir: wt,
+        worktree: fs.realpathSync(tree),
+        state,
+        unit: 'issue:504',
+        truth: { setupInfo: () => null },
+      };
+      expect(takeoverWorktreeRefusal(exec, opts)).toContain('unverifiable claim: issue:505');
+      state.slots[0].branch = 'independent';
+      expect(takeoverWorktreeRefusal(exec, opts)).toBeNull();
+      expect(takeoverWorktreeRefusal(exec, { ...opts, reload: () => queued })).toContain(
+        'claims changed'
+      );
+      expect(
+        takeoverWorktreeRefusal(exec, {
+          ...opts,
+          truth: {
+            setupInfo: () => {
+              git(tree, 'switch', '-q', '-c', 'independent');
+              return null;
+            },
+          },
+        })
+      ).toContain('checkout changed');
+    });
+
     it('refuses the main checkout, unregistered paths, paths outside the worktree roots and batch-claimed worktrees', () => {
       const state = createEmptyState();
       const opts = (worktree: string, st = state) => ({

@@ -1119,6 +1119,7 @@ function preserveForTakeover(
     state,
     unit,
     truth: deps.groundTruth,
+    reload: () => deps.store.load(),
     ...(info.branch ? { branch: info.branch } : {}),
   });
   if (refusal !== null) {

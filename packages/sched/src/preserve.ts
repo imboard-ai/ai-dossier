@@ -489,13 +489,23 @@ export function isRegisteredWorktree(exec: ExecFn, repoDir: string, worktree: st
   return registeredCheckout(exec, repoDir, worktree) !== undefined;
 }
 
+// Capture only ownership-relevant state across slow network probes.
+export const claimVersion = (s: SchedState) =>
+  JSON.stringify([
+    s.slots.map(({ id, unit, role, branch, run_id, gen }) => [id, unit, role, branch, run_id, gen]),
+    s.entries.filter((e) => e.status === 'parked').map((e) => [e.issue, e.mode]),
+  ]);
+
+export function registeredWorktrees(exec: ExecFn, repoDir: string): string[][] | undefined {
+  return exec('git', ['worktree', 'list', '--porcelain', '-z'], repoDir)
+    ?.split('\0\0')
+    .map((row) => row.split('\0'));
+}
+
 /** Read the branch and registered path from the same NUL-delimited Git record. */
 function registeredCheckout(exec: ExecFn, repoDir: string, worktree: string): string[] | undefined {
   if (!path.isAbsolute(worktree) || worktree.includes('\0')) return undefined;
-  return exec('git', ['worktree', 'list', '--porcelain', '-z'], repoDir)
-    ?.split('\0\0')
-    .map((row) => row.split('\0'))
-    .find((fields) => fields[0] === `worktree ${worktree}`);
+  return registeredWorktrees(exec, repoDir)?.find((fields) => fields[0] === `worktree ${worktree}`);
 }
 
 /**
@@ -527,7 +537,18 @@ export function liveIssueClaimRefusal(
     } catch {
       return `unverifiable claim: issue:${issue}`;
     }
-    if (info === null) continue;
+    if (info === null) {
+      // A takeover cannot rule out a competing live slot with neither
+      // branch nor setup evidence. Batch cleanup uses its own assignment proof.
+      if (
+        issueOfUnit(owner) !== null &&
+        state.slots.some(
+          (slot) => slot.unit === `issue:${issue}` && !isReportSlot(slot) && !slot.branch
+        )
+      )
+        return `unverifiable claim: issue:${issue} (no branch or setup)`;
+      continue;
+    }
     const actual = info && realpath(info.worktree);
     if (!actual) return `unverifiable claim: issue:${issue}`;
     if (
@@ -557,7 +578,9 @@ function batchWorktreeClaims(state: SchedState): Array<{ path: string; owner: st
  * when it is safe. The path comes from an issue COMMENT (the run's setup
  * milestone), so it is untrusted: it must be a registered worktree of this
  * repo, under the sanctioned worktree roots, never the main checkout, and not
- * one a batch or another live issue holds.
+ * one a batch or another live issue holds. Detached checkouts are refused.
+ * Without truth, competing claims cannot be cleared. Supply reload to
+ * recheck the engine snapshot after polling and branch for a setup cross-check.
  */
 export function takeoverWorktreeRefusal(
   exec: ExecFn,
@@ -567,6 +590,7 @@ export function takeoverWorktreeRefusal(
     state: SchedState;
     unit: string;
     truth?: Pick<GroundTruth, 'setupInfo'>;
+    reload?: () => SchedState;
     branch?: string;
   }
 ): string | null {
@@ -601,7 +625,34 @@ export function takeoverWorktreeRefusal(
     branch
   );
   if (competing) return competing;
-  return opts.branch && opts.branch !== branch ? 'checkout branch mismatch' : null;
+  if (opts.branch && opts.branch !== branch)
+    return `checkout branch mismatch: expected ${opts.branch}, found ${branch}`;
+  // A stale registration or a branch switch during setup polling must
+  // never redirect the rescue to an unrelated repository or checkout.
+  const common = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
+  const root = exec('git', common, repoDir);
+  const local = exec('git', common, worktree);
+  const current = exec('git', ['rev-parse', '--show-toplevel'], worktree);
+  if (
+    !root ||
+    !local ||
+    !current ||
+    !realpath(root) ||
+    realpath(root) !== realpath(local) ||
+    realpath(current) !== real ||
+    real !== worktree ||
+    exec('git', ['symbolic-ref', 'HEAD'], worktree) !== `refs/heads/${branch}`
+  )
+    return 'checkout changed or unavailable';
+  if (opts.reload) {
+    const fresh = opts.reload();
+    if (
+      claimVersion(fresh) !== claimVersion(opts.state) ||
+      JSON.stringify(batchWorktreeClaims(fresh)) !== JSON.stringify(batchWorktreeClaims(opts.state))
+    )
+      return 'claims changed during ownership verification';
+  }
+  return null;
 }
 
 /**

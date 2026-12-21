@@ -145,6 +145,7 @@ import {
 } from './merge-mechanism';
 import type { SchedStore } from './persist';
 import {
+  claimVersion,
   findGatedWorkEvidence,
   firstOccurrence,
   liveIssueClaimRefusal,
@@ -153,6 +154,7 @@ import {
   preservedWorkInstruction,
   preserveWork,
   pushedHeadDate,
+  registeredWorktrees,
   skippedSummary,
 } from './preserve';
 import type { ExecFn } from './project';
@@ -6768,11 +6770,7 @@ function memberOwnershipRefusal(
       run.branch
     );
     if (claim) return claim;
-    const list = deps.exec('git', ['worktree', 'list', '--porcelain', '-z'], deps.repoDir);
-    const rows = list
-      ?.split('\0\0')
-      .slice(1)
-      .map((row) => row.split('\0'));
+    const rows = registeredWorktrees(deps.exec, deps.repoDir)?.slice(1);
     if (
       !rows?.some(
         (fields) =>
@@ -6796,18 +6794,6 @@ function memberOwnershipRefusal(
       return 'member checkout changed or unavailable';
     // Polling setup may take seconds. Re-read all local claims afterwards.
     const state = deps.store.load();
-    const claimVersion = (s: SchedState) =>
-      JSON.stringify([
-        s.slots.map(({ id, unit, role, branch, run_id, gen }) => [
-          id,
-          unit,
-          role,
-          branch,
-          run_id,
-          gen,
-        ]),
-        s.entries.filter((e) => e.status === 'parked').map((e) => [e.issue, e.mode]),
-      ]);
     if (claimVersion(state) !== claimVersion(snapshot))
       return 'slot claims changed during ownership verification';
     if (!pooled && poolOwnsPath(tree)) return 'cold target belongs to a pool';

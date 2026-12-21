@@ -757,7 +757,7 @@ agent left there (`preserve.ts`):
 A takeover's worktree path comes from a setup milestone (an issue comment), so it is acted on only
 when `git worktree list` registers it in this repository, it is under the sanctioned `worktrees/`
 roots, and it is not the main checkout. The registered branch must agree with any branch in the
-milestone. A batch or competing issue claim, or unreadable ownership evidence, skips rescue.
+milestone. A batch or competing issue claim, or unreadable competing ownership evidence, skips rescue.
 The engine journals `work-preserve-failed` once per unit and reason and allows the respawn. **The takeover rescue runs outside
 the state lock** (it shells out to `gh`, `git` and `git push`): a stalled unit enters recovery on
 one tick and its takeover is spawned on the next, after the rescue. Takeover preservation is on
