@@ -12,7 +12,11 @@ const ORDER = [
   'reports',
 ];
 // Pillar pages listed first in their section, ahead of the alphabetical rest.
-const FEATURED = ['explanation/model-driven-orchestration'];
+const FEATURED = [
+  'explanation/model-driven-orchestration',
+  'how-to/share-claude-code-skill-with-codex',
+  'how-to/verify-signed-skill',
+];
 const LABELS: Record<string, string> = {
   'getting-started': 'Getting started',
   'how-to': 'How-to',
