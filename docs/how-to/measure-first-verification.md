@@ -30,9 +30,9 @@ Do not infer unique people, abandonment or conversion rates from the differences
 ## Compare consecutive weeks
 
 1. Close the Monday through Sunday UTC tally. Before the Monday 07:00 UTC
-   workflow, set the Actions repository variable `VERIFICATION_WEEK` to JSON
+   workflow, set the Actions repository secret `VERIFICATION_WEEK` to JSON
    like this synthetic example for the run on 2026-12-21. Include one row per
-   observed route and agent pair. Actions variables can appear in workflow logs. Only supply aggregates suitable for public release.
+   observed route and agent pair. The secret masks raw input in logs. Validated totals are public. Only supply aggregates suitable for public release.
 
    ```json
    {"week":"2026-12-14","rows":[{"entry":"guide","agent":"none","visits":8,"starts":6,"copies":null,"confirmed":3}]}
@@ -44,7 +44,7 @@ Do not infer unique people, abandonment or conversion rates from the differences
    Missing, invalid or stale input shows unavailable. No provider credentials are needed.
 3. Reproduce the comparison offline with
    `npx vitest run scripts/adoption-funnel.test.mjs` after installing dependencies.
-   To disable, stop tallying and remove the variable. Existing public comments remain.
+   To disable, stop tallying and remove the secret. Existing public comments remain.
 
 When #1369 changes the page flow, recheck each route on the built site and
 production separately. Verify where the demo starts and which copy buttons

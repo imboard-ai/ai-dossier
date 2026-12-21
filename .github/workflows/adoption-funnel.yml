@@ -21,5 +21,5 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ADOPTION_FUNNEL_ISSUE: '985'
-          VERIFICATION_WEEK: ${{ vars.VERIFICATION_WEEK }}
+          VERIFICATION_WEEK: ${{ secrets.VERIFICATION_WEEK }}
         run: node scripts/adoption-funnel.mjs
