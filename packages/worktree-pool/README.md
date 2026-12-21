@@ -384,7 +384,7 @@ Commands run in the final worktree under `project_subdir` (the root by default)
 even when the lockfile is unchanged. The pool runs them before returning the
 path to setup-issue-workflow Step 5.1, so that workflow can skip warmup on a
 pool hit. A nonzero exit or timeout rejects the claim and clears partial
-untracked `.env.test` files. Make hooks idempotent and avoid modifying tracked
+untracked `.env.test` files. Failed preparation quarantines the spare as broken to prevent reuse after a partial hook. Make hooks idempotent and avoid modifying tracked
 files. As with warm commands, malformed argv entries are skipped. Only configure commands and branches you trust.
 
 ### Package-manager detection

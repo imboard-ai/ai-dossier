@@ -1184,6 +1184,7 @@ export function claim(issue: number, branch: string): ClaimResult | null {
   const absPath = toAbs(poolDir, worktree.path);
   const branchDir = branch.replace(/\//g, '-');
   const newAbsPath = toAbs(poolDir, branchDir);
+  let preparing = false;
   let createdBranch = false;
   let renamed = false;
 
@@ -1237,7 +1238,9 @@ export function claim(issue: number, branch: string): ClaimResult | null {
       });
     }
 
+    preparing = true;
     prepareClaim(newAbsPath, cfg);
+    preparing = false;
 
     // Delete temp branch
     try {
@@ -1286,7 +1289,7 @@ export function claim(issue: number, branch: string): ClaimResult | null {
       state: updateWorktree(
         state,
         worktree.id,
-        revertError === null
+        revertError === null && !preparing
           ? { status: 'warm', assigned_to_issue: null, assigned_branch: null }
           : {
               status: 'broken',
@@ -1296,7 +1299,10 @@ export function claim(issue: number, branch: string): ClaimResult | null {
                 worktree.path
               ),
               broken_step: 'claim-revert',
-              broken_reason: `claim failed (${sanitizeReason(messageOf(err))}); revert failed: ${revertError}`,
+              broken_reason:
+                revertError === null
+                  ? 'Claim preparation failed; possible lingering hook processes'
+                  : `claim failed (${sanitizeReason(messageOf(err))}); revert failed: ${revertError}`,
             }
       ),
       result: undefined,
@@ -1984,6 +1990,29 @@ export async function gc(opts: GcOptions = {}): Promise<GcResult> {
 
   for (const c of candidates) {
     try {
+      if (c.kind === 'orphan-state') {
+        // A claim can rename its spare between the state read and directory
+        // scan. Never remove an assignment based on the old directory name.
+        const observed = state.worktrees.find((w) => w.id === c.id);
+        const removedRow = withLock(poolDir, (s) => {
+          const current = s.worktrees.find((w) => w.id === c.id);
+          if (
+            !current ||
+            current.path !== observed?.path ||
+            current.status !== observed.status ||
+            (classifyPath(buildOwnershipContext(gitRoot, poolDir, s), toAbs(poolDir, current.path))
+              .owned &&
+              fs.existsSync(toAbs(poolDir, current.path)))
+          )
+            return { state: s, result: false };
+          deletePoolTempBranch(gitRoot, c.tempBranch);
+          return { state: removeWorktree(s, c.id), result: true };
+        });
+        if (!removedRow) continue;
+        orphanIds.push(c.id);
+        removed++;
+        continue;
+      }
       if (c.path !== null) {
         // Kill before destroy (#760) — a candidate here is about to be
         // `git worktree remove --force`d or `rmSync`'d; anything still
