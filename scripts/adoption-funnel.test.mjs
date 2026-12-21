@@ -109,3 +109,43 @@ describe('adoption funnel ledger', () => {
     expect(parseLedgerComment(body)).toEqual(current);
   });
 });
+
+import { verificationTable, verificationWeek } from './verification-week.mjs';
+
+describe('guided verification', () => {
+  const row = { entry: 'guide', agent: 'none', visits: 8, starts: 6, copies: null, confirmed: 3 };
+  const prior = { week: '2026-12-14', rows: [row] };
+  const latest = { week: '2026-12-21', rows: [{ ...row, confirmed: 4 }] };
+  it('compares adjacent UTC weeks only for matching pairs', () => {
+    expect(verificationWeek(JSON.stringify(prior), '2026-12-27T23:59:59Z')).toEqual(prior);
+    expect(verificationTable(latest, prior)).toContain('8 (+0) | 6 (+0) | unavailable | 4 (+1)');
+    expect(verificationTable(latest, { ...prior, week: '2026-12-07' })).not.toContain('(+1)');
+    expect(
+      verificationTable(latest, { ...prior, rows: [{ ...row, agent: 'codex' }] })
+    ).not.toContain('(+1)');
+  });
+  it('rejects stale, duplicate, malformed and private fields before persistence', () => {
+    for (const data of [
+      undefined,
+      {},
+      latest,
+      { ...prior, rows: [row, row] },
+      ...[
+        { agent: 'secret' },
+        { prompt: 'secret' },
+        { starts: -1 },
+        { visits: 'secret' },
+        { copies: 0.2 },
+      ].map((fields) => ({ ...prior, rows: [{ ...row, ...fields }] })),
+    ]) {
+      expect(verificationWeek(JSON.stringify(data), '2026-12-21')).toBeNull();
+    }
+  });
+  it('supports historical comments and missing providers', () => {
+    expect(renderLedger(current, null)).toContain('Unavailable. Downloads');
+    const ledger = { ...current, verification: latest };
+    const body = renderLedger(ledger, { ...current, verification: prior });
+    expect(parseLedgerComment(body)).toEqual(ledger);
+    expect(body).toContain('4 (+1)');
+  });
+});
