@@ -102,7 +102,7 @@ and the signature in it is what makes them verifiable.`;
         </article>
         <article class="tile">
           <h3>CLI, MCP and VS Code</h3>
-          <p>Use it from the terminal, from Claude Code through the MCP server, or in the editor with diagnostics, completion and a dry-run preview for <code>*.ds.md</code> files.</p>
+          <p>Use it from the terminal, from Codex or Claude Code as a skill, or in the editor with diagnostics, completion and a dry-run preview for <code>*.ds.md</code> files.</p>
         </article>
         <article class="tile">
           <h3>Standalone binaries</h3>
@@ -221,7 +221,8 @@ ai-dossier --help</code></pre>
       <h2 id="works">Works with</h2>
       <ul class="works">
         <li><strong>Agent Skills / <code>SKILL.md</code></strong><span>A layer on top, not a rival format: signing and versioning for agent skills. Move skills in and out with <code>install-skill</code> and <code>skill-export</code>.</span></li>
-        <li><strong>Claude Code</strong><span>Install dossiers as skills with <code>ai-dossier install-skill</code>, or use the MCP server.</span></li>
+        <li><strong>Claude Code</strong><span><a href="/docs/getting-started/quick-start/#agent-skills">Install Today's Work Summary</a> with <code>--for claude</code> or preview it with <code>--llm claude-code --dry-run</code>.</span></li>
+        <li><strong>Codex</strong><span>Try <a href="/docs/getting-started/quick-start/#agent-skills">Today's Work Summary</a> as a <a href="/docs/how-to/codex-skills/">Codex skill</a> with <code>--for codex</code> or <a href="/docs/how-to/codex-run/">run with Codex</a> using <code>--llm codex</code>.</span></li>
         <li><strong>Claude Desktop and other MCP clients</strong><span>Any client that can launch a stdio MCP server (Claude Desktop config is documented): <code>npx @ai-dossier/mcp-server</code>.</span></li>
         <li><strong>opencode</strong><span><code>install-skill</code> and <code>sync-skills</code> write opencode skill wrappers; <code>run</code> can target it.</span></li>
         <li><strong>VS Code</strong><span>Diagnostics, completion and dry-run preview for <code>*.ds.md</code> (<code>.vsix</code> from GitHub releases).</span></li>

@@ -59,7 +59,7 @@ flowchart LR
 **What**: Skills (`.ds.md` files) any AI agent can run — signed, versioned, portable across tools
 **Why**: A plain skill lives in one tool and anyone can tamper with it; a dossier is that same skill made verifiable, version-pinned
 **Integrity**: Built-in checksums, cryptographic signatures, and CLI verification tools
-**Works with**: Claude, ChatGPT, Cursor, any LLM — no vendor lock-in
+**Works with**: Codex, Claude Code, ChatGPT, Cursor, any LLM — no vendor lock-in
 **Works with Agent Skills / `SKILL.md`**: Dossier is a layer on top of Agent Skills, not a rival format. It adds signing and versioning, and you move skills in and out with `ai-dossier install-skill` and `ai-dossier skill-export`.
 
 **Status**: Protocol v1.0 (stable spec) | [CLI releases](https://www.npmjs.com/package/@ai-dossier/cli?activeTab=versions) | 15+ example skills | Active development
@@ -104,7 +104,18 @@ Want to verify it first?
 npx @ai-dossier/cli verify https://raw.githubusercontent.com/imboard-ai/ai-dossier/main/examples/guides/context-engineering-best-practices.ds.md
 ```
 
-### 2. Add the MCP server to Claude Code
+### 2. Choose Claude Code or Codex
+
+[Install the CLI](docs/getting-started/installation.md) (stable 0.110.0). To summarize today's commits, [verify and review the skill](docs/getting-started/quick-start.md#agent-skills) first, then pick one install command. Open a fresh agent session afterward.
+
+| Agent | Install Today's Work Summary | Discover |
+| --- | --- | --- |
+| Claude Code | `ai-dossier install-skill imboard-ai/git/today-summary-skill@1.0.3 --for claude` | `/today-summary-skill` |
+| Codex | `ai-dossier install-skill imboard-ai/git/today-summary-skill@1.0.3 --for codex` | `$today-summary-skill` |
+
+See [setup, executor choice and removal](docs/getting-started/quick-start.md#agent-skills), [Codex skill management](docs/how-to/codex-skills.md) and [running with Codex](docs/how-to/codex-run.md).
+
+#### Optional MCP server for Claude Code
 
 One command gives Claude Code native dossier support — discover, verify, and execute dossiers without copy-pasting URLs:
 
