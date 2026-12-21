@@ -70,3 +70,10 @@ A verified signature ties the signed content to the holder of a private
 key. It cannot tell you whether the instructions are safe or appropriate
 for your environment. Before running any skill, read its commands, requested
 permissions and data destinations. Avoid importing keys just to clear a block.
+
+## Optional feedback in a guided session
+
+If a facilitator asks, you can report whether this was your first successful
+verification. Answer yes only if you saw all three messages and exit codes
+above for the first time. You can also say no or skip the question.
+Share no terminal output or personal details. There is no automatic reporting.
