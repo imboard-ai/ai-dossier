@@ -1613,6 +1613,8 @@ import {
   ENGINE_SERVICE_STOP_TIMEOUT_SEC,  // #1301: TimeoutStopSec the service installer writes (60 s)
   type RunLoopOptions,   // #1233: runTick (off-thread tick) / heartbeatMs / maxTickHeartbeatMs / shouldHeartbeat
   writeInFlight, readInFlight, removeInFlight, listInFlight, // #1233: <state>/in-flight/ gate registry
+  gateStopCommand,       // termination hint for a gate process-group leader PID
+  hasLiveGateReaders,    // whether a run directory is pinned by a live reader
   takeInFlight,          // #1314: take a finished run out of the registry before reading it
   sweepOrphanRunDirs,    // #1314: delete day-old unregistered runs without live readers
   listOwnInFlight,       // #1301: the gates one engine pid launched or waits on

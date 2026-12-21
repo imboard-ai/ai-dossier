@@ -150,8 +150,8 @@ export interface TrackedCapRun {
   /** Journal the verdict (#1303). Call BEFORE {@link release}, so a crash in between loses nothing. */
   settle: (verdict: GateVerdictRecord) => void;
   /**
-   * Drop the in-flight record and the run directory, which stays for a launcher
-   * that is another live process. Call once the envelope has been read.
+   * Release after reading the envelope. Drop the record, keeping the run
+   * directory for other readers, a waiting launcher or discarded diagnostics.
    */
   release: () => void;
 }
@@ -160,7 +160,7 @@ export interface TrackedCapRun {
 export interface GateVerdictRecord {
   outcome: NonNullable<JournalEvent['outcome']>;
   durationMs?: number | null;
-  /** Why the gate did not pass — the run directory is deleted right after. */
+  /** Why the gate did not pass. */
   detail?: string;
 }
 
@@ -446,7 +446,8 @@ function journalTimeout(gate: GateJournal | undefined, record: InFlightCapRun): 
 
 // Reader markers belong to one run, so a late release never changes the
 // next run's ownership. Only touch real run directories, not symlinks.
-function pinReader(record: InFlightCapRun, pid = process.pid): void {
+function pinReader(record: InFlightCapRun): void {
+  const pid = process.pid;
   if (!fs.lstatSync(record.run_dir).isDirectory()) throw new Error('Invalid gate directory');
   // The registry lock serializes replacement of stale pins after PID reuse.
   const marker = path.join(record.run_dir, `reader-${pid}`);
@@ -480,9 +481,6 @@ function releaseRun(
       }
       const waitingLauncher =
         !launcher && otherProcessAlive(record.launcher_pid) && !fs.existsSync(released);
-      if (waitingLauncher) {
-        pinReader(record, record.launcher_pid);
-      }
       removeInFlight(dir, record, {
         keepRunDir:
           discarded ||
@@ -505,7 +503,10 @@ function takeNoted(dir: string, record: InFlightCapRun, notes: string[], discard
       // Creating a marker resets the orphan sweep clock at discard, even
       // when the launcher died days ago. Later releases must keep the logs.
       try {
-        fs.writeFileSync(path.join(record.run_dir, IN_FLIGHT_RUN_FILES.discarded), '', {
+        // A previous attempt may have marked this run but failed to claim it.
+        const marker = path.join(record.run_dir, IN_FLIGHT_RUN_FILES.discarded);
+        fs.rmSync(marker, { force: true });
+        fs.writeFileSync(marker, '', {
           flag: 'wx',
           mode: 0o600,
         });
@@ -549,7 +550,7 @@ function discardExisting(
     return;
   }
   const finished = inFlightFinished(existing);
-  const heads = `launched against HEAD ${existing.head ?? 'unknown'}, now ${current.head ?? 'unknown'}`;
+  const heads = `launched against HEAD ${existing.head ?? 'unknown'}, now ${current.head ?? 'unknown'}, logs ${existing.run_dir}`;
   notes.push(
     `discarded ${finished ? 'stale finished' : 'dead'} in-flight record (pid ${existing.pid}, started ${existing.started_at}): ${reason}, ${heads}`
   );
@@ -883,6 +884,9 @@ export function launchTrackedCapRun(
     try {
       // A malformed or unreadable record also looks absent. Publish the
       // fully written record exclusively so even that case cannot clobber it.
+      // Pin the original launcher before publication. An adopter cannot
+      // safely reconstruct its identity after a PID has been recycled.
+      pinReader(record);
       const staged = writeInFlight(runDir, record);
       fs.linkSync(staged, path.join(dir, path.basename(staged)));
       fs.unlinkSync(staged);

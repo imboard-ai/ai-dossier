@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   IN_FLIGHT_RUN_FILES,
   inFlightAlive,
+  inFlightFinished,
   listInFlight,
   readInFlight,
   sweepOrphanRunDirs,
@@ -13,6 +14,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnCapRun } from '../cap-envelope';
 import { launchTrackedCapRun, withResumeHints } from '../cap-run-tracked';
+import { sleepSync } from '../engine-stop-control';
 
 /**
  * #1233: the engine's tracked `cap run` launcher, against a fake `ai-dossier`
@@ -118,10 +120,9 @@ describe.skipIf(process.platform === 'win32')('tracked cap run (#1233)', () => {
     });
     if ('error' in launched) throw launched.error;
     if (finished) {
-      const status = path.join(launched.record.run_dir, IN_FLIGHT_RUN_FILES.status);
       const deadline = Date.now() + 10000;
-      while (!fs.existsSync(status) && Date.now() < deadline) execFileSync('sleep', ['0.1']);
-      expect(fs.existsSync(status)).toBe(true);
+      while (!inFlightFinished(launched.record) && Date.now() < deadline) sleepSync(100);
+      expect(inFlightFinished(launched.record)).toBe(true);
     }
     return launched;
   }
@@ -197,6 +198,10 @@ describe.skipIf(process.platform === 'win32')('tracked cap run (#1233)', () => {
     fs.mkdirSync(runDir, { recursive: true });
     const output = path.join(runDir, IN_FLIGHT_RUN_FILES.stderr);
     fs.writeFileSync(output, 'failure details');
+    // An earlier attempt to claim this record failed after writing its marker.
+    const marker = path.join(runDir, IN_FLIGHT_RUN_FILES.discarded);
+    fs.writeFileSync(marker, '');
+    fs.utimesSync(marker, new Date(0), new Date(0));
     fs.utimesSync(runDir, new Date(0), new Date(0));
     writeInFlight(inFlight, {
       version: 1,
@@ -214,6 +219,7 @@ describe.skipIf(process.platform === 'win32')('tracked cap run (#1233)', () => {
     expect(launchCount()).toBe(1);
     expect(run.envelope).toMatchObject({ outcome: 'ok' });
     expect(run.diagnostics).toContain('discarded dead in-flight record');
+    expect(run.diagnostics).toContain(runDir);
     expect(listInFlight(inFlight)).toEqual([]);
     const hour = 3600000;
     sweepOrphanRunDirs(inFlight, new Date(Date.now() + 23 * hour));
