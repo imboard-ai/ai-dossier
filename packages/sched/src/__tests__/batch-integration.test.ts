@@ -7073,13 +7073,19 @@ describe('#1310: an evicted member does not stop the survivors, unless its code 
       gitAt(['add', 'shared.txt'], worktree);
       gitAt(['commit', '-m', subject], worktree);
     };
-    const t = evictingBatch('b-1310-rebase', 13200, UNREADABLE, {
-      0: (worktree) => {
-        edit(worktree, lines('3', '5'), 'feat: shared (#13201)');
-        edit(worktree, lines('evicted', '5'), 'feat: third line (#13204)');
-        edit(worktree, lines('evicted', 'kept'), 'feat: fifth line (#13201)');
+    const t = evictingBatch(
+      'b-1310-rebase',
+      13200,
+      UNREADABLE,
+      {
+        0: (worktree) => {
+          edit(worktree, lines('3', '5'), 'feat: shared (#13201)');
+          edit(worktree, lines('evicted', '5'), 'feat: third line (#13204)');
+          edit(worktree, lines('evicted', 'kept'), 'feat: fifth line (#13201)');
+        },
       },
-    });
+      { fixAgent: (wt) => void commitOn(wt, 'unlabelled.txt', 'fix: try again') }
+    );
     t.gate.next = UNREADABLE;
     await t.settle();
     const worktree = t.batch().worktree as string;
@@ -7091,11 +7097,16 @@ describe('#1310: an evicted member does not stop the survivors, unless its code 
       gitAt(['rebase', '-q', 'origin/main'], worktree);
     };
     rebase();
+    // Publish the operator's rewritten history before the engine takes over.
+    gitAt(['push', '--force-with-lease', 'origin', 'HEAD'], worktree);
 
     t.gate.next = GREEN;
     t.resume();
     await t.settle();
     expect(t.batch().blocked_reason).toBeNull();
+    expect(gitAt(['log', '--format=%s', 'origin/main..HEAD'], worktree)).not.toMatch(
+      /try again|Revert|13204/
+    );
     expect(tailMemberLists(t.h, 13200)).toEqual([t.survivors.join(',')]);
   }, 90_000);
 
@@ -7124,6 +7135,7 @@ describe('#1310: an evicted member does not stop the survivors, unless its code 
           fs.writeFileSync(path.join(worktree, 'extra.txt'), 'extra\n');
           gitAt(['add', 'extra.txt'], worktree);
           gitAt(['commit', '--amend', '--no-edit'], worktree);
+          gitAt(['push', '--force-with-lease', 'origin', 'HEAD'], worktree);
         },
       });
       await t.settle();
@@ -7131,15 +7143,43 @@ describe('#1310: an evicted member does not stop the survivors, unless its code 
       expect(batch.status).toBe('awaiting-merge');
       const worktree = batch.worktree as string;
       const branch = batch.branch as string;
-      const tip = gitAt(['rev-parse', branch], worktree).trim();
-      const pushed = gitAt(['ls-remote', 'origin', branch], worktree);
-
-      const own = gitAt(['log', '--format=%H', '--grep=^feat.*13254', '-n1'], worktree).trim();
+      const own = batch.evictions[0].reverted_commits[0];
+      // The exact history exposed to the tail and remote rebase merge.
+      const published = gitAt(['rev-parse', 'HEAD'], worktree).trim();
+      expect(gitAt(['ls-remote', 'origin', branch], worktree).split(/\s/)[0]).toBe(published);
+      const subjects = () =>
+        gitAt(['log', '--reverse', '--format=%s', 'origin/main..HEAD'], worktree)
+          .trim()
+          .split('\n');
+      expect(subjects().map((line) => line.match(/\(#(\d+)\)$/)?.[1])).toEqual(
+        t.survivors.map(String)
+      );
       gitAt(['checkout', '-q', '--detach', 'origin/main'], worktree);
       gitAt(['checkout', own, '--', ...merged], worktree);
       gitAt(['commit', '-m', 'feat: merged on its own (#13254)'], worktree);
       gitAt(['push', '-q', 'origin', 'HEAD:main'], worktree);
       gitAt(['checkout', '-q', branch], worktree);
+      const survivors = subjects();
+      gitAt(['rebase', 'origin/main'], worktree);
+      expect(subjects()).toEqual(survivors);
+      for (const file of merged)
+        expect(gitAt(['show', `HEAD:${file}`], worktree)).toBe(
+          gitAt(['show', `origin/main:${file}`], worktree)
+        );
+      gitAt(['checkout', '--detach', 'origin/main'], worktree);
+      gitAt(['cherry-pick', `${published}~3..${published}`], worktree);
+      expect(subjects()).toEqual(survivors);
+      expect(gitAt(['diff', branch, 'HEAD'], worktree)).toBe('');
+
+      // Reconstruct a legacy PR for the existing conflict-rebase guard.
+      gitAt(['checkout', '-q', branch], worktree);
+      gitAt(['reset', '--hard', published], worktree);
+      gitAt(['cherry-pick', own], worktree);
+      gitAt(['revert', '--no-edit', 'HEAD'], worktree);
+      gitAt(['push', 'origin', branch], worktree);
+      const tip = gitAt(['rev-parse', branch], worktree).trim();
+      const pushed = gitAt(['ls-remote', 'origin', branch], worktree);
+
       fs.writeFileSync(
         path.join(t.h.truthDir, `${batch.pr}.pr.json`),
         JSON.stringify({ state: 'OPEN', mergedAt: null, mergeable: 'CONFLICTING', blocked: false })
@@ -7153,6 +7193,53 @@ describe('#1310: an evicted member does not stop the survivors, unless its code 
     },
     90_000
   );
+
+  it.each([
+    'push',
+    'update-ref',
+  ])('blocks before the tail when survivor %s fails and retries on resume', async (step) => {
+    const t = evictingBatch('b-1322-lease', 13260, UNREADABLE);
+    t.gate.next = UNREADABLE;
+    await t.settle();
+    const wt = t.batch().worktree as string;
+    const before = gitAt(['rev-parse', 'HEAD'], wt);
+    failBatchExec(
+      t.h,
+      (file, args) =>
+        file === 'git' &&
+        args[0] === step &&
+        args[1].startsWith(step === 'push' ? '--force-with-lease' : 'refs/heads/'),
+      1
+    );
+    t.gate.next = GREEN;
+    t.resume();
+    await t.settle();
+    expect(t.batch().blocked_reason).toBe('members-mismatch:unsafe-eviction-replay');
+    expect(gitAt(['rev-parse', 'HEAD'], wt)).toBe(before);
+    expect(tailMemberLists(t.h, 13260)).toEqual([]);
+    t.resume();
+    await t.settle();
+    expect(t.batch().status).toBe('awaiting-merge');
+  }, 90000);
+
+  it('refuses an orphan revert when an earlier rebase skipped the merged original', async () => {
+    const t = evictingBatch('b-1322-orphan', 13270, UNREADABLE);
+    t.gate.next = UNREADABLE;
+    await t.settle();
+    const wt = t.batch().worktree as string;
+    const own = t.batch().evictions[0].reverted_commits[0];
+    gitAt(['checkout', '--detach', 'origin/main'], wt);
+    gitAt(['cherry-pick', own], wt);
+    gitAt(['push', 'origin', 'HEAD:main'], wt);
+    gitAt(['checkout', t.batch().branch as string], wt);
+    gitAt(['rebase', 'origin/main'], wt);
+    gitAt(['push', '--force-with-lease', 'origin', 'HEAD'], wt);
+    t.gate.next = GREEN;
+    t.resume();
+    await t.settle();
+    expect(t.batch().blocked_reason).toBe('members-mismatch:unsafe-eviction-replay');
+    expect(tailMemberLists(t.h, 13270)).toEqual([]);
+  }, 90_000);
 
   it('a branch log that cannot be read refuses instead of looking clean', async () => {
     const t = evictingBatch('b-1310-nolog', 13220, UNREADABLE);
@@ -7232,7 +7319,11 @@ describe('#1310: an evicted member does not stop the survivors, unless its code 
     t.h.config.max_slots = 3;
     // No member branch left on origin: the evicted members requeue full-cycle,
     // which takes the two extra slots.
-    failBatchExec(t.h, (file, args) => file === 'git' && args[0] === 'ls-remote');
+    failBatchExec(
+      t.h,
+      (file, args) =>
+        file === 'git' && args[0] === 'ls-remote' && args.some((arg) => arg.includes('-m'))
+    );
     t.h.store.withLock((state) => ({
       state: patchBatch(state, id, { eviction_groups: [[13172, 13173]] }, new Date()),
       result: undefined,
