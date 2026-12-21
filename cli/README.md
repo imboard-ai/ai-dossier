@@ -1694,7 +1694,9 @@ per running parallel member) and stops unfinished members atomically. `abandon` 
   after 45 s is forced as `stop-timeout`, naming any gate in flight; the `sched service
   install` unit allows 60 s (`TimeoutStopSec`). Each `cap run` gate runs
   in its own process group and is recorded under `~/.dossier/sched/<project>/in-flight/`
-  before the engine waits on it; when the engine dies mid-gate the gate keeps running,
+  before the engine waits on it. Concurrent launchers recheck the record under a short
+  registry lock (Linux `/usr/bin/flock`, otherwise Node SQLite on POSIX). If recording
+  fails, the wrapper stops before it runs the capability. When the engine dies mid-gate the gate keeps running,
   `status` lists it as `Gate in flight: … (STILL RUNNING)`, and the next engine (or
   `sched resume --batch`) waits for it and adopts its verdict instead of launching a
   duplicate, unless HEAD, the uncommitted state, the capability's declaration or the batch

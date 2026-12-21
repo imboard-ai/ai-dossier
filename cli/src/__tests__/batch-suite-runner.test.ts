@@ -544,6 +544,20 @@ describe('gate.batch capability (#777)', () => {
     expect(vi.mocked(spawnSync).mock.calls.map((c) => (c[1] as string[])[2])).toEqual([id]);
   });
 
+  it('does not bypass a registry refusal by falling back to another suite', () => {
+    withManifest(manifest(null));
+    vi.mocked(spawnSync).mockReturnValue(
+      spawnResult({
+        status: null,
+        error: Object.assign(new Error('Gate publication failed'), { code: 'EGATEREGISTRY' }),
+      })
+    );
+    const result = createBatchSuiteRunner(config({ suite_command: 'echo x' }))('/wt', CTX);
+    expect(result).toMatchObject({ ok: false, readable: false });
+    expect(result.detail).toContain('Gate publication failed');
+    expect(spawnSync).toHaveBeenCalledTimes(1);
+  });
+
   it('is also terminal when gate.batch cannot be invoked at all (no ai-dossier on PATH)', () => {
     withManifest(manifest('active'));
     vi.mocked(spawnSync).mockReturnValue(
