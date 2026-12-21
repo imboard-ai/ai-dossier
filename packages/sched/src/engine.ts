@@ -1041,7 +1041,7 @@ function spawnUnit(ctx: TickCtx, state: SchedState, unit: string): SchedState {
  * `takeoverWorktreeRefusal` (registered worktree of THIS repo, under the
  * sanctioned roots, not the main checkout, not held by a batch or another live issue). Journals
  * `work-preserved` / `work-preserve-failed`; a refusal is journaled once per
- * unit and yields `null`. Nothing here ever blocks the respawn.
+ * (unit, reason) and yields `null`. Nothing here ever blocks the respawn.
  */
 function rescueBeforeTakeover(
   deps: EngineDeps,

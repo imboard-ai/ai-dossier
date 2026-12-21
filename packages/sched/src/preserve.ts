@@ -486,12 +486,16 @@ export function preservedWorkInstruction(work: PreservedWork): string {
 
 /** True when `worktree` is registered in `repoDir`'s `git worktree list` — a path taken from an issue comment is never acted on otherwise. */
 export function isRegisteredWorktree(exec: ExecFn, repoDir: string, worktree: string): boolean {
-  if (!path.isAbsolute(worktree) || worktree.includes('\0')) return false;
-  const list = exec('git', ['worktree', 'list', '--porcelain'], repoDir);
-  if (list === null) return false;
-  return list
-    .split('\n')
-    .some((l) => l.startsWith('worktree ') && l.slice('worktree '.length) === worktree);
+  return registeredCheckout(exec, repoDir, worktree) !== undefined;
+}
+
+/** Read the branch and registered path from the same NUL-delimited Git record. */
+function registeredCheckout(exec: ExecFn, repoDir: string, worktree: string): string[] | undefined {
+  if (!path.isAbsolute(worktree) || worktree.includes('\0')) return undefined;
+  return exec('git', ['worktree', 'list', '--porcelain', '-z'], repoDir)
+    ?.split('\0\0')
+    .map((row) => row.split('\0'))
+    .find((fields) => fields[0] === `worktree ${worktree}`);
 }
 
 /**
@@ -517,7 +521,12 @@ export function liveIssueClaimRefusal(
       issues.add(entry.issue);
   }
   for (const issue of issues) {
-    const info = truth.setupInfo(issue);
+    let info: ReturnType<GroundTruth['setupInfo']>;
+    try {
+      info = truth.setupInfo(issue);
+    } catch {
+      return `unverifiable claim: issue:${issue}`;
+    }
     if (info === null) continue;
     const actual = info && realpath(info.worktree);
     if (!actual) return `unverifiable claim: issue:${issue}`;
@@ -562,7 +571,8 @@ export function takeoverWorktreeRefusal(
   }
 ): string | null {
   const { repoDir, worktree } = opts;
-  if (!isRegisteredWorktree(exec, repoDir, worktree)) return 'not-a-registered-worktree';
+  const checkout = registeredCheckout(exec, repoDir, worktree);
+  if (!checkout) return 'not-a-registered-worktree';
   const real = realpath(worktree);
   if (real === null) return 'worktree-missing';
   const top = exec('git', ['rev-parse', '--show-toplevel'], repoDir);
@@ -579,18 +589,19 @@ export function takeoverWorktreeRefusal(
     (c) => c.owner !== opts.unit && realpath(c.path) === real
   );
   if (claim) return `claimed-by-${claim.owner}`;
-  // Legacy callers without a trusted reader cannot clear a competing slot.
-  try {
-    return liveIssueClaimRefusal(
-      opts.state,
-      opts.truth ?? { setupInfo: () => undefined },
-      real,
-      opts.unit,
-      opts.branch
-    );
-  } catch {
-    return 'unverifiable live issue claims';
-  }
+  const prefix = 'branch refs/heads/';
+  const branch = checkout.find((field) => field.startsWith(prefix))?.slice(prefix.length);
+  if (!branch) return 'unverifiable checkout branch';
+  // A stale requester milestone cannot override Git's current checkout.
+  const competing = liveIssueClaimRefusal(
+    opts.state,
+    opts.truth ?? { setupInfo: () => undefined },
+    real,
+    opts.unit,
+    branch
+  );
+  if (competing) return competing;
+  return opts.branch && opts.branch !== branch ? 'checkout branch mismatch' : null;
 }
 
 /**

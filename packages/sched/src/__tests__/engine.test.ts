@@ -3345,7 +3345,7 @@ describe('zombie-run fencing on redispatch (#504)', () => {
     fs.symlinkSync(worktree, alias, 'junction');
     h.setupInfos.set(504, { worktree, poolClaimed: false, branch: 'f/wt-504' });
     h.setupInfos.set(505, { worktree: alias, poolClaimed: false, branch: 'f/505' });
-    const real = createExecFn(30000);
+    const real = createExecFn(30_000);
     const calls: string[] = [];
     h.deps.rescueExec = (file, args, cwd) => {
       calls.push(args.join(' '));
@@ -3358,12 +3358,18 @@ describe('zombie-run fencing on redispatch (#504)', () => {
     h.enqueue([{ issue: 505, mode: 'full', tier: 'mechanical' }]);
     h.tick();
     expect(h.state().slots.some((slot) => slot.unit === 'issue:505')).toBe(true);
+    let probes = 0;
+    const lookup = h.deps.groundTruth.setupInfo;
+    h.deps.groundTruth.setupInfo = (issue) => {
+      if (issue === 505 && h.state().paused) probes++;
+      return lookup(issue);
+    };
     const retry = () => {
       h.store.withLock((state) => ({ state: setPaused(state, false), result: null }));
       h.tick();
     };
     for (let i = 0; i < 3; i++) retry();
-    expect(calls.filter((c) => c.startsWith('worktree list'))).toHaveLength(3);
+    expect(probes).toBe(3);
     const failures = () =>
       h
         .events()
@@ -3377,6 +3383,28 @@ describe('zombie-run fencing on redispatch (#504)', () => {
       expect.stringContaining('unverifiable claim: issue:505'),
     ]);
     expect(calls.filter((c) => /commit-tree|push|update-ref/.test(c))).toEqual([]);
+  });
+
+  it('#976: Git identifies the competing branch even if setup is absent and the requester claims a different branch', () => {
+    const h = stalling();
+    const { worktree } = realTakeoverRepo(h, 'wt-505');
+    h.setupInfos.set(504, { worktree, poolClaimed: false, branch: 'f/504' });
+    fs.appendFileSync(path.join(worktree, 'README'), 'private changes');
+    h.deps.rescueExec = createExecFn(30_000);
+    h.advance(HOUR + 1000);
+    h.enqueue([{ issue: 505, mode: 'full', tier: 'mechanical' }]);
+    h.tick();
+    h.store.withLock((state) => {
+      const slot = state.slots.find((s) => s.unit === 'issue:505');
+      if (!slot) throw new Error('missing competing slot');
+      slot.branch = 'f/wt-505';
+      return { state, result: null };
+    });
+    h.tick();
+    expect(h.events().find((e) => e.event === 'work-preserve-failed')?.detail).toContain(
+      'claimed-by-issue:505'
+    );
+    expect(h.events().some((e) => e.event === 'work-preserved')).toBe(false);
   });
 
   it('#945: rescue refs are pruned daily, outside the lock — baseline on the first tick, then once per 24h', () => {
