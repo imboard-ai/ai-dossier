@@ -53,7 +53,7 @@ const IDENTITY_PARTS: Record<keyof GateIdentity, GateIdentityPart> = {
  * The first part on which `current` does not match what was `recorded`, or null.
  *
  * A part that could not be established, then (`null`) or now, never matches.
- * Without `strict` (adoption), a part the record does not carry at all is not
+ * Without `strict` (legacy comparison only), a part the record does not carry at all is not
  * compared: an in-flight record from an engine before #1303 has only HEAD.
  */
 export function gateIdentityMismatch(

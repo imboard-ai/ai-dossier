@@ -145,6 +145,7 @@ export {
   type EngineDeps,
   type RunLoopOptions,
   recordTickFailure,
+  recoveryAttempts,
   runLoop,
   type TickResult,
   tick,

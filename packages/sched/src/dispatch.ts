@@ -24,6 +24,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SCHED_DISPATCH_EVENT } from '@ai-dossier/core';
@@ -1258,6 +1259,7 @@ export interface SpawnDeps {
    * process cannot be spawned (missing binary, unwritable log dir).
    */
   spawn(cmd: string[], prompt: string, logFile: string): number;
+  prepareLog?: (logFile: string) => number;
   /**
    * Signal a pid; returns false when it was already dead (or not ours).
    * `expectedStart` (the persisted `/proc` start-time) enables the pid-reuse
@@ -1542,6 +1544,7 @@ export function createSpawnDeps(cwd?: string): SpawnDeps {
     Number.isInteger(pid) && pid > 1 && pid !== process.pid;
 
   return {
+    prepareLog: prepareDispatchLog,
     spawn(cmd: string[], prompt: string, logFile: string): number {
       fs.mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 });
       // Append, not truncate: `logFile` is per-UNIT (dispatchLogPath), so a
@@ -1677,4 +1680,22 @@ export function createSpawnDeps(cwd?: string): SpawnDeps {
     },
     hasUnreapedChildren: () => children.size > 0,
   };
+}
+
+export function prepareDispatchLog(logFile: string): number {
+  // Retain history but detach the new reader from any surviving writer's
+  // open descriptor. Take the offset from the isolated copy.
+  if (fileSizeOrZero(logFile) > 8 * 1024 * 1024) {
+    // Preserve large histories without copying unbounded data under lock.
+    fs.renameSync(logFile, `${logFile}.${randomUUID()}.archive`);
+  } else if (fs.existsSync(logFile)) {
+    const tmp = `${logFile}.${randomUUID()}`;
+    try {
+      fs.copyFileSync(logFile, tmp, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+      fs.renameSync(tmp, logFile);
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
+  }
+  return fileSizeOrZero(logFile);
 }

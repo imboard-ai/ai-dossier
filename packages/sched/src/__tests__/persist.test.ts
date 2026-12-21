@@ -70,6 +70,17 @@ describe('SchedStore', () => {
     expect(store.load()).toEqual(state);
   });
 
+  it('#1390 accepts 1.30.0 state and writes the new retry schema', () => {
+    const store = new SchedStore(dir);
+    store.save(createEmptyState());
+    const prior = store.load();
+    fs.writeFileSync(store.statePath, JSON.stringify({ ...prior, schema_version: '1.30.0' }));
+    store.save(store.load());
+    expect(JSON.parse(fs.readFileSync(store.statePath, 'utf8')).schema_version).toBe(
+      SCHEMA_VERSION
+    );
+  });
+
   it('a crash between writes never corrupts state (interrupted-write simulation)', () => {
     const store = new SchedStore(dir);
     const good = enqueueEntries(createEmptyState(), [{ issue: 1 }], NOW);

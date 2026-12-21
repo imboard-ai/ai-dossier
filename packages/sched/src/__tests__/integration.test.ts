@@ -192,7 +192,7 @@ describe('integration: dispatch → exit → verify against fake milestones', ()
     // the stalled agent really died from the engine's SIGTERM
     expect(await waitUntilDead(h.spawnDeps, firstPid, 5000)).toBe(true);
     const state = h.state();
-    expect(state.entries[0].tier).toBe('strong');
+    expect(state.entries[0].tier).toBe('mid');
     const secondPid = state.slots[0].pid as number;
     expect(h.spawnDeps.isAlive(secondPid)).toBe(true);
     procsToKill.push(secondPid);

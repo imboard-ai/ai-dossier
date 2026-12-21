@@ -963,7 +963,7 @@ export interface SlotEntry {
    * The phase of the LATEST POSTED milestone — the phase that just
    * COMPLETED, not the one in flight, since it only advances when a
    * milestone lands (see `role`'s doc below for the report-agent case). For
-   * the CURRENTLY RUNNING phase, use the milestone's `next=` key instead
+   * the CURRENTLY RUNNING phase, use the verified resume phase or the milestone's `next=` key
    * (`stallTimeoutForPhase`, #495) — reading `phase` directly for that
    * purpose applies a phase's stall allowance one phase too late.
    */
@@ -979,14 +979,22 @@ export interface SlotEntry {
    * backfill it on load (see `validateState`).
    */
   role: SlotRole;
-  /** Last progress signal (new milestone or pushed commit) — stall-timer anchor. */
+  /** Last progress signal (milestone, push or qualifying tool event) — stall-timer anchor. */
   last_progress_at: string | null;
   /** Working branch of the unit, captured from the setup milestone's `branch=` key. */
   branch: string | null;
   /** Last seen head sha of `branch` on origin — the "new pushed commit" stall signal. */
   last_head: string | null;
-  /** Recovery attempts for the current unit (stall ladder, cap 2 — RFC-0001 §C.1). */
+  /** Capability escalations. Combined with process_retries, capped at two. */
   recoveries: number;
+  /** Same-tier process retries share the cap but never advance the model ladder. */
+  process_retries?: number;
+  /** Persisted before signalling a stalled agent, cleared on replacement. */
+  stall_pending?: boolean | 'recorded';
+  /** Retry number used to announce the current fence, even for an exempt defer. */
+  fence_attempt?: number;
+  /** Dispatch-local tool high-water marks retained across log truncation. */
+  work_counts?: [string, number][];
   /**
    * Runstate generation the agent in this slot owns (#504). 0 for a first dispatch —
    * the generation of a run that was never fenced — and the generation the fence
@@ -1191,8 +1199,8 @@ export interface SchedState {
 export interface SchedConfig {
   max_slots: number;
   /**
-   * Stall timeout in ms — no new milestone AND no new pushed commit for this
-   * long → redispatch stronger (default 30 min). Applies to any phase with
+   * Stall timeout in ms — no milestone, push or qualifying tool progress for this
+   * long → retry at the same tier (default 30 min). Applies to any phase with
    * no per-phase allowance; a phase with a built-in `DEFAULT_PHASE_STALL_TIMEOUT_MS`
    * entry (`implement`, 90 min) uses `max(built-in, this value)` — raising
    * this floor never silently shortens it — while an explicit
@@ -1329,8 +1337,8 @@ export interface DispatchConfig {
    * phase (one of `PHASES`/`BATCH_PHASES` below — an unrecognized key is
    * rejected at config-load time, never silently ignored) — falls back to
    * `stall_timeout_ms` (or its own built-in default, for `implement`) for
-   * any phase not listed. Selected by the CURRENTLY RUNNING phase — the last
-   * milestone's `next=` — not the last COMPLETED phase, since a long
+   * any phase not listed. Selected by the CURRENTLY RUNNING phase — verified resume or
+   * the last milestone's `next=` — not the last COMPLETED phase, since a long
    * phase's progress signals go quiet for its entire duration (#495).
    */
   phase_stall_timeout_ms?: Record<string, number>;
@@ -1628,8 +1636,9 @@ export const JOURNAL_DEDUP_REANNOUNCE_TICKS = 20;
  * `null`/`null` backfilled on load.
  * 1.30.0 (#637): `QueueEntry` gains `ground_truth_unreachable_condition` —
  * the streak's stable condition key; `null` backfilled on load.
+ * 1.31.0 (#1390): preserve the same-tier retry budget across restarts.
  */
-export const SCHEMA_VERSION = '1.30.0' as const;
+export const SCHEMA_VERSION = '1.31.0' as const;
 
 /** Schema versions `validateState` accepts on load (migrated to SCHEMA_VERSION on save). */
 export const LEGACY_SCHEMA_VERSIONS: readonly string[] = [
@@ -1663,6 +1672,7 @@ export const LEGACY_SCHEMA_VERSIONS: readonly string[] = [
   '1.27.0',
   '1.28.0',
   '1.29.0',
+  '1.30.0',
 ];
 
 export const CONFIG_SCHEMA_VERSION = '1.9.0' as const;
@@ -2149,6 +2159,11 @@ export type SlotReleaseReason =
 export interface JournalEvent extends Partial<GateIdentity> {
   ts: string;
   event: JournalEventName;
+  active_phase?: string | null;
+  stall_timeout_ms?: number;
+  last_progress_at?: string;
+  tier_decision?: 'same-tier' | 'escalate' | 'stop';
+  recovery_reason?: string;
   /** Unit the event concerns (`issue:<n>` / `batch:<id>`; parallel member events use `batch:<id>` plus `issue`), when applicable. */
   unit?: string;
   slot?: number;

@@ -217,8 +217,8 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     ],
   ])('a pass during which %s changed vouches for neither state', (_l, script, reason, field) => {
     fs.writeFileSync(path.join(root, 'during'), `${script}\n`);
-    run();
-    expect(last('gate-finished')).toMatchObject({ outcome: 'ok', [field]: null });
+    expect(run().outcome).toBe('automation-broken');
+    expect(last('gate-finished')).toMatchObject({ outcome: 'no-verdict', [field]: null });
     expect(last('gate-finished')?.detail).toContain(reason);
     fs.rmSync(path.join(root, 'during'));
     run();
@@ -283,7 +283,7 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     });
     run();
     expect(launches()).toBe(2);
-    expect(last('gate-launched')?.detail).toContain('tree-unknown');
+    expect(last('gate-launched')?.detail).toContain('not-ok');
   });
 
   const statusFile = (record: { run_dir: string }) =>
@@ -383,12 +383,25 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     expect(last('gate-discarded')?.reason).toBe('tree-unknown');
   });
 
-  it('still adopts a record from an older engine, which carries only HEAD', () => {
+  it.each([
+    '141',
+    '0truncated',
+  ])('#1390 ignores a green envelope with wrapper status %s', (status) => {
+    const record = orphan(true);
+    fs.writeFileSync(statusFile(record), status);
+    expect(run().outcome).toBe('automation-broken');
+    expect(launches()).toBe(1);
+    expect(last('gate-finished')?.outcome).toBe('no-verdict');
+    expect(run().outcome).toBe('ok');
+    expect(launches()).toBe(2);
+  });
+
+  it('rechecks a legacy HEAD-only result that cannot attest the tested tree', () => {
     const { tree: _t, capability_hash: _c, context_hash: _x, ...older } = orphan(true);
     writeInFlight(inFlight, older);
     run();
-    expect(launches()).toBe(1);
-    expect(last('gate-adopted')?.reason).toBe('finished');
+    expect(launches()).toBe(2);
+    expect(last('gate-discarded')?.reason).toBe('tree-unknown');
   });
 
   it('discards a finished gate that ran with other batch variables', () => {
@@ -529,14 +542,14 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
       expect(launches()).toBe(2);
     });
 
-    it('a record from an older engine, which carries only HEAD, is adopted once too', () => {
+    it('a legacy HEAD-only record cannot vouch for a hung launcher’s tree', () => {
       setOutcome('task-failed');
       const { tree: _t, capability_hash: _c, context_hash: _x, ...older } = hungOrphan();
       writeInFlight(inFlight, older);
       run();
-      expect(last('gate-adopted')?.reason).toBe('finished');
+      expect(last('gate-discarded')?.reason).toBe('tree-unknown');
       run();
-      expect(launches()).toBe(2);
+      expect(launches()).toBe(3);
     });
 
     it('a discarded one keeps its run directory for the launcher', () => {

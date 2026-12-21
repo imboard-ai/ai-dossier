@@ -346,11 +346,8 @@ function collect(
   }
   let code: number | null = null;
   try {
-    const parsed = Number.parseInt(
-      fs.readFileSync(path.join(dir, IN_FLIGHT_RUN_FILES.status), 'utf-8').trim(),
-      10
-    );
-    code = Number.isInteger(parsed) ? parsed : null;
+    const raw = fs.readFileSync(path.join(dir, IN_FLIGHT_RUN_FILES.status), 'utf-8').trim();
+    code = /^(0|[1-9]\d{0,2})$/.test(raw) && Number(raw) <= 255 ? Number(raw) : null;
   } catch {
     code = null;
   }
@@ -407,8 +404,17 @@ function trackedResult(
   }
 ): TrackedCapRun {
   const { timedOut, notes, release, after } = run;
+  const spawned = collect(record, timedOut, opts.maxBuffer, notes);
+  const context_hash = record.context_hash ?? null;
+  const change = gateIdentityMismatch(record, { ...after, context_hash }, { strict: true });
+  // A wrapper can write a plausible ok envelope before losing its pipe.
+  // Never let an unverified tree produce even a one-shot success verdict.
+  if (spawned.status === 0 && change !== null) {
+    notes.push(`invalidated gate success: ${change}`);
+    spawned.status = null;
+  }
   return {
-    spawned: collect(record, timedOut, opts.maxBuffer, notes),
+    spawned,
     envelopeFile: path.join(record.run_dir, IN_FLIGHT_RUN_FILES.envelope),
     notes,
     settle: (verdict) => {
@@ -416,8 +422,6 @@ function trackedResult(
         journalTimeout(opts.gate, record);
         return;
       }
-      const context_hash = record.context_hash ?? null;
-      const change = gateIdentityMismatch(record, { ...after, context_hash }, { strict: false });
       const cause = after.treeUnknown !== undefined ? ` (${after.treeUnknown})` : '';
       const details = [
         verdict.detail,
@@ -590,7 +594,7 @@ function adoptLive(
   });
   // Read after the wait, which can be long.
   const after = currentIdentity(capability, worktree, opts.gate);
-  const mismatch = gateIdentityMismatch(existing, after, { strict: false });
+  const mismatch = gateIdentityMismatch(existing, after, { strict: true });
   // A killed gate may leave a half-written tree behind; its timeout vouches for nothing anyway.
   if (mismatch === null || (timedOut && mismatch.startsWith('tree-'))) {
     return trackedResult(existing, opts, {
@@ -636,7 +640,7 @@ function adoptExisting(
   const unusable = !finished
     ? 'dead'
     : gateResultFresh(existing.started_at)
-      ? gateIdentityMismatch(existing, current, { strict: false })
+      ? gateIdentityMismatch(existing, current, { strict: true })
       : 'expired';
   if (unusable !== null) {
     discardExisting(existing, unusable, current, opts, notes);

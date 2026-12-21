@@ -1,3 +1,4 @@
+import { MAX_CALL_ID, MAX_CALLS } from './stall-progress';
 /**
  * Pure state machines for the scheduler core — RFC-0001 §D as explicit typed
  * transitions. Every function here is pure: it takes a state and returns a new
@@ -1062,6 +1063,39 @@ export function validateState(data: unknown): SchedState {
     ) {
       throw new Error(`Slot ${slot.id}: last_head must be a string or null`);
     }
+    if (
+      slot.fence_attempt !== undefined &&
+      (!Number.isSafeInteger(slot.fence_attempt) || slot.fence_attempt < 1)
+    )
+      throw new Error('Invalid fence_attempt');
+    if (
+      slot.stall_pending !== undefined &&
+      slot.stall_pending !== 'recorded' &&
+      typeof slot.stall_pending !== 'boolean'
+    )
+      throw new Error('Invalid stall_pending');
+    if (
+      slot.work_counts !== undefined &&
+      (!Array.isArray(slot.work_counts) ||
+        slot.work_counts.length > MAX_CALLS ||
+        slot.work_counts.some(
+          (pair) =>
+            !Array.isArray(pair) ||
+            pair.length !== 2 ||
+            typeof pair[0] !== 'string' ||
+            pair[0].length > MAX_CALL_ID ||
+            !Number.isSafeInteger(pair[1]) ||
+            pair[1] < 1
+        ))
+    ) {
+      throw new Error(`Slot ${slot.id}: invalid work_counts`);
+    }
+    if (
+      slot.process_retries !== undefined &&
+      (!Number.isSafeInteger(slot.process_retries) || slot.process_retries < 0)
+    ) {
+      throw new Error(`Slot ${slot.id}: process_retries must be a non-negative integer`);
+    }
     if (!Number.isInteger(slot.recoveries) || slot.recoveries < 0) {
       throw new Error(`Slot ${slot.id}: recoveries must be a non-negative integer`);
     }
@@ -1573,6 +1607,9 @@ export const CLEARED_SLOT_FIELDS = {
   // #524: a released slot holds no dispatch — its next spawn stamps these fresh.
   spawned_at: null,
   log_offset_at_spawn: null,
+  work_counts: undefined,
+  stall_pending: undefined,
+  fence_attempt: undefined,
   // #610: a released slot owns no dispatch to have journalled a stale
   // milestone for.
   stale_milestone_ignored_for: null,
@@ -1604,7 +1641,7 @@ export function transitionSlot(
   }
   const slots = [...state.slots];
   const clearing = to === 'idle' ? CLEARED_SLOT_FIELDS : {};
-  const resetting = to === 'idle' ? { recoveries: 0 } : {};
+  const resetting = to === 'idle' ? { recoveries: 0, process_retries: 0 } : {};
   slots[idx] = transition(
     'slot',
     (from) => allowedSlotTransitions(from as SlotStatus),

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnCapRun } from '../cap-envelope';
 import { launchTrackedCapRun, withResumeHints } from '../cap-run-tracked';
 import { sleepSync } from '../engine-stop-control';
+import { readGateIdentity } from '../gate-identity';
 
 /**
  * #1233: the engine's tracked `cap run` launcher, against a fake `ai-dossier`
@@ -47,6 +48,13 @@ describe.skipIf(process.platform === 'win32')('tracked cap run (#1233)', () => {
     fs.mkdirSync(worktree);
     fs.mkdirSync(binDir);
     execFileSync('git', ['init', '-q'], { cwd: worktree });
+    const automation = path.join(worktree, '.dossier', 'automation');
+    fs.mkdirSync(automation, { recursive: true });
+    fs.writeFileSync(
+      path.join(automation, 'manifest.yaml'),
+      'version: 1\ncapabilities:\n  gate.batch:\n    command: make test\n    lifecycle: active\n'
+    );
+    execFileSync('git', ['add', '.dossier'], { cwd: worktree });
     execFileSync(
       'git',
       ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x'],
@@ -116,6 +124,8 @@ describe.skipIf(process.platform === 'win32')('tracked cap run (#1233)', () => {
     const launched = launchTrackedCapRun('gate.batch', path.resolve(worktree), {
       timeoutMs: 30_000,
       inFlightDir: inFlight,
+      ...readGateIdentity('gate.batch', worktree),
+      context_hash: 'none',
       head: revision,
     });
     if ('error' in launched) throw launched.error;
