@@ -1,0 +1,76 @@
+---
+import Base from '../layouts/Base.astro';
+const repo = 'https://github.com/imboard-ai/ai-dossier';
+---
+<Base title="AI-DLC walkthrough · From one skill to a fleet cycle" description="Follow a real fleet cycle from GitHub issues to deployed pages. Learn how to isolate work, supervise agents and check what users actually receive.">
+  <p>AI-assisted development life cycle (AI-DLC)</p>
+  <h1>How to supervise a fleet cycle</h1>
+  <p>
+    A fleet cycle groups issues by dependency and assigns each to an agent.
+    In <a href={repo + '/issues/1363'}>our adoption project</a>, a broken link,
+    a verification demo and a case study could ship independently. The setup guide
+    needed both the fixed links and the tested demo. That determined the order.
+  </p>
+  <p>
+    Start smaller if you are new to Dossier.
+    <a href="/docs/how-to/verify-signed-skill/">Try a signed skill</a> without launching an agent,
+    then <a href="/docs/how-to/share-claude-code-skill-with-codex/">share it across agents</a> using a registry example.
+  </p>
+
+  <h2>Before authorizing work</h2>
+  <ul>
+    <li>Use a repository you control, Git, an authenticated GitHub CLI, the project's build tools
+      and a configured coding agent that can start child sessions. Check a child can run the
+      build tools in an isolated worktree. This example used Codex and Dossier CLI 0.110.0.</li>
+    <li>Review the signed workflow and its child workflows. Confirm signer keys independently.
+      Limit access to the project. A fleet may push branches, post comments, open and merge
+      pull requests and trigger deployments. Keep production credentials out of worktrees.</li>
+    <li>Set a spending limit with your provider. Each worker and reviewer consumes model quota.
+      Parallel jobs also use CI minutes, disk space and preview deployments. Start with one worker
+      if capacity is uncertain.</li>
+    <li>Agree on a stop condition. If a test fails or a worker stalls, pause dependent work.
+      Inspect its latest issue comment, branch and CI log before resuming the same task.
+      Preserve uncommitted changes. After a bad merge, follow the project's revert and rollback procedure.</li>
+  </ul>
+
+  <h2>Preview the workflow</h2>
+  <p>From a terminal, check the pinned workflow and proposed executor. This preview does
+    not dispatch workers or test repository permissions. Stop if the version is unavailable
+    or verification fails.</p>
+  <pre tabindex="0"><code>ai-dossier run imboard-ai/git/fleet-cycle@1.15.0 --dry-run --llm codex</code></pre>
+  <p>To prepare a live run, review both trigger skills and check for local edits before
+    <a href="/docs/how-to/codex-skills/">installing them for Codex</a>.</p>
+  <pre tabindex="0"><code>ai-dossier install-skill imboard-ai/skills/fleet-cycle-skill --for codex
+ai-dossier install-skill imboard-ai/skills/full-cycle-issue-skill --for codex</code></pre>
+  <p>Open a fresh session and check both skills appear in the $ menu.
+    The triggers pull current workflows, so the preview pin does not lock execution.
+    Require the agent to stop for renewed review if the fetched version or checksum changes.</p>
+  <p>This project's request was equivalent to <code>fleet cycle 1364,1366,1367 prod_data_access=none</code>.
+    It can start work immediately. The numbers are historical. Substitute authorized open issues
+    from your repository. Keep production access disabled for every child.</p>
+
+  <h2>Follow the work through delivery</h2>
+  <ol>
+    <li><strong>Choose the first wave.</strong> Reserve the README and homepage for #1364.
+      Give #1366 the demo and #1367 the case study. Each agent starts from the same
+      main commit in a separate Git worktree with its own branch and dependencies.</li>
+    <li><strong>Supervise the workers.</strong> Compare posted milestones with pushed commits
+      and CI status. For <a href={repo + '/pull/1372'}>the onboarding PR</a>, the new tests
+      passed alone but failed under the repository runner. Switching to Vitest and rerunning
+      the suite earned a green check.</li>
+    <li><strong>Gate the next wave.</strong> Check independent review and CI on the latest commit.
+      Confirm the merge on GitHub. Start <a href={repo + '/pull/1374'}>the setup guide</a>
+      from updated main, then build <a href={repo + '/pull/1376'}>the sharing guide</a> on its tested commands.</li>
+    <li><strong>Check delivery.</strong> No stable CLI release was needed for these pages.
+      For a package change, compare the intended version with the published tag and test a clean install.
+      For the site, inspect the preview and then the public URL. Check the registry buttons
+      use the displayed version and repeat the demo in a clean profile.</li>
+  </ol>
+  <p>
+    This is <a href="/docs/explanation/model-driven-orchestration/">model-driven orchestration</a>.
+    The agent chooses tools and retries within each skill. A deterministic scheduler can
+    control when work starts and how many slots it occupies.
+    <a href="/ai-dlc-case-study/">See the 14-issue case study</a> for a separate example
+    where an independent check caught a regression despite 49 passing tests.
+  </p>
+</Base>

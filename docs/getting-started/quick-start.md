@@ -1,5 +1,9 @@
 # Quick Start
 
+[Try a signed skill](../how-to/verify-signed-skill.md) without running an agent.
+Then [share a skill with Codex](../how-to/share-claude-code-skill-with-codex.md) or explore how teams supervise parallel work.
+[See the 14-issue case study](https://ai-dossier.dev/ai-dlc-case-study/) and [walk through a fleet cycle](https://ai-dossier.dev/ai-dlc/).
+
 Run your first dossier in **under 5 minutes**.
 
 A dossier is an agent skill with a version and a signature (a `.ds.md` file), so everyone installs the same thing and can verify who wrote it and that it wasn't changed. You don't have to teach your AI "what a dossier is"; modern agents already understand skills. You just point them at one.

@@ -46,6 +46,9 @@ Do not infer unique people, abandonment or conversion rates from the differences
    `npx vitest run scripts/adoption-funnel.test.mjs` after installing dependencies.
    To disable, stop tallying and remove the secret. Existing public comments remain.
 
-When #1369 changes the page flow, recheck each route on the built site and
-production separately. Verify where the demo starts and which copy buttons
-actually copy its block before comparing weeks across that change.
+For the #1369 flow, follow “Try a signed skill” from the README or homepage,
+or the verification link from registry details or a guide. Keep the original
+entry even after a redirect. The ai-dossier.dev walkthrough has no demo copy button, so
+record copies as null there. On other renderers, count observed demo copy clicks. Installer and registry command clicks do not count.
+The start is still the participant beginning the demo block. Recheck these
+paths on the built site and production after navigation changes.
