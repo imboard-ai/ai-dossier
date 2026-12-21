@@ -2348,6 +2348,7 @@ function spawnTailAgent(
   // #887: read outside the store lock (a cache miss runs `gh api`).
   const mechanism = deps.groundTruth.mergeMechanism?.();
   const pending = findBatch(before, batchId);
+  if (!pending || !['reviewing', 'shipping', 'validating'].includes(pending.status)) return;
   // #945/#940: a RESPAWN (the previous tail exited unverified) never lands on
   // work it cannot see — preserve first, outside the store lock.
   let resumeNote: string | null = null;
@@ -2380,7 +2381,8 @@ function spawnTailAgent(
       }
       resumeNote = guard.instruction;
     }
-    const branchCheck = checkBranchMembers(deps, pending);
+    const branchCheck = checkBranchMembers(deps, pending, now);
+    if (findBatch(deps.store.load(), batchId)?.status !== pending.status) return;
     if (branchCheck.refusal !== null) {
       blockBatchForOperator(
         deps,
@@ -2403,6 +2405,7 @@ function spawnTailAgent(
       });
       return releaseSlot(state, batchId, now);
     }
+    if (!pending || batch.status !== pending.status) return releaseSlot(state, batchId, now);
     const landed = validatedMembersOf(state, batch);
     const lateRefusal = tailDispatchRefusal(state, batch);
     if (lateRefusal !== null) {
@@ -2734,6 +2737,144 @@ function followRebasedReverts(
   return linked;
 }
 
+/**
+ * A rebase merge can skip an independently landed commit but still replay its
+ * revert (#1322). Strip the pair before handing the branch to anyone who can
+ * rebase it. Never change the validated tree or replay in the live checkout.
+ */
+function stripEvictions(
+  deps: BatchDispatchDeps,
+  batch: BatchEntry,
+  boundary: readonly BoundaryCommit[]
+): boolean {
+  const { worktree, branch } = batch;
+  if (
+    !worktree ||
+    !branch ||
+    !SAFE_REF_RE.test(branch) ||
+    !branch.startsWith(`batch/${batch.id}-`) ||
+    branch === batch.base_branch
+  )
+    return false;
+  const log = branchLog(deps, batch, REVERT_LOG_FORMAT);
+  if (log === null) return false;
+  const raw = parseReverts(log);
+  const reverts = followRebasedReverts(deps, batch, boundary, raw);
+  const drop = new Set<string>();
+  const removed = new Set(batch.evictions.map((e) => e.issue));
+  const recorded = new Set(batch.evictions.flatMap((e) => e.reverted_commits ?? []));
+  // Rebase may have rewritten a trailerless fix and kept the old object
+  // name in its revert. Refuse an orphan rather than ship a deletion.
+  const shas = new Set(boundary.map((c) => c.sha));
+  for (const [sha, targets] of raw) {
+    const linked = reverts.get(sha);
+    if (!linked || linked.length !== 1 || !shas.has(linked[0])) return false;
+    if (targets.some((target) => recorded.has(target))) drop.add(linked[0]);
+  }
+  for (const c of boundary) {
+    if ((c.issue !== null && removed.has(c.issue)) || recorded.has(c.sha)) drop.add(c.sha);
+    if (reverts.get(c.sha)?.some((target) => drop.has(target))) drop.add(c.sha);
+  }
+  if (!drop.size) return true;
+  const git = (...args: string[]) => deps.exec('git', args, worktree)?.trim();
+  const ref = `refs/heads/${branch}`;
+  const tip = boundary.at(-1)?.sha;
+  if (
+    !tip ||
+    git('symbolic-ref', 'HEAD') !== ref ||
+    git('rev-parse', 'HEAD') !== tip ||
+    git('status', '--porcelain') !== ''
+  )
+    return false;
+  const remote = git('ls-remote', 'origin', ref)?.split(/\s+/)[0];
+  const intent = `refs/sched-survivors/${branch}/${tip}`;
+  const tree = git('rev-parse', `${tip}^{tree}`);
+  if (!tree) return false;
+  const eligible = () => {
+    const state = deps.store.load();
+    const current = findBatch(state, batch.id);
+    return (
+      current?.status === batch.status &&
+      current.branch === branch &&
+      current.worktree === worktree &&
+      !slotFor(state, batch.id) &&
+      tailDispatchRefusal(state, current) === null &&
+      git('symbolic-ref', 'HEAD') === ref &&
+      git('rev-parse', 'HEAD') === tip
+    );
+  };
+  const finish = (head: string) => {
+    if (git('update-ref', ref, head, tip) === undefined) return false;
+    git('update-ref', '-d', intent, head);
+    return true;
+  };
+  // A crash between publishing and moving the local branch leaves our exact
+  // intended head on origin. Finish just that CAS; never adopt a foreign tip.
+  if (remote && GIT_OID_RE.test(remote) && git('rev-parse', '--verify', intent) === remote) {
+    return eligible() && git('rev-parse', `${remote}^{tree}`) === tree && finish(remote);
+  }
+  if (
+    remote === undefined ||
+    (remote !== '' &&
+      (!GIT_OID_RE.test(remote) || git('merge-base', '--is-ancestor', remote, tip) === undefined))
+  )
+    return false;
+  const base = git('merge-base', tip, `origin/${batch.base_branch}`);
+  if (
+    !base ||
+    !GIT_OID_RE.test(base) ||
+    git('rev-list', '--reverse', `${base}..${tip}`) !== boundary.map((c) => c.sha).join('\n') ||
+    git('rev-list', '--merges', `${base}..${tip}`) !== ''
+  )
+    return false;
+  const keep = boundary.filter((c) => !drop.has(c.sha));
+  if (!keep.length) return false;
+  let scratch: string | undefined;
+  try {
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-survivors-'));
+    if (git('worktree', 'add', '--detach', scratch, base) === undefined) return false;
+    // A surviving member may have a later repair. Fold it into that
+    // member's original commit, keeping the author and (#N) subject.
+    // Leave unrelated operator commits independent. A dependency on the
+    // old order either conflicts or fails the exact tree check below.
+    const groups = new Map<number | string, string[]>();
+    for (const c of keep) {
+      const key = c.issue !== null && batch.members.includes(c.issue) ? c.issue : c.sha;
+      const group = groups.get(key) ?? [];
+      group.push(c.sha);
+      groups.set(key, group);
+    }
+    for (const commits of groups.values()) {
+      if (
+        deps.exec('git', ['cherry-pick', '--no-commit', ...commits], scratch) === null ||
+        deps.exec('git', ['commit', '--allow-empty', '-C', commits[0]], scratch) === null
+      )
+        return false;
+    }
+    const head = deps.exec('git', ['rev-parse', 'HEAD'], scratch)?.trim();
+    if (!head || !GIT_OID_RE.test(head) || !tree || git('rev-parse', `${head}^{tree}`) !== tree)
+      return false;
+    if (!eligible() || git('update-ref', intent, head) === undefined) return false;
+    // Publish first. A failed push must not leave a clean local branch that
+    // would bypass this check on resume. The local ref update is a CAS too.
+    return (
+      git('push', `--force-with-lease=${ref}:${remote}`, 'origin', `${head}:${ref}`) !==
+        undefined && finish(head)
+    );
+  } catch {
+    return false;
+  } finally {
+    if (scratch && git('worktree', 'remove', '--force', scratch) === undefined) {
+      // If add failed before registering the directory, remove only an empty directory.
+      try {
+        fs.rmdirSync(scratch);
+      } catch {
+        /* Leave unexpected content intact. */
+      }
+    }
+  }
+}
+
 /** How many commits one list (tail prompt or journal) names by sha. */
 const MAX_LISTED_COMMITS = 20;
 
@@ -2759,7 +2900,8 @@ function listCommits(commits: readonly BoundaryCommit[]): string {
  */
 function checkBranchMembers(
   deps: BatchDispatchDeps,
-  batch: BatchEntry
+  batch: BatchEntry,
+  now: Date
 ): { refusal: string } | { refusal: null; note: string | null } {
   const boundary = boundaryCommits(deps, batch);
   const evicted = boundary === null ? null : evictedOnBranch(deps, batch, boundary);
@@ -2783,8 +2925,21 @@ function checkBranchMembers(
       refusal: `${UNREVERTED_COMMITS_PREFIX}${remaining.map((m) => m.issue).join(',')}`,
     };
   }
+  let currentBoundary = boundary;
+  if (batch.evictions.length) {
+    if (!stripEvictions(deps, batch, boundary))
+      return { refusal: 'members-mismatch:unsafe-eviction-replay' };
+    const refreshed = boundaryCommits(deps, batch);
+    if (!refreshed) return { refusal: 'members-mismatch:branch-log-unreadable' };
+    currentBoundary = refreshed;
+    const ranges = batchMemberRanges(deps, batch, refreshed);
+    deps.store.withLock((s) => ({
+      state: patchBatch(s, batch.id, { ranges }, now),
+      result: undefined,
+    }));
+  }
   const members = new Set([...batch.members, ...batch.evictions.map((e) => e.issue)]);
-  const unattributed = boundary.filter((c) => c.issue !== null && !members.has(c.issue));
+  const unattributed = currentBoundary.filter((c) => c.issue !== null && !members.has(c.issue));
   const notes: string[] = [];
   if (unattributed.length > 0) {
     notes.push(
@@ -2799,8 +2954,8 @@ function checkBranchMembers(
     notes.push(
       `These commits belong to members evicted from this batch ` +
         `(${evicted.map((m) => `#${m.issue}`).join(', ')}): ` +
-        `${listCommits(evicted.flatMap((m) => m.commits))}. Later commits on this branch revert ` +
-        'every one of them, so none of their code ships. Leave them out when you derive the ' +
+        `${listCommits(evicted.flatMap((m) => m.commits))}. The scheduler removed the commits and their reverts from this branch. It verified ` +
+        'the resulting tree was unchanged. Leave them out when you derive the ' +
         'members list, where they are not a members-mismatch.'
     );
   }
