@@ -296,6 +296,20 @@ function runCapabilitySuite(
   });
   const { spawned } = run;
   if (spawned.error && !run.exitedWithVerdict) {
+    // A gate may already own this worktree. Retrying through the lower
+    // suite tiers would bypass the registry and run a duplicate (#1318).
+    if ((spawned.error as NodeJS.ErrnoException).code === 'EGATEREGISTRY') {
+      return {
+        source,
+        terminal: true,
+        result: {
+          ok: false,
+          failing: [],
+          readable: false,
+          detail: `${source}: ${spawned.error.message}`,
+        },
+      };
+    }
     if ((spawned.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
       const elapsedMs = Date.now() - start;
       return {

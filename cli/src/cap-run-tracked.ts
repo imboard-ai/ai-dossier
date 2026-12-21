@@ -636,7 +636,7 @@ function adoptRecorded(
       return launchFailed(
         capabilityId,
         worktree,
-        new Error('Cannot remove stale gate record'),
+        errno('Cannot remove stale gate record', 'EGATEREGISTRY'),
         opts,
         notes
       );
@@ -840,13 +840,19 @@ export function launchTrackedCapRun(
       const staged = writeInFlight(runDir, record);
       fs.linkSync(staged, path.join(dir, path.basename(staged)));
       fs.unlinkSync(staged);
+      if (stopRequested() && canPark()) throw new GateOccupied();
       fs.writeFileSync(path.join(runDir, GO_FILE), '', { mode: 0o600 });
     } catch (err) {
       // Never let an unrecorded wrapper race a second launcher.
       signalGroup(pid, 'SIGKILL');
       takeInFlight(dir, record);
       fs.rmSync(runDir, { recursive: true, force: true });
-      return { error: err as Error };
+      return {
+        error:
+          err instanceof GateOccupied
+            ? err
+            : errno(`Gate publication failed: ${String(err)}`, 'EGATEREGISTRY'),
+      };
     }
     return { record, recorded: true };
   });

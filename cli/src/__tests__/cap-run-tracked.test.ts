@@ -170,7 +170,7 @@ describe.skipIf(process.platform === 'win32')('tracked cap run (#1233)', () => {
       pid_start: null,
       started_at: new Date().toISOString(),
       timeout_ms: 30_000,
-      launcher_pid: 1,
+      launcher_pid: 2 ** 22 - 1, // Simulate a dead launcher. PID 1 may be a live engine.
       run_dir: runDir,
       head: head(),
     });
