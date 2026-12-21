@@ -758,6 +758,24 @@ function validateStateHeader(data: unknown): Record<string, unknown> {
   return obj;
 }
 
+// Partial preservation trims members to the survivors. Parked exits retain
+// their batch link and branch for explicit requeue, including in files written
+// before #1317. Stop and abandon can terminate them without clearing that link.
+function hasBatchLink(batch: BatchEntry, entry: QueueEntry): boolean {
+  if (batch.members.includes(entry.issue)) return true;
+  const evidence = entry.failure_evidence;
+  return (
+    evidence?.batch === batch.id &&
+    (batch.evictions ?? []).some(
+      (exit) =>
+        exit.issue === entry.issue &&
+        exit.kind !== undefined &&
+        (entry.status === exit.kind || entry.status === 'failed' || entry.status === 'stopped') &&
+        exit.branch === evidence.branch
+    )
+  );
+}
+
 /** Pure strict record validator, shared with persistence's terminal isolation. */
 export function validateBatchRecord(data: unknown, entries: readonly QueueEntry[] = []): void {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) {
@@ -945,7 +963,7 @@ export function validateBatchRecord(data: unknown, entries: readonly QueueEntry[
     throw new Error(`Batch ${batch.id}: created_at/updated_at must be ISO date strings`);
   }
   for (const entry of entries) {
-    if (entry?.batch === batch.id && !batch.members.includes(entry.issue)) {
+    if (entry?.batch === batch.id && !hasBatchLink(batch, entry)) {
       throw new Error(
         `Batch ${batch.id}: members — Issue ${entry.issue}: not listed in batch ${batch.id} members`
       );
@@ -985,7 +1003,7 @@ export function validateState(data: unknown): SchedState {
     }
     if (entry.batch !== null) {
       const batch = (obj.batches as BatchEntry[]).find((b) => b.id === entry.batch);
-      if (batch && !batch.members.includes(entry.issue)) {
+      if (batch && !hasBatchLink(batch, entry)) {
         throw new Error(`Issue ${entry.issue}: not listed in batch ${entry.batch} members`);
       }
     }
