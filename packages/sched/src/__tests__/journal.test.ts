@@ -100,18 +100,20 @@ describe('incremental journal summary (#1288)', () => {
     const read = journalSummary(
       file,
       () => [] as string[],
-      (a, e) => a.push(e.event)
+      (a, e) => a.push(e.detail?.endsWith('✓') ? 'intact' : e.event)
     );
     expect(read()).toEqual([]);
+    const boundary = 64 * 1024;
+    const padding = boundary - Buffer.byteLength('{"detail":"') - 1;
     const bytes = Buffer.from(
-      JSON.stringify({ detail: `${'x'.repeat(65524)}✓`, event: 'engine-stale' })
+      JSON.stringify({ detail: `${'x'.repeat(padding)}✓`, event: 'engine-stale' })
     );
-    fs.writeFileSync(file, bytes.subarray(0, 65536));
+    fs.writeFileSync(file, bytes.subarray(0, boundary));
     expect(read()).toEqual([]);
-    fs.appendFileSync(file, bytes.subarray(65536));
+    fs.appendFileSync(file, bytes.subarray(boundary));
     fs.appendFileSync(file, '\ninvalid\nnull\n{"event":"spawned"}\n');
-    expect(read()).toEqual(['engine-stale', 'spawned']);
-    expect(read()).toEqual(['engine-stale', 'spawned']);
+    expect(read()).toEqual(['intact', 'spawned']);
+    expect(read()).toEqual(['intact', 'spawned']);
     fs.writeFileSync(file, '{"event":"stalled"}\n');
     expect(read()).toEqual(['stalled']);
     fs.renameSync(file, `${file}.old`);

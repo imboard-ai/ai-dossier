@@ -105,7 +105,6 @@ import {
   buildBatchTailPrompt,
   buildMemberPrompt,
   DispatchProfileError,
-  episodeCommand,
   fileSizeOrZero,
   journalCmdModelFields,
   KILL_ESCALATION_MS,
@@ -1008,10 +1007,10 @@ function warmColdBatchWorktree(
 
   const commands = resolveWarmCommands(projectDir, cfg);
   for (const [i, cmd] of commands.entries()) {
-    const [bin, ...args] = episodeCommand(cmd);
-    if (!cmd.length) return fail(`pm:${i + 1}/${commands.length}:empty-command`);
+    const [bin, ...args] = cmd;
+    if (bin === undefined) return fail(`pm:${i + 1}/${commands.length}:empty-command`);
     if ((deps.warmExec ?? deps.exec)(bin, args, projectDir) === null) {
-      return fail(`pm:${i + 1}/${commands.length}:${cmd[0]}`);
+      return fail(`pm:${i + 1}/${commands.length}:${bin}`);
     }
   }
   const pm = commands[0]?.[0] ?? 'none';

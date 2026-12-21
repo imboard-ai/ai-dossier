@@ -1460,7 +1460,7 @@ export function procChildren(): Array<{ pid: number; state: string }> | null {
 /**
  * Installed systemd engines have a cgroup memory ceiling. Move heavy work
  * to sibling scopes before executing it. --scope execs in place: the PID,
- * process group, cwd and stdio tracked by the scheduler stay intact. Drop
+ * process group, cwd and stdio tracked by the scheduler stay intact. Reset
  * the opt-in flag so descendants stay in the episode's scope.
  */
 export function episodeCommand(command: readonly string[]): string[] {
@@ -1471,10 +1471,7 @@ export function episodeCommand(command: readonly string[]): string[] {
     '--scope',
     '--quiet',
     '--collect',
-    '--',
-    '/usr/bin/env',
-    '-u',
-    'DOSSIER_SCHED_SCOPES',
+    '--setenv=DOSSIER_SCHED_SCOPES=0',
     '--',
     ...command,
   ];

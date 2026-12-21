@@ -84,6 +84,7 @@ import {
   OPENCODE_DISPATCH_COMMAND,
   ORPHAN_SWEEP_MAX_ANCHORS,
   orphanAnchorListArgs,
+  POOL_BIN,
   parseManifest,
   procChildren,
   pruneMemberBranches,
@@ -2901,6 +2902,16 @@ function announceInlineTick(): void {
   );
 }
 
+// Pool claim and return can reinstall dependencies after lockfile changes.
+// Keep quick git and GitHub calls in the engine.
+function scopeWork(exec: ExecFn, poolOnly = false): ExecFn {
+  return (file, args, cwd) => {
+    if (poolOnly && file !== POOL_BIN) return exec(file, args, cwd);
+    const [bin, ...argv] = episodeCommand([file, ...args]);
+    return exec(bin, argv, cwd);
+  };
+}
+
 /**
  * The engine's dependencies for `sched start` — one place, so the inline tick
  * and the tick worker (#1233, `sched-tick-worker.ts`) build identical engines.
@@ -2930,12 +2941,15 @@ export function buildEngineDeps(opts: {
     spawnDeps: createSpawnDeps(repoDir),
     now: () => new Date(),
     repoDir,
-    teardownExec: createExecFn(TEARDOWN_TIMEOUT_MS, {
-      onError: (file, args, err) =>
-        process.stderr.write(
-          `⚠ sched teardown: '${file} ${args.join(' ')}' failed: ${err.message}\n`
-        ),
-    }),
+    teardownExec: scopeWork(
+      createExecFn(TEARDOWN_TIMEOUT_MS, {
+        onError: (file, args, err) =>
+          process.stderr.write(
+            `⚠ sched teardown: '${file} ${args.join(' ')}' failed: ${err.message}\n`
+          ),
+      }),
+      true
+    ),
     // #945: takeover rescue (git commit-tree + push of a dead agent's WIP), run
     // OUTSIDE the state lock. Bounded like every other engine exec; failures
     // are per-call diagnostics — a failed rescue never blocks the respawn.
@@ -2979,20 +2993,27 @@ export function buildEngineDeps(opts: {
     // (worktree/git ops). The cold-path warm-up install/build (#561) does
     // NOT reuse this — see `batchWarmExec` below — a real `npm ci`+build
     // routinely exceeds this budget.
-    batchExec: createExecFn(TEARDOWN_TIMEOUT_MS, {
-      onError: (file, args, err) =>
-        process.stderr.write(`⚠ sched batch: '${file} ${args.join(' ')}' failed: ${err.message}\n`),
-    }),
+    batchExec: scopeWork(
+      createExecFn(TEARDOWN_TIMEOUT_MS, {
+        onError: (file, args, err) =>
+          process.stderr.write(
+            `⚠ sched batch: '${file} ${args.join(' ')}' failed: ${err.message}\n`
+          ),
+      }),
+      true
+    ),
     // #561: batch-setup's cold-path warm-up (install + build) on its own
     // budget, matching `@ai-dossier/worktree-pool`'s own per-issue warm-up
     // budget for the identical work (`WARM_COMMAND_TIMEOUT_MS`) rather than
     // the git-op-tuned `batchExec` above.
-    batchWarmExec: createExecFn(WARM_COMMAND_TIMEOUT_MS, {
-      onError: (file, args, err) =>
-        process.stderr.write(
-          `⚠ sched batch warm-up: '${file} ${args.join(' ')}' failed: ${err.message}\n`
-        ),
-    }),
+    batchWarmExec: scopeWork(
+      createExecFn(WARM_COMMAND_TIMEOUT_MS, {
+        onError: (file, args, err) =>
+          process.stderr.write(
+            `⚠ sched batch warm-up: '${file} ${args.join(' ')}' failed: ${err.message}\n`
+          ),
+      })
+    ),
     // One config per tick: the suite runner reads the snapshot the tick started with.
     // #1233: engine gates are tracked in the in-flight registry (adopted, never duplicated).
     runBatchSuite: createBatchSuiteRunner(getTickConfig, {

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -98,10 +99,7 @@ describe('systemd unit rendering (#945 AC1)', () => {
         '--scope',
         '--quiet',
         '--collect',
-        '--',
-        '/usr/bin/env',
-        '-u',
-        'DOSSIER_SCHED_SCOPES',
+        '--setenv=DOSSIER_SCHED_SCOPES=0',
         '--',
         ...argv,
       ]);
@@ -109,6 +107,53 @@ describe('systemd unit rendering (#945 AC1)', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it.runIf(process.env.DOSSIER_TEST_SYSTEMD === '1')(
+    'dispatches into a sibling user scope (#1288)',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-scope-'));
+      const log = path.join(dir, 'dispatch.log');
+      const result = path.join(dir, 'child.json');
+      try {
+        vi.stubEnv('DOSSIER_SCHED_SCOPES', '1');
+        const [bin, ...args] = schedApi.episodeCommand(['NODE_ENV=test npm test']);
+        expect(spawnSync(bin, args, { stdio: 'ignore' }).status).not.toBe(0);
+        const pid = schedApi.createSpawnDeps(dir).spawn(
+          [
+            process.execPath,
+            '-e',
+            `
+        const fs = require('node:fs');
+        fs.writeFileSync('child.json', JSON.stringify({
+          pid: process.pid,
+          scope: fs.readFileSync('/proc/self/cgroup','utf8').trim(),
+          prompt: fs.readFileSync(0,'utf8'),
+          flag: process.env.DOSSIER_SCHED_SCOPES,
+          args: process.argv.slice(1)
+        }));
+      `,
+            'two words',
+            '$HOME',
+          ],
+          'scope test',
+          log
+        );
+        await vi.waitFor(() => expect(fs.existsSync(result)).toBe(true), { timeout: 3000 });
+        const child = JSON.parse(fs.readFileSync(result, 'utf8'));
+        expect(child).toMatchObject({
+          pid,
+          prompt: 'scope test',
+          flag: '0',
+          args: ['two words', '$HOME'],
+        });
+        expect(child.scope).toMatch(/\.scope$/);
+        expect(child.scope).not.toBe(fs.readFileSync('/proc/self/cgroup', 'utf8').trim());
+      } finally {
+        vi.unstubAllEnvs();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
 
   it('pins node, the CLI entry, the project checkout and the nvm PATH', () => {
     expect(unit).toContain(

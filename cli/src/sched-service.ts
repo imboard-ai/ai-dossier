@@ -120,6 +120,8 @@ export function renderSystemdUnit(spec: ServiceSpec): string {
     'Type=simple',
     `WorkingDirectory=${unitValue(spec.repoDir)}`,
     `Environment=${quotedUnitValue(`PATH=${spec.envPath}`)}`,
+    // Fail activation visibly if the user manager cannot create scopes.
+    'ExecStartPre=/usr/bin/systemd-run --user --scope --quiet --collect --setenv=DOSSIER_SCHED_SCOPES=0 -- /usr/bin/true',
     `ExecStart=${exec}`,
     // Always: a clean exit (a graceful stop, an upgrade restart) must come back too.
     'Restart=always',

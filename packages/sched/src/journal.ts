@@ -27,7 +27,34 @@ export function journalSummary<T>(
   let pending = Buffer.alloc(0);
   let skipping = false;
   const maxLine = 1024 * 1024;
+  function consume(chunk: Buffer) {
+    let start = 0;
+    for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+      const part = chunk.subarray(start, end);
+      start = end + 1;
+      if (skipping || pending.length + part.length > maxLine) {
+        skipping = false;
+        pending = Buffer.alloc(0);
+        continue;
+      }
+      const line = pending.length ? Buffer.concat([pending, part]) : part;
+      if (pending.length) pending = Buffer.alloc(0);
+      let event: JournalEvent;
+      try {
+        event = JSON.parse(line.toString('utf8'));
+      } catch {
+        continue;
+      }
+      if (typeof event?.event === 'string') visit(summary, event);
+    }
+    if (start < chunk.length && !skipping) {
+      skipping = pending.length + chunk.length - start > maxLine;
+      pending = skipping ? Buffer.alloc(0) : Buffer.concat([pending, chunk.subarray(start)]);
+    }
+  }
+
   return () => {
+    let processing = false;
     let fd: number | undefined;
     try {
       fd = fs.openSync(file, 'r');
@@ -48,33 +75,18 @@ export function journalSummary<T>(
         const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - position), position);
         if (!n) break;
         const chunk = buffer.subarray(0, n);
-        let start = 0;
-        for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
-          const part = chunk.subarray(start, end);
-          start = end + 1;
-          if (skipping || pending.length + part.length > maxLine) {
-            skipping = false;
-            pending = Buffer.alloc(0);
-            continue;
-          }
-          const line = pending.length ? Buffer.concat([pending, part]) : part;
-          if (pending.length) pending = Buffer.alloc(0);
-          let event: JournalEvent;
-          try {
-            event = JSON.parse(line.toString('utf8'));
-          } catch {
-            continue;
-          }
-          if (typeof event?.event === 'string') visit(summary, event);
-        }
-        if (start < n && !skipping) {
-          skipping = pending.length + n - start > maxLine;
-          pending = skipping ? Buffer.alloc(0) : Buffer.concat([pending, chunk.subarray(start)]);
-        }
+        processing = true;
+        consume(chunk);
+        processing = false;
         position += n;
         offset = position;
       }
-    } catch {
+    } catch (error) {
+      // A broken reducer is a programming error. Discard its partial fold.
+      if (processing) {
+        identity = '';
+        throw error;
+      }
       // As with readJsonl, journal I/O must never crash a tick.
     } finally {
       if (fd !== undefined) {
