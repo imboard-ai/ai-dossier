@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildAgentCommand,
   buildBatchTailPrompt,
@@ -500,6 +500,14 @@ describe('createSpawnDeps (real processes)', () => {
     expect(() =>
       deps.spawn(['definitely-not-a-binary-xyz'], 'prompt', path.join(dir, 'x.log'))
     ).toThrow(/failed to spawn/);
+    try {
+      vi.stubEnv('DOSSIER_SCHED_SCOPES', '1');
+      expect(() =>
+        deps.spawn(['definitely-not-a-binary-xyz'], 'prompt', path.join(dir, 'scoped.log'))
+      ).toThrow(/failed to spawn/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
     // Give the async error event a chance to (wrongly) propagate.
     await new Promise((resolve) => setTimeout(resolve, 100));
     fs.rmSync(dir, { recursive: true, force: true });

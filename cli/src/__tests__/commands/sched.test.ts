@@ -684,6 +684,16 @@ describe('ai-dossier sched start (#537: engine-stale detection)', () => {
     expect(fs.existsSync(leaseDir)).toBe(false);
   });
 
+  it('does not materialize the journal on an idle tick (#1288)', async () => {
+    const fullRead = vi.spyOn(scheduler.Journal.prototype, 'read');
+    try {
+      await runSched(['sched', 'start', '--project', 'test-proj', '--once', '--auto-upgrade']);
+      expect(fullRead).not.toHaveBeenCalled();
+    } finally {
+      fullRead.mockRestore();
+    }
+  });
+
   it('runs a tick cleanly and journals nothing when the engine is not stale', async () => {
     await runSched(['sched', 'start', '--once', '--project', 'test-proj']);
     expect(journalEvents().some((e) => e.event === 'engine-stale')).toBe(false);

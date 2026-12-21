@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { issueOfUnit, Journal, unitEvent } from '../index';
+import { issueOfUnit, Journal, journalSummary, unitEvent } from '../index';
 
 const dirs: string[] = [];
 
@@ -91,5 +91,48 @@ describe('issueOfUnit — untrusted input (#524 review)', () => {
     expect(issueOfUnit({} as unknown as string)).toBeNull();
     expect(issueOfUnit(null)).toBeNull();
     expect(issueOfUnit(undefined)).toBeNull();
+  });
+});
+
+describe('incremental journal summary (#1288)', () => {
+  it('visits each complete event once across chunks, appends, truncation and rotation', () => {
+    const file = new Journal(tmpDir()).filePath;
+    const read = journalSummary(
+      file,
+      () => [] as string[],
+      (a, e) => a.push(e.detail?.endsWith('✓') ? 'intact' : e.event)
+    );
+    expect(read()).toEqual([]);
+    const boundary = 64 * 1024;
+    const padding = boundary - Buffer.byteLength('{"detail":"') - 1;
+    const bytes = Buffer.from(
+      JSON.stringify({ detail: `${'x'.repeat(padding)}✓`, event: 'engine-stale' })
+    );
+    fs.writeFileSync(file, bytes.subarray(0, boundary));
+    expect(read()).toEqual([]);
+    fs.appendFileSync(file, bytes.subarray(boundary));
+    fs.appendFileSync(file, '\ninvalid\nnull\n{"event":"spawned"}\n');
+    expect(read()).toEqual(['intact', 'spawned']);
+    expect(read()).toEqual(['intact', 'spawned']);
+    fs.writeFileSync(file, '{"event":"stalled"}\n');
+    expect(read()).toEqual(['stalled']);
+    fs.writeFileSync(file, '{"event":"spawned"}\n');
+    expect(read()).toEqual(['spawned']);
+    fs.renameSync(file, `${file}.old`);
+    fs.writeFileSync(file, '{"event":"engine-cli-stale"}\n');
+    expect(read()).toEqual(['engine-cli-stale']);
+  });
+
+  it('bounds unterminated data and resumes at the next newline', () => {
+    const file = new Journal(tmpDir()).filePath;
+    const read = journalSummary(
+      file,
+      () => [] as string[],
+      (a, e) => a.push(e.event)
+    );
+    fs.writeFileSync(file, `{"event":"stalled","detail":"${'x'.repeat(2 * 1024 * 1024)}`);
+    expect(read()).toEqual([]);
+    fs.appendFileSync(file, '"}\n{"event":"spawned"}\n');
+    expect(read()).toEqual(['spawned']);
   });
 });

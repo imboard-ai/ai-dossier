@@ -59,6 +59,7 @@ import {
   type EnqueueInput,
   type ExecFn,
   enqueueEntries,
+  episodeCommand,
   FENCE_TIMEOUT_MS,
   findBatch,
   formatBatchStatus,
@@ -70,6 +71,8 @@ import {
   isLandedResumableBlock,
   issueCloseReader,
   Journal,
+  type JournalEvent,
+  journalSummary,
   type KeptWorktreeReader,
   killSlotAgent,
   LockTimeoutError,
@@ -81,6 +84,7 @@ import {
   OPENCODE_DISPATCH_COMMAND,
   ORPHAN_SWEEP_MAX_ANCHORS,
   orphanAnchorListArgs,
+  POOL_BIN,
   parseManifest,
   procChildren,
   pruneMemberBranches,
@@ -2628,8 +2632,9 @@ export const UPGRADE_RESTART_EXIT_CODE = 75;
 function createUpgradeExec(): ExecFn {
   return (file, args) => {
     try {
+      const [bin, ...argv] = episodeCommand([file, ...args]);
       return String(
-        execFileSync(file, args, {
+        execFileSync(bin, argv, {
           encoding: 'utf-8',
           stdio: ['ignore', 'pipe', 'pipe'],
           timeout: UPGRADE_TIMEOUT_MS,
@@ -2686,6 +2691,33 @@ export function engineChildBoundary(
   return { kind: children.length > 0 ? 'restart' : 'eligible', detail: null };
 }
 
+// One reader per engine. The file is shared with the tick worker and
+// operator commands. Retain four decisions, including across quiet ticks.
+const upgradeReaders = new WeakMap<Journal, () => Map<string, JournalEvent>>();
+function upgradeHistory(journal: Journal): Map<string, JournalEvent> {
+  let read = upgradeReaders.get(journal);
+  if (!read) {
+    read = journalSummary(
+      journal.filePath,
+      () => new Map<string, JournalEvent>(),
+      (latest, e) => {
+        switch (e.event) {
+          case 'engine-stale':
+          case 'engine-cli-stale':
+          case 'engine-auto-upgrade-ineffective':
+            latest.set(e.event, e);
+            break;
+          case 'engine-auto-upgrade-deferred':
+          case 'engine-auto-upgrade-drained':
+            latest.set('drain', e);
+        }
+      }
+    );
+    upgradeReaders.set(journal, read);
+  }
+  return read();
+}
+
 /** #537/#945/#1244: compare installed packages after a completed tick. Callers
  * allow installation only after recorded agents and owned children drain.
  * Success ends the old loop before it can write state after installation.
@@ -2698,14 +2730,14 @@ async function checkAndHandleEngineStaleness(
   deferred: string | null = null
 ): Promise<boolean> {
   const [engine, cli] = await Promise.all([checkEngineStaleness(), checkCliStaleness()]);
-  const events = journal.read();
+  const events = upgradeHistory(journal);
   const stalePackages: string[] = [];
   for (const [check, eventName, packageName, warning] of [
     [engine, 'engine-stale', '@ai-dossier/sched', formatEngineStaleWarning] as const,
     [cli, 'engine-cli-stale', '@ai-dossier/cli', formatCliStaleWarning] as const,
   ]) {
     if (!check.stale || check.installed === null || check.latest === null) continue;
-    const lastStale = [...events].reverse().find((event) => event.event === eventName);
+    const lastStale = events.get(eventName);
     const alreadyJournaled =
       lastStale?.installed_version === check.installed &&
       lastStale?.latest_version === check.latest;
@@ -2720,13 +2752,7 @@ async function checkAndHandleEngineStaleness(
     }
     stalePackages.push(`${packageName}@${check.installed}->${check.latest}`);
   }
-  const lastDrain = [...events]
-    .reverse()
-    .find(
-      (event) =>
-        event.event === 'engine-auto-upgrade-deferred' ||
-        event.event === 'engine-auto-upgrade-drained'
-    );
+  const lastDrain = events.get('drain');
   if (
     autoUpgradeEnabled &&
     deferred === null &&
@@ -2748,9 +2774,7 @@ async function checkAndHandleEngineStaleness(
   // A previous attempt for this exact pair already proved npm installs
   // somewhere this engine never loads: retrying would only re-run the same
   // no-op install every tick. Wait for a new release (or a fixed unit).
-  const lastIneffective = [...events]
-    .reverse()
-    .find((event) => event.event === 'engine-auto-upgrade-ineffective');
+  const lastIneffective = events.get('engine-auto-upgrade-ineffective');
   if (
     lastIneffective?.installed_version === installedVersion &&
     lastIneffective?.latest_version === latestVersion
@@ -2878,6 +2902,16 @@ function announceInlineTick(): void {
   );
 }
 
+// Pool claim and return can reinstall dependencies after lockfile changes.
+// Keep quick git and GitHub calls in the engine.
+function scopeWork(exec: ExecFn, poolOnly = false): ExecFn {
+  return (file, args, cwd) => {
+    if (poolOnly && file !== POOL_BIN) return exec(file, args, cwd);
+    const [bin, ...argv] = episodeCommand([file, ...args]);
+    return exec(bin, argv, cwd);
+  };
+}
+
 /**
  * The engine's dependencies for `sched start` — one place, so the inline tick
  * and the tick worker (#1233, `sched-tick-worker.ts`) build identical engines.
@@ -2907,12 +2941,7 @@ export function buildEngineDeps(opts: {
     spawnDeps: createSpawnDeps(repoDir),
     now: () => new Date(),
     repoDir,
-    teardownExec: createExecFn(TEARDOWN_TIMEOUT_MS, {
-      onError: (file, args, err) =>
-        process.stderr.write(
-          `⚠ sched teardown: '${file} ${args.join(' ')}' failed: ${err.message}\n`
-        ),
-    }),
+    teardownExec: scopeWork(labelledExecFn('sched teardown', TEARDOWN_TIMEOUT_MS), true),
     // #945: takeover rescue (git commit-tree + push of a dead agent's WIP), run
     // OUTSIDE the state lock. Bounded like every other engine exec; failures
     // are per-call diagnostics — a failed rescue never blocks the respawn.
@@ -2956,20 +2985,12 @@ export function buildEngineDeps(opts: {
     // (worktree/git ops). The cold-path warm-up install/build (#561) does
     // NOT reuse this — see `batchWarmExec` below — a real `npm ci`+build
     // routinely exceeds this budget.
-    batchExec: createExecFn(TEARDOWN_TIMEOUT_MS, {
-      onError: (file, args, err) =>
-        process.stderr.write(`⚠ sched batch: '${file} ${args.join(' ')}' failed: ${err.message}\n`),
-    }),
+    batchExec: scopeWork(labelledExecFn('sched batch', TEARDOWN_TIMEOUT_MS), true),
     // #561: batch-setup's cold-path warm-up (install + build) on its own
     // budget, matching `@ai-dossier/worktree-pool`'s own per-issue warm-up
     // budget for the identical work (`WARM_COMMAND_TIMEOUT_MS`) rather than
     // the git-op-tuned `batchExec` above.
-    batchWarmExec: createExecFn(WARM_COMMAND_TIMEOUT_MS, {
-      onError: (file, args, err) =>
-        process.stderr.write(
-          `⚠ sched batch warm-up: '${file} ${args.join(' ')}' failed: ${err.message}\n`
-        ),
-    }),
+    batchWarmExec: scopeWork(labelledExecFn('sched batch warm-up', WARM_COMMAND_TIMEOUT_MS)),
     // One config per tick: the suite runner reads the snapshot the tick started with.
     // #1233: engine gates are tracked in the in-flight registry (adopted, never duplicated).
     runBatchSuite: createBatchSuiteRunner(getTickConfig, {
@@ -3415,7 +3436,10 @@ function registerStartSubcommand(cmd: Command): void {
           },
           () => stopping,
           async (result) => {
-            if (!opts.json) console.log(`✓ [${new Date().toISOString()}] ${describe(result)}`);
+            if (!opts.json)
+              console.log(
+                `✓ [${new Date().toISOString()}] ${describe(result)} · rss=${Math.round(process.memoryUsage.rss() / 1048576)}MiB`
+              );
             else console.log(JSON.stringify({ ts: new Date().toISOString(), ...result }));
             if (startSight !== null) {
               await startSight;

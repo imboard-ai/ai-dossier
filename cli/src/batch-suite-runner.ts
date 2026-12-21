@@ -45,6 +45,7 @@ import {
   type BatchSuiteContext,
   batchUnit,
   type CapabilityGateContext,
+  episodeCommand,
   type FailingTest,
   isReadableVitestReport,
   type Journal,
@@ -227,7 +228,7 @@ function runCommand(
       ...(env?.DOSSIER_BATCH_ID ? { batchId: env.DOSSIER_BATCH_ID } : {}),
     });
   }
-  const [cmd, ...args] = argv;
+  const [cmd, ...args] = episodeCommand(argv);
   const spawned = spawnSync(cmd, args, {
     cwd: worktree,
     encoding: 'utf-8',

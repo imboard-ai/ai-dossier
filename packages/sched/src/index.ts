@@ -104,6 +104,7 @@ export {
   DispatchProfileError,
   dispatchLogPath,
   dispatchSummary,
+  episodeCommand,
   escalateTier,
   FULL_REVIEW_MEMBER_DIRECTIVE,
   fileSizeOrZero,
@@ -269,6 +270,7 @@ export {
   issueOfUnit,
   JOURNAL_FILE,
   Journal,
+  journalSummary,
   readJsonl,
   unitEvent,
 } from './journal';

@@ -43,6 +43,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   ensureInFlightDir,
+  episodeCommand,
   type GateDiscardReason,
   type GateIdentity,
   gateIdentityMismatch,
@@ -790,18 +791,23 @@ export function launchTrackedCapRun(
     let pid: number | undefined;
     let spawnError: Error | undefined;
     try {
-      const child = spawn(
+      const [bin, ...args] = episodeCommand([
         '/bin/sh',
-        ['-c', WRAPPER_SCRIPT, 'sh', capabilityId, files.status, path.join(runDir, GO_FILE)],
-        {
-          cwd: worktree,
-          env: { ...(opts.env ?? process.env), [CAP_ENVELOPE_FILE_ENV]: files.envelope },
-          stdio: ['ignore', outFd, errFd],
-          // #1233 (5): its own process group — isolated from signals aimed at the
-          // engine's group, and killable as a whole on timeout.
-          detached: true,
-        }
-      );
+        '-c',
+        WRAPPER_SCRIPT,
+        'sh',
+        capabilityId,
+        files.status,
+        path.join(runDir, GO_FILE),
+      ]);
+      const child = spawn(bin, args, {
+        cwd: worktree,
+        env: { ...(opts.env ?? process.env), [CAP_ENVELOPE_FILE_ENV]: files.envelope },
+        stdio: ['ignore', outFd, errFd],
+        // #1233 (5): its own process group — isolated from signals aimed at the
+        // engine's group, and killable as a whole on timeout.
+        detached: true,
+      });
       // An async spawn failure is reported as an 'error' event; unhandled, it
       // would crash the engine (or its tick worker).
       child.on('error', (err) => {

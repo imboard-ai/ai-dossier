@@ -1714,6 +1714,16 @@ per running parallel member) and stops unfinished members atomically. `abandon` 
   no supervisor is installed (`--unsupervised` acknowledges it). An engine that left no
   `engine-exit` line in the journal was SIGKILLed — check `journalctl -k` for an oom-kill
   and the host's reapers.
+  Continuous human-readable tick lines include process RSS in MiB. Before
+  upgrading a systemd unit, drain existing episodes so they do not share the
+  new engine limit. Re-run `sched service install` with your existing options
+  (including `--alert-issue` or `--no-auto-upgrade`) to apply the 384 MiB
+  memory pressure threshold and 768 MiB hard limit. The user manager must
+  support memory accounting and transient scopes via `/usr/bin/systemd-run`.
+  Episodes run in independent scopes, so they can outlive a service stop.
+  Check `sched status` before restarting work. The engine keeps the default
+  OOM score adjustment because negative values require privileges and can
+  be inherited by workers. Manual starts and cron keep their prior limits.
 - **`status`** renders the queue (with `priority`, `pr`, and `cleanup` columns — a
   slot-mode member's own `priority` cell reads `-`, since the scheduler never reads it;
   the BATCH's `priority` in the batches table below is what governs assignment, #565),

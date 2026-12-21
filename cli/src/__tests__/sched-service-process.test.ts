@@ -67,6 +67,20 @@ describe.runIf(process.platform === 'linux')('sched service, real process (#1302
     spawnSync('git', ['init', '-q', at('widget')]);
     const script = (name: string, body: string) =>
       fs.writeFileSync(at('bin', name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    // The activation probe pins /usr/bin/systemd-run, bypassing PATH. Stub
+    // just that executable for these disposable CLI processes.
+    fs.writeFileSync(
+      at('scope.cjs'),
+      `
+      const cp = require('node:child_process');
+      const spawnSync = cp.spawnSync;
+      cp.spawnSync = (file, args, opts) => file === '/usr/bin/systemd-run'
+        ? spawnSync('systemd-run', args, opts)
+        : spawnSync(file, args, opts);
+      require('node:module').syncBuiltinESMExports();
+    `
+    );
+    script('systemd-run', '[ "$1 $2" = "--user --scope" ] && [ -z "$FAIL_SCOPE" ]');
     // The repository resolves to acme/widget; every other gh call is unauthenticated.
     script(
       'gh',
@@ -103,6 +117,7 @@ esac`
     );
     env = {
       HOME: dir,
+      NODE_OPTIONS: `--require="${at('scope.cjs')}"`,
       XDG_CONFIG_HOME: at('.config'),
       TMPDIR: at('tmp'),
       PATH: `${at('bin')}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
@@ -124,6 +139,17 @@ esac`
     }
     await delay(100);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it('leaves the previous unit intact when the scope probe fails (#1288)', () => {
+    const args = ['service', 'install', '--mode', 'systemd'];
+    expect(sched([...args, '--no-activate']).status).toBe(0);
+    const previous = unitFile();
+    const result = sched([...args, '--no-auto-upgrade'], { FAIL_SCOPE: '1' });
+    expect(result.status).not.toBe(0);
+    expect(result.text).toContain('Cannot create a systemd user scope');
+    expect(unitFile()).toBe(previous);
+    expect(fs.existsSync(at('main-pid'))).toBe(false);
   });
 
   it('AC1: a re-install from a shell without the prepended directory keeps it first in the unit', () => {
