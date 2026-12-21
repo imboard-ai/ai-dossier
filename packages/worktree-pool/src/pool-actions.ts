@@ -319,6 +319,13 @@ function readState(poolDir: string): PoolState {
   return validateState(JSON.parse(raw));
 }
 
+function claimsPath(dir: string, entry: PoolWorktree, worktree: string): boolean {
+  const candidate = toAbs(dir, entry.path);
+  if (candidate === worktree) return true;
+  if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return false;
+  return fs.realpathSync(candidate) === fs.realpathSync(worktree);
+}
+
 /**
  * Pool entries are direct children of the pool directory. A cold-path
  * cleanup must reject a stale cold flag for a pool-owned member. Reading
@@ -328,7 +335,7 @@ export function poolOwnsPath(worktree: string): boolean {
   const dir = path.dirname(worktree);
   const statePath = getStatePath(dir);
   if (!fs.statSync(statePath, { throwIfNoEntry: false })) return false;
-  return readState(dir).worktrees.some((w) => toAbs(dir, w.path) === worktree);
+  return readState(dir).worktrees.some((w) => claimsPath(dir, w, worktree));
 }
 
 function writeState(poolDir: string, state: PoolState): void {
@@ -1603,7 +1610,7 @@ export async function returnWorktree(
       }
       if (
         expected &&
-        (state.worktrees.filter((w) => w.id === found.id || toAbs(poolDir, w.path) === absPath)
+        (state.worktrees.filter((w) => w.id === found.id || claimsPath(poolDir, w, absPath))
           .length !== 1 ||
           found.id !== expected.id ||
           found.status !== 'assigned' ||

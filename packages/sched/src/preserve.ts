@@ -42,7 +42,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { projectRootFor } from './dossier-root';
 import type { GroundTruth } from './groundtruth';
+import { issueOfUnit } from './journal';
 import type { ExecFn } from './project';
+import { isReportSlot } from './state';
 import { isSafeWorktree } from './teardown';
 import type { SchedState } from './types';
 
@@ -505,9 +507,10 @@ export function liveIssueClaimRefusal(
 ): string | null {
   const issues = new Set<number>();
   for (const slot of state.slots) {
-    if (slot.role === 'report' || !slot.unit?.startsWith('issue:') || slot.unit === owner) continue;
+    const issue = issueOfUnit(slot.unit);
+    if (isReportSlot(slot) || issue === null || slot.unit === owner) continue;
     if (branch && slot.branch === branch) return `claimed-by-${slot.unit}`;
-    issues.add(Number(slot.unit.slice(6)));
+    issues.add(issue);
   }
   for (const entry of state.entries) {
     if (entry.status === 'parked' && entry.mode === 'full' && `issue:${entry.issue}` !== owner)

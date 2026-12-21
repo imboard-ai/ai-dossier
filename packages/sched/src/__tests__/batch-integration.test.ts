@@ -6343,7 +6343,12 @@ describe("#855: the terminal-batch safety net keeps a kept batch's member_runs[]
     h.patch({
       status: 'stopped',
       member_runs: [
-        memberRun({ issue: 901, worktree: tree, teardown_failed_at: '2026-09-24T11:00:00.000Z' }),
+        memberRun({
+          issue: 901,
+          branch: memberBranchFor('b-kept', 1, 901),
+          worktree: tree,
+          teardown_failed_at: '2026-09-24T11:00:00.000Z',
+        }),
       ],
     });
     h.setExec(cooperativeGit(h));

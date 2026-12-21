@@ -63,6 +63,16 @@ describe.sequential('pool return failure modes', () => {
     writePoolState(poolDir, replacement);
     expect(runPoolExpectingFailure(command).output).toContain('Pool assignment');
     expect(state()).toEqual(replacement);
+    const alias = path.join(poolDir, 'alias');
+    fs.symlinkSync(tree, alias);
+    const duplicate = {
+      ...before,
+      worktrees: [...before.worktrees, { ...replacement.worktrees[0], path: 'alias' }],
+    };
+    writePoolState(poolDir, duplicate);
+    expect(runPoolExpectingFailure(command).output).toContain('Pool assignment');
+    expect(state()).toEqual(duplicate);
+    fs.unlinkSync(alias);
     writePoolState(poolDir, before);
     expect(JSON.parse(runPool(command)).verification.entry_status).toBe('warm');
   });

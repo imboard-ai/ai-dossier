@@ -167,6 +167,11 @@ export function poolConfirmsReleased(
     const inventory = JSON.parse(json ?? '');
     return (
       inventory.pool_dir === path.dirname(worktree) &&
+      [inventory.foreign, inventory.broken].every(
+        (entries) =>
+          entries === undefined ||
+          (Array.isArray(entries) && entries.every((row) => row.path !== worktree))
+      ) &&
       Array.isArray(inventory.worktrees) &&
       inventory.total === inventory.worktrees.length &&
       inventory.worktrees.every(

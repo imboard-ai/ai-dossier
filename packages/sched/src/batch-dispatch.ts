@@ -6351,6 +6351,8 @@ export function reconcileKeptWorktrees(deps: BatchDispatchDeps, now: Date): void
         const updatedRuns: MemberRun[] = b.member_runs.map((run) => {
           if (!isLeftoverMemberRun(b, run)) return run;
           if (!goneOrReturned(run.worktree, run.pool_claimed)) return run;
+          if (run.teardown_failed_at && run.branch !== memberBranchFor(b.id, run.index, run.issue))
+            return run;
           if (
             run.teardown_failed_at &&
             !verifiedGone.has(evidenceKey(run)) &&
