@@ -1,0 +1,92 @@
+---
+import Base from '../layouts/Base.astro';
+
+const repo = 'https://github.com/imboard-ai/ai-dossier';
+const rows = [
+  [1338, 1350, 'Look up known pitfalls by symptom and file'],
+  [1133, 1351, 'Check the exact version behind each npm tag'],
+  [1339, 1352, 'Expose missing model, usage and cost data'],
+  [1340, 1353, 'Check fleet readiness before dispatch'],
+  [1341, 1354, 'Separate work time from overlapping waits'],
+  [1344, 1355, 'Test workspace links and scheduled PR selection'],
+  [1342, 1356, 'Track delivery and downstream results separately'],
+  [1343, 1357, 'Replay five workflow failures offline'],
+  [1346, 1358, 'Compare lifecycle recommendations offline'],
+  [1345, 1359, 'Compare independent probes with existing tests'],
+  [1347, 1360, 'Check post-release goals over an observation window'],
+  [1349, 1361, 'Replay a proposed retry before adopting it'],
+  [1348, 1362, 'Simulate routing under quota constraints'],
+] as const;
+---
+<Base title="AI-DLC case study · 14 issues and a missed exit code" description="How an independent check caught a CLI regression that passed 49 tests. Trace 14 closed AI-DLC issues to 13 merged PRs and one follow-up measurement.">
+  <p>Internal AI-DLC case study · 20–21 December 2026</p>
+  <h1>What 49 passing tests missed</h1>
+  <p>
+    A command can decline a task so another worker can try it. If the command declares
+    exit code <strong>3</strong> as its signal to decline, what should a supervisor do with
+    <strong>4</strong>? Record a failure. Treating it as a decline could hide a broken command.
+  </p>
+  <p>
+    In <a href={repo + '/issues/1337'}>our 14-issue experiment</a>, we asked how a supervisor
+    could tell whether an agent had delivered the promised behavior. We tested the checks
+    themselves by deliberately weakening a historical fix in an isolated copy.
+  </p>
+
+  <h2>One change, two verdicts</h2>
+  <p>
+    For <a href={repo + '/issues/1284'}>#1284</a> we wrote down expected outcomes before
+    building the replay. Then we changed the comparison from “equals 3” to “3 or higher.”
+    All 49 selected developer tests still passed. An independent check ran the CLI and
+    read its result file. It caught the incorrect decline on exit 4. The corrected
+    implementation matched all four expected outcomes.
+  </p>
+  <p>
+    The team kept this experiment targeted. It covered a specific boundary in a local
+    replay and never blocked a release. To reproduce it, follow the
+    <a href={repo + '/blob/main/docs/how-to/workflow-acceptance-pilot.md'}>pilot setup and 49-test baseline</a>
+    and run the following from the repository root.
+  </p>
+  <pre><code>node scripts/acceptance/workflow-pilot.mjs 1284</code></pre>
+
+  <h2>How the supervisor counted completion</h2>
+  <dl>
+    <dt>Merge</dt>
+    <dd>GitHub records 13 new pull requests merged into main. Each link below pairs a task with its change.</dd>
+    <dt>Release</dt>
+    <dd>The <a href={repo + '/actions/runs/50765150834'}>combined release job</a> verified
+      <code>@ai-dossier/cli@0.110.0-next.835.1</code> on npm. The routing experiment stayed offline.</dd>
+    <dt>Downstream acceptance</dt>
+    <dd>Did the change work where someone uses it? For
+      <a href={repo + '/issues/1259#issuecomment-7889751231'}>#1259</a>, the team measured
+      earlier <a href={repo + '/pull/1260'}>PR #1260</a>. An unchanged tree qualified to reuse
+      a successful check. A changed tree triggered a fresh check. This measurement closed
+      the fourteenth issue without a new PR.</dd>
+  </dl>
+  <ol>
+    {rows.map(([issue, pr, label]) => (
+      <li><a href={repo + '/issues/' + issue}>#{issue}</a> → <a href={repo + '/pull/' + pr}>PR #{pr}</a> · {label}</li>
+    ))}
+  </ol>
+
+  <h2>Would a different model save money?</h2>
+  <p>
+    The <a href={repo + '/blob/main/docs/reports/quota-routing-shadow.md'}>quota routing experiment</a>
+    compared two policies across 11 synthetic trials. Allowing a fallback increased verified
+    outcomes from one to five. Simulated API charges rose from $5 to $11, and two outcomes
+    used subscription capacity without a price. The team left live routing unchanged.
+  </p>
+  <p>
+    At <a href={repo + '/issues/1337#issuecomment-7907302868'}>the end of the study</a>,
+    the seven-day observation window was incomplete. We still lacked comparable live
+    measurements of operator interventions, first-pass acceptance and cost per verified
+    outcome. Time and money saved remain unknown.
+  </p>
+  <p><a href="/case-study/">Earlier study · One autopilot day on our own repo</a></p>
+</Base>
+
+<style>
+  dt { font-weight: 700; }
+  dd { margin: .25rem 0 1rem; }
+  li { padding-block: .25rem; }
+  dd code { overflow-wrap: anywhere; }
+</style>
