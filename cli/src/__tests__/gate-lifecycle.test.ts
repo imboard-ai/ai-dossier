@@ -653,6 +653,41 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     };
 
     it(
+      'two adopters of a dead launcher read one live result (#1237)',
+      { timeout: 30000 },
+      async () => {
+        const finish = path.join(root, 'finish');
+        fs.writeFileSync(
+          path.join(root, 'during'),
+          `while [ ! -e "${finish}" ]; do sleep 0.05; done\n`
+        );
+        const first = startLauncher();
+        try {
+          await vi.waitUntil(() => launches() === 1, WAIT);
+          const record = readInFlight(inFlight, worktree, CAP);
+          if (!record) throw new Error('missing fixture gate');
+          first.launcher.kill('SIGKILL');
+          await first.closed;
+          const pair = [startLauncher(), startLauncher()];
+          await vi.waitUntil(
+            () =>
+              pair.every((p) =>
+                fs.existsSync(path.join(record.run_dir, `reader-${p.launcher.pid}`))
+              ),
+            WAIT
+          );
+          fs.writeFileSync(finish, '');
+          await Promise.all(pair.map((p) => p.closed));
+          expect(launches()).toBe(1);
+          for (const p of pair)
+            expect(JSON.parse(p.output())).toMatchObject({ status: 0, outcome: 'ok' });
+        } finally {
+          fs.writeFileSync(finish, '');
+        }
+      }
+    );
+
+    it(
       'two concurrent launchers run one gate and both read its result',
       { timeout: 30000 },
       async () => {

@@ -1701,7 +1701,10 @@ per running parallel member) and stops unfinished members atomically. `abandon` 
   `sched resume --batch`) waits for it and adopts its verdict instead of launching a
   duplicate, unless HEAD, the uncommitted state, the capability's declaration or the batch
   variables changed meanwhile (so `resume --batch` waits for a live member gate, which ran with
-  more batch variables, and then runs its own). A finished gate is adopted once: the next attempt
+  more batch variables, and then runs its own). Manual resume prints a stderr hint before
+  waiting. Ctrl-C leaves the detached gate available for adoption. Discarded gate logs
+  remain in the run directory until a later launch sweeps them after 24 hours, once
+  readers are gone. A finished gate is adopted once: the next attempt
   launches it again (or reuses a member step's recorded pass, see below), even if the process that
   first launched it is still alive (#1314). **Restart between verification steps (#1303):** each gate's life is journaled
   (`gate-launched`, `gate-finished`, …), and a new engine skips a member's `typecheck.run` or

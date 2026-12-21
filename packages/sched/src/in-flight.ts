@@ -272,6 +272,16 @@ export function sweepOrphanRunDirs(dir: string, now: Date = new Date()): void {
       const stat = fs.lstatSync(full); // never follow a symlink
       if (!stat.isDirectory() && !isClaim) continue;
       if (now.getTime() - stat.mtimeMs < ORPHAN_RUN_DIR_MAX_AGE_MS) continue;
+      // An adopter can unregister the record while other processes are
+      // still reading it. Never sweep a live reader's result.
+      if (
+        !isClaim &&
+        fs.readdirSync(full).some((name) => {
+          const match = /^reader-([1-9]\d*)$/.exec(name);
+          return match && pidExists(Number(match[1]));
+        })
+      )
+        continue;
       fs.rmSync(full, { recursive: true, force: true });
     } catch {
       // gone, or not ours to delete

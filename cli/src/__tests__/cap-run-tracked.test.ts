@@ -7,11 +7,12 @@ import {
   inFlightAlive,
   listInFlight,
   readInFlight,
+  sweepOrphanRunDirs,
   writeInFlight,
 } from '@ai-dossier/sched';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnCapRun } from '../cap-envelope';
-import { launchTrackedCapRun } from '../cap-run-tracked';
+import { launchTrackedCapRun, withResumeHints } from '../cap-run-tracked';
 
 /**
  * #1233: the engine's tracked `cap run` launcher, against a fake `ai-dossier`
@@ -108,6 +109,44 @@ describe.skipIf(process.platform === 'win32')('tracked cap run (#1233)', () => {
     expect(fs.readdirSync(inFlight).filter((name) => name !== '.registry-lock')).toEqual([]);
   });
 
+  it.each([
+    'launch',
+    'adopt',
+    'finished',
+  ])('manual resume only hints before live waits (%s)', (mode) => {
+    process.env.GATE_SLEEP = mode === 'finished' ? '0' : '1';
+    if (mode !== 'launch') {
+      const launched = launchTrackedCapRun('gate.batch', worktree, {
+        timeoutMs: 30000,
+        inFlightDir: inFlight,
+        head: head(),
+      });
+      if ('error' in launched) throw launched.error;
+      if (mode === 'finished') {
+        const status = path.join(launched.record.run_dir, IN_FLIGHT_RUN_FILES.status);
+        for (let n = 0; n < 100 && !fs.existsSync(status); n++) execFileSync('sleep', ['0.1']);
+        expect(fs.existsSync(status)).toBe(true);
+      }
+    }
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      const result = withResumeHints(() =>
+        spawnCapRun('gate.batch', worktree, { timeoutMs: 30000, inFlightDir: inFlight })
+      );
+      const hints = stderr.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.includes('Ctrl-C'));
+      expect(hints).toHaveLength(mode === 'finished' ? 0 : 1);
+      if (mode !== 'finished') {
+        expect(hints[0]).toContain(`gate.batch pid ${result.spawned.pid}`);
+        expect(hints[0]).toContain(`kill -TERM -- -${result.spawned.pid}`);
+      }
+      expect(launchCount()).toBe(1);
+    } finally {
+      stderr.mockRestore();
+    }
+  }, 20000);
+
   it('adopts a LIVE gate a dead engine left behind instead of launching a duplicate', () => {
     process.env.GATE_SLEEP = '2';
     const launched = launchTrackedCapRun('gate.batch', path.resolve(worktree), {
@@ -162,6 +201,9 @@ describe.skipIf(process.platform === 'win32')('tracked cap run (#1233)', () => {
   it('discards a dead record that never finished and launches fresh', () => {
     const runDir = path.join(inFlight, 'run-dead');
     fs.mkdirSync(runDir, { recursive: true });
+    const output = path.join(runDir, IN_FLIGHT_RUN_FILES.stderr);
+    fs.writeFileSync(output, 'failure details');
+    fs.utimesSync(runDir, new Date(0), new Date(0));
     writeInFlight(inFlight, {
       version: 1,
       capability: 'gate.batch',
@@ -178,6 +220,11 @@ describe.skipIf(process.platform === 'win32')('tracked cap run (#1233)', () => {
     expect(launchCount()).toBe(1);
     expect(run.envelope).toMatchObject({ outcome: 'ok' });
     expect(run.diagnostics).toContain('discarded dead in-flight record');
+    expect(listInFlight(inFlight)).toEqual([]);
+    const hour = 3600000;
+    sweepOrphanRunDirs(inFlight, new Date(Date.now() + 23 * hour));
+    expect(fs.readFileSync(output, 'utf8')).toBe('failure details');
+    sweepOrphanRunDirs(inFlight, new Date(Date.now() + 25 * hour));
     expect(fs.existsSync(runDir)).toBe(false);
   });
 

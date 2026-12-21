@@ -180,6 +180,10 @@ describe('in-flight capability runs (#1233)', () => {
     for (const d of [named.run_dir, path.join(dir, 'run-orphan'), path.join(dir, 'keep'), outside])
       fs.mkdirSync(d);
     fs.symlinkSync(outside, path.join(dir, 'run-link'));
+    const pinned = path.join(dir, 'run-pinned');
+    fs.mkdirSync(pinned);
+    const pin = path.join(pinned, `reader-${process.pid}`);
+    fs.writeFileSync(pin, '');
     const before = fs.readdirSync(dir).sort();
 
     sweepOrphanRunDirs(dir);
@@ -187,6 +191,9 @@ describe('in-flight capability runs (#1233)', () => {
 
     sweepOrphanRunDirs(dir, new Date(Date.now() + 25 * 60 * 60 * 1000));
     expect(fs.readdirSync(dir).sort()).toEqual(before.filter((n) => n !== 'run-orphan'));
+    fs.unlinkSync(pin);
+    sweepOrphanRunDirs(dir, new Date(Date.now() + 25 * 60 * 60 * 1000));
+    expect(fs.existsSync(pinned)).toBe(false);
     expect(fs.existsSync(outside)).toBe(true);
     expect(() => sweepOrphanRunDirs(path.join(dir, 'missing'))).not.toThrow();
   });
