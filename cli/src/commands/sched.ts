@@ -134,7 +134,7 @@ import {
 } from '../batch-suite-runner';
 import { envelopeFields, spawnCapRun } from '../cap-envelope';
 import { gateGapWarning, SKIP_GATE_CHECK_ENV } from '../cap-init';
-import type { GateJournal } from '../cap-run-tracked';
+import { type GateJournal, withResumeHints } from '../cap-run-tracked';
 import { type CapabilityManifest, loadCapabilityManifest, timeoutReasonSpent } from '../capability';
 import { formatCost, formatCount } from '../cost-format';
 import { detectDispatchProfile, type ProfileCandidate } from '../dispatch-detect';
@@ -1818,12 +1818,8 @@ function resumeBatchGate(opts: PauseResumeOptions): void {
     runCapability: createBatchCapabilityRunner({ inFlightDir: inFlightDir(store.dir), journal }),
   };
   try {
-    const result = resumeBlockedGate(
-      deps,
-      config,
-      resolveDispatch(config),
-      opts.batch as string,
-      new Date()
+    const result = withResumeHints(() =>
+      resumeBlockedGate(deps, config, resolveDispatch(config), opts.batch as string, new Date())
     );
     if (opts.json) {
       console.log(JSON.stringify({ batch: opts.batch, ...result }));

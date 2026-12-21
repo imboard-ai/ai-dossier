@@ -246,6 +246,8 @@ export {
 export {
   describeInFlight,
   ensureInFlightDir,
+  gateStopCommand,
+  hasLiveGateReaders,
   IN_FLIGHT_RUN_DIR_PREFIX,
   IN_FLIGHT_RUN_FILES,
   type InFlightCapRun,

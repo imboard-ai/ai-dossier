@@ -37,6 +37,7 @@
  * and a timeout kills the gate's whole process group, not just `cap run`.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { type SpawnSyncReturns, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -48,6 +49,8 @@ import {
   type GateIdentity,
   gateIdentityMismatch,
   gateResultFresh,
+  gateStopCommand,
+  hasLiveGateReaders,
   IN_FLIGHT_RUN_DIR_PREFIX,
   IN_FLIGHT_RUN_FILES,
   type InFlightCapRun,
@@ -147,8 +150,8 @@ export interface TrackedCapRun {
   /** Journal the verdict (#1303). Call BEFORE {@link release}, so a crash in between loses nothing. */
   settle: (verdict: GateVerdictRecord) => void;
   /**
-   * Drop the in-flight record and the run directory, which stays for a launcher
-   * that is another live process. Call once the envelope has been read.
+   * Release after reading the envelope. Drop the record, keeping the run
+   * directory for other readers, a waiting launcher or discarded diagnostics.
    */
   release: () => void;
 }
@@ -157,7 +160,7 @@ export interface TrackedCapRun {
 export interface GateVerdictRecord {
   outcome: NonNullable<JournalEvent['outcome']>;
   durationMs?: number | null;
-  /** Why the gate did not pass — the run directory is deleted right after. */
+  /** Why the gate did not pass. */
   detail?: string;
 }
 
@@ -260,6 +263,13 @@ function errno(message: string, code: string): Error {
   return Object.assign(new Error(message), { code });
 }
 
+// Only manual resume waits need a terminal hint. This context spans both
+// the aggregate suite and member capability runners.
+const manualResume = new AsyncLocalStorage<boolean>();
+export function withResumeHints<T>(run: () => T): T {
+  return manualResume.run(true, run);
+}
+
 /**
  * Wait for a recorded run to finish (its wrapper wrote a status) or die. At
  * `deadlineMs` the whole process group is killed — but only while
@@ -279,10 +289,17 @@ function waitForRun(
 ): { timedOut: boolean } {
   const statusFile = path.join(record.run_dir, IN_FLIGHT_RUN_FILES.status);
   let blockedNoted = false;
+  let hint = manualResume.getStore() && opts.parkable;
   for (;;) {
     if (fs.existsSync(statusFile)) return { timedOut: false };
     if (!inFlightAlive(record)) return { timedOut: false };
     if (Date.now() >= deadlineMs) break;
+    if (hint) {
+      process.stderr.write(
+        `Waiting for ${record.capability} pid ${record.pid}. Ctrl-C leaves it running for adoption by the next engine or resume. To stop it: ${gateStopCommand(record.pid)}\n`
+      );
+      hint = false;
+    }
     const stop = waitOrStop(Math.min(TRACKED_POLL_MS, Math.max(1, deadlineMs - Date.now())));
     if (!stop || fs.existsSync(statusFile) || !inFlightAlive(record)) continue;
     if (opts.parkable && canPark()) {
@@ -430,20 +447,20 @@ function journalTimeout(gate: GateJournal | undefined, record: InFlightCapRun): 
 // Reader markers belong to one run, so a late release never changes the
 // next run's ownership. Only touch real run directories, not symlinks.
 function pinReader(record: InFlightCapRun): void {
+  const pid = process.pid;
   if (!fs.lstatSync(record.run_dir).isDirectory()) throw new Error('Invalid gate directory');
-  fs.closeSync(
-    fs.openSync(
-      path.join(record.run_dir, `reader-${process.pid}`),
-      fs.constants.O_CREAT |
-        fs.constants.O_WRONLY |
-        fs.constants.O_NOFOLLOW |
-        fs.constants.O_NONBLOCK,
-      0o600
-    )
-  );
+  // The registry lock serializes replacement of stale pins after PID reuse.
+  const marker = path.join(record.run_dir, `reader-${pid}`);
+  fs.rmSync(marker, { force: true });
+  fs.writeFileSync(marker, String(procStartTime(pid) ?? ''), { flag: 'wx', mode: 0o600 });
 }
 
-function releaseRun(dir: string, record: InFlightCapRun, launcher = false): void {
+function releaseRun(
+  dir: string,
+  record: InFlightCapRun,
+  launcher = false,
+  discarded = false
+): void {
   try {
     withRegistryLock(dir, () => {
       const run = record.run_dir;
@@ -452,10 +469,8 @@ function releaseRun(dir: string, record: InFlightCapRun, launcher = false): void
         return;
       }
       const released = path.join(run, 'launcher-released');
-      if (!launcher) fs.rmSync(path.join(run, `reader-${process.pid}`), { force: true });
-      const readers = fs
-        .readdirSync(run)
-        .some((name) => name.startsWith('reader-') && otherProcessAlive(Number(name.slice(7))));
+      fs.rmSync(path.join(run, `reader-${process.pid}`), { force: true });
+      const readers = hasLiveGateReaders(run);
       if (launcher && readers) {
         // A failure here can delay orphan cleanup but must not lose a verdict.
         try {
@@ -466,7 +481,13 @@ function releaseRun(dir: string, record: InFlightCapRun, launcher = false): void
       }
       const waitingLauncher =
         !launcher && otherProcessAlive(record.launcher_pid) && !fs.existsSync(released);
-      removeInFlight(dir, record, { keepRunDir: readers || waitingLauncher });
+      removeInFlight(dir, record, {
+        keepRunDir:
+          discarded ||
+          readers ||
+          waitingLauncher ||
+          fs.existsSync(path.join(run, IN_FLIGHT_RUN_FILES.discarded)),
+      });
     });
   } catch (error) {
     // Cleanup runs in finally. Do not mask an already resolved verdict.
@@ -475,8 +496,28 @@ function releaseRun(dir: string, record: InFlightCapRun, launcher = false): void
 }
 
 /** Pin a finished result before unlocking. A concurrent launcher may release immediately. */
-function takeNoted(dir: string, record: InFlightCapRun, notes: string[]): boolean {
+function takeNoted(dir: string, record: InFlightCapRun, notes: string[], discard = false): boolean {
   const taken = withRegistryLock(dir, () => {
+    if (readInFlight(dir, record.cwd, record.capability)?.run_dir !== record.run_dir) return false;
+    if (discard && fs.lstatSync(record.run_dir, { throwIfNoEntry: false })?.isDirectory()) {
+      // Creating a marker resets the orphan sweep clock at discard, even
+      // when the launcher died days ago. Later releases must keep the logs.
+      try {
+        // A previous attempt may have marked this run but failed to claim it.
+        const marker = path.join(record.run_dir, IN_FLIGHT_RUN_FILES.discarded);
+        fs.rmSync(marker, { force: true });
+        fs.writeFileSync(marker, '', {
+          flag: 'wx',
+          mode: 0o600,
+        });
+      } catch (error) {
+        const now = new Date();
+        fs.utimesSync(record.run_dir, now, now);
+        process.stderr.write(
+          `⚠ sched: cannot mark discarded gate ${record.pid}: ${String(error)}\n`
+        );
+      }
+    }
     if (!takeInFlight(dir, record)) return false;
     if (inFlightFinished(record)) pinReader(record);
     return true;
@@ -502,25 +543,25 @@ function discardExisting(
   notes: string[]
 ): void {
   // Not ours to report or delete once another process took it (#1314).
-  if (!takeNoted(opts.inFlightDir, existing, notes)) {
+  if (!takeNoted(opts.inFlightDir, existing, notes, true)) {
     // Another consumer already took it. Only release our own reader pin.
     if (fs.existsSync(path.join(existing.run_dir, `reader-${process.pid}`)))
       releaseRun(opts.inFlightDir, existing);
     return;
   }
   const finished = inFlightFinished(existing);
-  const heads = `launched against HEAD ${existing.head ?? 'unknown'}, now ${current.head ?? 'unknown'}`;
+  const heads = `launched against HEAD ${existing.head ?? 'unknown'}, now ${current.head ?? 'unknown'}, logs ${existing.run_dir}`;
   notes.push(
     `discarded ${finished ? 'stale finished' : 'dead'} in-flight record (pid ${existing.pid}, started ${existing.started_at}): ${reason}, ${heads}`
   );
   let outcome: JournalEvent['outcome'] = 'no-verdict';
   if (finished && opts.outcomeOf !== undefined) {
-    // Its run directory goes next: this is the last chance to say what it found.
+    // Record the verdict before the diagnostics expire.
     const envelope = path.join(existing.run_dir, IN_FLIGHT_RUN_FILES.envelope);
     outcome = opts.outcomeOf(collect(existing, false, opts.maxBuffer, []), envelope);
   }
   journalGate(opts.gate, 'gate-discarded', existing, { reason, outcome, detail: heads });
-  releaseRun(opts.inFlightDir, existing);
+  releaseRun(opts.inFlightDir, existing, false, true);
 }
 
 /**
@@ -843,6 +884,9 @@ export function launchTrackedCapRun(
     try {
       // A malformed or unreadable record also looks absent. Publish the
       // fully written record exclusively so even that case cannot clobber it.
+      // Pin the original launcher before publication. An adopter cannot
+      // safely reconstruct its identity after a PID has been recycled.
+      pinReader(record);
       const staged = writeInFlight(runDir, record);
       fs.linkSync(staged, path.join(dir, path.basename(staged)));
       fs.unlinkSync(staged);

@@ -45,6 +45,7 @@ const ORPHAN_RUN_DIR_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const IN_FLIGHT_RUN_FILES = {
   /** Written by the launch wrapper with `cap run`'s exit code once it exits. */
   status: 'status',
+  discarded: 'discarded',
   stdout: 'stdout',
   stderr: 'stderr',
   envelope: 'envelope.json',
@@ -249,10 +250,41 @@ export function removeInFlight(
   }
 }
 
+/** Gate readers include the launcher when it still needs its own result. */
+export function hasLiveGateReaders(runDir: string): boolean {
+  return fs.readdirSync(runDir).some((name) => {
+    const match = /^reader-([1-9]\d*)$/.exec(name);
+    if (!match) return false;
+    const pid = Number(match[1]);
+    if (!pidExists(pid) || isZombie(pid)) return false;
+    const start = procStartTime(pid);
+    if (start === null) return true;
+    // Older launchers left an empty pin. Treat it conservatively.
+    const marker = path.join(runDir, name);
+    const stat = fs.lstatSync(marker);
+    if (!stat.isFile() || !stat.size || stat.size > 32) return true;
+    const fd = fs.openSync(
+      marker,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+    );
+    try {
+      const buf = Buffer.alloc(32);
+      const n = fs.readSync(fd, buf);
+      return !n || Number(buf.toString('ascii', 0, n)) === start;
+    } finally {
+      fs.closeSync(fd);
+    }
+  });
+}
+
+export function gateStopCommand(pid: number): string {
+  return `kill -TERM -- -${pid}`;
+}
+
 /**
  * Delete run directories that no record names any more and that are over a day
- * old (#1314): an adopted run's directory is kept for its launcher, which may
- * never come back for it. Best effort.
+ * old (#1314), except those pinned by live readers. Discard markers reset
+ * directory age so diagnostics survive about a day after discard (#1237).
  */
 export function sweepOrphanRunDirs(dir: string, now: Date = new Date()): void {
   const named = new Set(listInFlight(dir).map(({ record }) => record.run_dir));
@@ -271,7 +303,12 @@ export function sweepOrphanRunDirs(dir: string, now: Date = new Date()): void {
     try {
       const stat = fs.lstatSync(full); // never follow a symlink
       if (!stat.isDirectory() && !isClaim) continue;
-      if (now.getTime() - stat.mtimeMs < ORPHAN_RUN_DIR_MAX_AGE_MS) continue;
+      const marker = isClaim
+        ? undefined
+        : fs.lstatSync(path.join(full, IN_FLIGHT_RUN_FILES.discarded), { throwIfNoEntry: false });
+      const since = marker?.isFile() ? marker.mtimeMs : stat.mtimeMs;
+      if (now.getTime() - since < ORPHAN_RUN_DIR_MAX_AGE_MS) continue;
+      if (!isClaim && hasLiveGateReaders(full)) continue;
       fs.rmSync(full, { recursive: true, force: true });
     } catch {
       // gone, or not ours to delete
@@ -396,7 +433,7 @@ export function describeInFlight(entry: InFlightListing): string {
   const { record } = entry;
   const state = entry.alive ? 'STILL RUNNING' : entry.finished ? 'finished, not consumed' : 'dead';
   const hint = entry.alive
-    ? `; the next engine adopts it — or stop it with \`kill -TERM -- -${record.pid}\``
+    ? `; the next engine adopts it — or stop it with \`${gateStopCommand(record.pid)}\``
     : '';
   return `${record.capability} pid ${record.pid} (${state}) started ${record.started_at} in ${record.cwd}; logs ${record.run_dir}${hint}`;
 }
