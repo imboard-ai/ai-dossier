@@ -154,7 +154,7 @@ where every mechanical supervision decision is code, not remembered prose:
    runstate milestone is `report done`, or GitHub says the issue is closed — except a
    report-agent slot (`role: 'report'`), whose issue is already closed at merge: the
    closed signal is suppressed and only a `report done` milestone completes it (#500).
-   An unverified exit rides the recovery ladder like a stall. A `report done` milestone
+   An unverified exit is evaluated for retry or escalation. A `report done` milestone
    must also postdate the slot's own `spawned_at` (±60s clock-skew tolerance, #575) — a
    re-enqueued issue's PREVIOUS run's report milestone is ignored (journaled
    `stale-milestone-ignored`, at most once per dispatch since #610) rather than instantly
@@ -167,14 +167,24 @@ where every mechanical supervision decision is code, not remembered prose:
    slot), orphaned pids after a restart (dead pid on a running slot → exit rail →
    verify), and progress (a new milestone `at=` or a new pushed commit — the branch from
    the setup milestone watched via `git ls-remote`).
-4. **Stall/escalation ladder (AC4)** — no new milestone AND no new pushed commit for
-   `stall_timeout_ms` (default 30 min) → kill the agent and redispatch the same unit one
-   tier stronger (mechanical → mid → strong; the resume rails carry work forward). The
-   redispatch reads the NEXT tier's own resolved command (#527) — `resolveDispatch`
-   pre-resolves every tier once per tick, so a mixed-CLI ladder rescues on a different
-   agent CLI, not just a different `--model` flag on the same one. Cap 2
-   escalations — or a stall at the strongest tier — fails the unit and blocks its
-   TRANSITIVE dependents (`dep-failed:<issue>`). One exception (#596): before failing
+4. **Stall recovery (#1390)** — a timeout or exit without evidence of work
+   retries on the same tier, even on the strongest model. An unverified exit
+   after model usage, a tool call or a new milestone can advance the tier.
+   These retries share a two-attempt cap. A third failure blocks transitive
+   dependents. Provider errors still use the separate dispatch-health pause.
+
+   A current trusted gate with `verified=branch,head` and `resumed_from=review`
+   uses the configured review timeout even if `next=setup`. The short takeover
+   watch remains in force until milestone or pushed-head progress.
+   At the deadline the engine checks up to 512 KiB of this dispatch's OpenCode
+   JSON output for completed review tasks and increasing TAP or passed-test
+   counts from test commands. It remembers up to 32 call IDs per dispatch.
+   The event time anchors progress. Plain log output and live PIDs do not.
+   A progress event never establishes a passing test result. Tracked gates
+   require a matching HEAD, worktree fingerprint, capability and context plus
+   a successful exit and matching envelope. HEAD-only records must be rechecked.
+
+   One exception (#596): before failing
    terminally for an UNVERIFIED EXIT (never a stall — a hung agent never had the chance
    to open anything), the engine asks ground truth whether the slot's branch already
    carries an open PR the milestone trail never recorded

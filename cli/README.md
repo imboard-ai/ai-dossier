@@ -1560,10 +1560,10 @@ per running parallel member) and stops unfinished members atomically. `abandon` 
   is configured, since the operator opted into per-tier commands explicitly. On every ~60s
   tick it reconciles: an agent that
   exited is **not** complete until `ai-dossier runstate last` / `gh` ground truth confirms
-  it (unverified exits and stalls are redispatched one tier stronger — mechanical → mid →
-  strong, cap 2 — then the unit fails and its transitive dependents are blocked); the
-  redispatch spawns with the NEXT tier's own resolved command, so a mixed-CLI ladder
-  rescues on a different agent binary, not just a different model flag. Since
+  it. Stalls and silent exits retry on the same tier. An unverified exit with
+  evidence of work can advance one tier. Both count toward the two-retry limit.
+  See [scheduler recovery](../packages/sched/README.md) for phase selection,
+  qualifying progress and gate adoption. Since
   #504 that redispatch is **fenced**: before the replacement spawns, the engine posts a
   `status=superseded` milestone (`runstate fence`) so the agent it replaced — which may
   still be alive and unreachable — is refused by `runstate post`, and the replacement is

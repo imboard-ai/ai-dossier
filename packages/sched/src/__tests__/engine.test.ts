@@ -635,6 +635,7 @@ describe('completion verification (AC2: an agent exiting is never proof of compl
     h.tick();
     const firstPid = h.spawnCalls[0].pid;
 
+    writeToolUseLog(h.spawnCalls[h.spawnCalls.length - 1].logFile);
     // Agent exits having done nothing verifiable — exit alone proves nothing.
     h.alive.delete(firstPid);
 
@@ -781,6 +782,7 @@ describe('per-tier dispatch commands (#527 — mixed agent-CLI escalation ladder
 
     // The agent exits having posted nothing verifiable — exit alone proves nothing,
     // and the ladder redispatches one tier stronger.
+    writeToolUseLog(h.spawnCalls[h.spawnCalls.length - 1].logFile);
     h.alive.delete(firstPid);
     const result = h.tick();
 
@@ -1101,7 +1103,120 @@ describe('stall/escalation ladder (AC4)', () => {
     expect(h.tick().redispatched).toHaveLength(0);
   }
 
-  it('30 minutes without milestone or commit → redispatch one tier stronger', () => {
+  function resumed(keys: Record<string, string> = {}) {
+    const h = harness({
+      stallTimeoutMs: 3600000 / 2,
+      phaseStallTimeoutMs: { review: 90 * 60_000 },
+    });
+    h.enqueue([{ issue: 101, mode: 'full', tier: 'mid' }]);
+    h.tick();
+    h.advance(1000);
+    h.setMilestone(101, 'gate', 'done', undefined, {
+      next: 'setup',
+      resumed_from: 'review',
+      verified: 'branch,head',
+      branch: 'work',
+      ...keys,
+    });
+    h.branchHeads.set('work', 'a'.repeat(40));
+    h.tick();
+    h.tick();
+    return h;
+  }
+
+  it('#1390: a verified review resume outlives setup, then retries at the same tier', () => {
+    const h = resumed();
+    h.advance(31 * 60_000);
+    expect(h.tick().redispatched).toEqual([]);
+    expect(h.killedPids).toEqual([]);
+    expect(h.state().slots[0].recoveries).toBe(0);
+    h.advance(59 * 60_000);
+    expect(h.tick().redispatched).toEqual(['issue:101']);
+    expect(h.state().entries[0].tier).toBe('mid');
+    expect(h.events().find((e) => e.event === 'stalled')).toMatchObject({
+      active_phase: 'review',
+      stall_timeout_ms: 90 * 60_000,
+      tier_decision: 'same-tier',
+      detail: 'stall',
+      last_progress_at: expect.any(String),
+    });
+  });
+  it.each([
+    { resumed_from: 'none', verified: 'none' },
+    { verified: 'branch' },
+    { verified: 'branch,not-head' },
+    { resumed_from: 'reviewing' },
+    { verified: 'head,branch,garbage' },
+  ])('#1390 ignores invalid review evidence %j', (keys) => {
+    const h = resumed(keys);
+    h.advance(31 * 60_000);
+    expect(h.tick().redispatched).toEqual(['issue:101']);
+    expect(h.events().find((e) => e.event === 'stalled')?.active_phase).toBe('setup');
+  });
+  it('#1390 rejects another issue’s resume and future timestamp', () => {
+    const h = resumed();
+    const m = h.milestones.get(101);
+    if (!m) throw Error('missing fixture');
+    m.run = 'r-102-ab12';
+    m.at = new Date(h.clock().getTime() + 3600000 * 3).toISOString();
+    h.advance(31 * 60_000);
+    expect(h.tick().redispatched).toEqual(['issue:101']);
+  });
+  it.each([
+    'task',
+    'bash',
+  ])('#1390: %s evidence delays recovery only until its own deadline', (tool) => {
+    const h = resumed();
+    const log = h.spawnCalls[0].logFile;
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    const start = h.clock().getTime();
+    const emit = (minutes: number, count: number, sessionID = 's') => {
+      const at = start + minutes * 60_000;
+      fs.appendFileSync(
+        log,
+        `${JSON.stringify({
+          type: 'tool_use',
+          sessionID,
+          timestamp: at,
+          part: {
+            type: 'tool',
+            sessionID: 's',
+            callID: 'call1',
+            tool,
+            state: {
+              status: tool === 'task' ? 'completed' : 'running',
+              time: { start, end: at },
+              input: { description: 'Security review', command: 'npm test' },
+              metadata: { output: `Tests ${count} passed` },
+            },
+          },
+        })}\n`
+      );
+    };
+    emit(70, 10);
+    if (tool === 'bash') emit(80, 20);
+    const minutes = tool === 'task' ? 70 : 80;
+    h.advance(91 * 60_000);
+    expect(h.tick().redispatched).toEqual([]);
+    const at = new Date(start + minutes * 60_000).toISOString();
+    expect(h.state().slots[0].last_progress_at).toBe(at);
+    expect(h.events().at(-1)).toMatchObject({
+      event: 'progress',
+      active_phase: 'review',
+      last_progress_at: at,
+    });
+    // Even after the first event rolls out of the bounded tail, replay
+    // with a fresh observation time cannot earn a second extension.
+    fs.writeFileSync(log, '');
+    emit(120, 20);
+    emit(130, 100, 'unrelated');
+    fs.appendFileSync(log, 'still running\nTests 999 passed\n');
+    h.advance((minutes - 1) * 60_000);
+    expect(h.tick().redispatched).toEqual(['issue:101']);
+    expect(h.events().find((e) => e.event === 'stalled')?.last_progress_at).toBe(at);
+  });
+
+  it('30 minutes without milestone or commit → redispatch at the same tier', () => {
     const h = stalledHarness();
     h.enqueue([{ issue: 101, mode: 'full', tier: 'mechanical' }]);
     h.tick();
@@ -1113,9 +1228,9 @@ describe('stall/escalation ladder (AC4)', () => {
     expect(result.redispatched).toEqual(['issue:101']);
     expect(h.killedPids).toContain(firstPid); // stalled agent killed
     const state = h.state();
-    expect(state.entries.find((e) => e.issue === 101)?.tier).toBe('mid');
-    expect(h.spawnCalls[1].cmd).toContain('sonnet');
-    expect(state.slots.find((s) => s.unit === 'issue:101')?.recoveries).toBe(1);
+    expect(state.entries.find((e) => e.issue === 101)?.tier).toBe('mechanical');
+    expect(h.spawnCalls[1].cmd).toContain('haiku');
+    expect(state.slots.find((s) => s.unit === 'issue:101')?.process_retries).toBe(1);
     expect(h.journal.read().some((e) => e.event === 'stalled')).toBe(true);
     // #524: a stall-killed dispatch is a real, completed dispatch — it must
     // get its own runs.jsonl entry, not silently vanish (the stalled agent
@@ -1145,7 +1260,7 @@ describe('stall/escalation ladder (AC4)', () => {
     expect(h.state().entries.find((e) => e.issue === 101)?.tier).toBe('mid');
   });
 
-  it('cap 2 escalations, then failed + TRANSITIVE dependents blocked', () => {
+  it('cap 2 retries, then failed + TRANSITIVE dependents blocked', () => {
     // One slot: 101 runs; 102/103 are dep-blocked on it; 104 waits in queue.
     const h = harness({ maxSlots: 1, stallTimeoutMs: 30 * 60 * 1000 });
     REGISTRIES.push(h.dir);
@@ -1158,17 +1273,17 @@ describe('stall/escalation ladder (AC4)', () => {
     h.tick();
     expect(h.spawnCalls).toHaveLength(1); // only 101 (102/103 dep-blocked, 104 waits)
 
-    // Stall 1: mechanical → mid
+    // Same-tier retry 1
     h.advance(31 * 60 * 1000);
     let result = h.tick();
     expect(result.redispatched).toEqual(['issue:101']);
-    expect(h.state().entries.find((e) => e.issue === 101)?.tier).toBe('mid');
+    expect(h.state().entries.find((e) => e.issue === 101)?.tier).toBe('mechanical');
 
-    // Stall 2: mid → strong
+    // Same-tier retry 2
     h.advance(31 * 60 * 1000);
     result = h.tick();
     expect(result.redispatched).toEqual(['issue:101']);
-    expect(h.state().entries.find((e) => e.issue === 101)?.tier).toBe('strong');
+    expect(h.state().entries.find((e) => e.issue === 101)?.tier).toBe('mechanical');
 
     // Stall 3: cap reached → failed, dependents blocked transitively
     h.advance(31 * 60 * 1000);
@@ -1176,7 +1291,7 @@ describe('stall/escalation ladder (AC4)', () => {
     expect(result.failed).toEqual(['issue:101']);
     const state = h.state();
     expect(state.entries.find((e) => e.issue === 101)?.status).toBe('failed');
-    expect(state.entries.find((e) => e.issue === 101)?.reason).toBe('escalation-cap');
+    expect(state.entries.find((e) => e.issue === 101)?.reason).toBe('recovery-cap');
     expect(state.entries.find((e) => e.issue === 102)?.status).toBe('blocked');
     expect(state.entries.find((e) => e.issue === 102)?.reason).toBe('dep-failed:101');
     expect(state.entries.find((e) => e.issue === 103)?.status).toBe('blocked');
@@ -1198,15 +1313,20 @@ describe('stall/escalation ladder (AC4)', () => {
     expect(events.every((e) => e.issue === 101)).toBe(true);
   });
 
-  it('a stall at the strongest tier fails the unit (nowhere stronger to go)', () => {
+  it('a strongest-tier stall gets two bounded same-tier retries', () => {
     const h = stalledHarness();
     h.enqueue([{ issue: 101, mode: 'full', tier: 'strong' }]);
     h.tick();
     h.advance(31 * 60 * 1000);
 
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(h.tick().redispatched).toEqual(['issue:101']);
+      expect(h.state().entries[0].tier).toBe('strong');
+      h.advance(60 * 60_000);
+    }
     const result = h.tick();
     expect(result.failed).toEqual(['issue:101']);
-    expect(h.state().entries.find((e) => e.issue === 101)?.reason).toBe('stall-at-strongest-tier');
+    expect(h.state().entries.find((e) => e.issue === 101)?.reason).toBe('recovery-cap');
   });
 
   it('an unverified exit at the strongest tier fails the unit and attributes last_tool from the dispatch log (#591)', () => {
@@ -1313,6 +1433,7 @@ describe('stall/escalation ladder (AC4)', () => {
     h.tick();
     // The setup milestone records the branch (captured into slot.branch).
     h.setMilestone(101, 'setup', 'done', undefined, { branch });
+    writeToolUseLog(h.spawnCalls[h.spawnCalls.length - 1].logFile);
     h.tick();
     return {
       h,
@@ -1402,10 +1523,15 @@ describe('stall/escalation ladder (AC4)', () => {
     h.openPrs.set('feature/101-x', 3999);
     h.advance(60 * 60 * 1000); // well past the stall allowance; the agent stays ALIVE
 
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(h.tick().redispatched).toEqual(['issue:101']);
+      expect(h.state().entries[0].tier).toBe('strong');
+      h.advance(60 * 60_000);
+    }
     const result = h.tick();
     expect(result.parked).toHaveLength(0);
     expect(result.failed).toEqual(['issue:101']);
-    expect(h.state().entries.find((e) => e.issue === 101)?.reason).toBe('stall-at-strongest-tier');
+    expect(h.state().entries.find((e) => e.issue === 101)?.reason).toBe('recovery-cap');
     expect(h.openPrLookups).toHaveLength(0); // never even asked
   });
 
@@ -1519,6 +1645,11 @@ describe('pushed-commit stall signal for a slot no milestone ever named (#684)',
     h.setMilestone(101, 'implement', 'done');
     h.advance(31 * 60 * 1000);
 
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(h.tick().redispatched).toEqual(['issue:101']);
+      expect(h.state().entries[0].tier).toBe('strong');
+      h.advance(60 * 60_000);
+    }
     const result = h.tick();
     expect(result.failed).toEqual(['issue:101']); // strongest tier: terminal — the issue:4156 kill shape
     const failed = h.journal.read().find((e) => e.event === 'unit-failed' && e.issue === 101);
@@ -1796,7 +1927,7 @@ describe('ground-truth outage pause (decision 2, option A)', () => {
     h.unreachable.delete(101); // truth returns: no milestone exists (known-absent)
     const result = h.tick();
     expect(result.redispatched).toEqual(['issue:101']); // NOW the ladder decides
-    expect(h.state().entries.find((e) => e.issue === 101)?.tier).toBe('mid');
+    expect(h.state().entries.find((e) => e.issue === 101)?.tier).toBe('mechanical');
   });
 });
 
@@ -1881,8 +2012,8 @@ describe('dispatch-health pause (#505: quota/auth walls never ride the per-unit 
     // 103 never dispatches while paused, even though a slot is free again.
     expect(h.state().entries.find((e) => e.issue === 103)?.status).not.toBe('dispatched');
     // the already-recovering units 101/102 are untouched by the pause.
-    expect(h.state().entries.find((e) => e.issue === 101)?.tier).toBe('mid');
-    expect(h.state().entries.find((e) => e.issue === 102)?.tier).toBe('mid');
+    expect(h.state().entries.find((e) => e.issue === 101)?.tier).toBe('mechanical');
+    expect(h.state().entries.find((e) => e.issue === 102)?.tier).toBe('mechanical');
   });
 
   it('a verified completion resets the consecutive-suspect counter', () => {
@@ -2259,6 +2390,7 @@ describe('tier progression across the ladder', () => {
     const modelOf = (cmd: string[]): string => cmd[cmd.indexOf('--model') + 1];
     const models: string[] = [modelOf(h.spawnCalls[0].cmd)];
     for (let i = 0; i < 2; i++) {
+      writeToolUseLog(h.spawnCalls[h.spawnCalls.length - 1].logFile);
       h.alive.delete(h.spawnCalls[h.spawnCalls.length - 1].pid); // agent exits, nothing done
       h.tick();
       models.push(modelOf(h.spawnCalls[h.spawnCalls.length - 1].cmd));
@@ -2639,12 +2771,14 @@ describe('#468 AC2: teardown + report dispatch on merge', () => {
     h.tick(); // report agent #1 (mechanical/haiku)
 
     // report agent dies without posting anything — redispatched at mid
+    writeToolUseLog(h.spawnCalls[h.spawnCalls.length - 1].logFile);
     h.alive.delete(h.spawnCalls[h.spawnCalls.length - 1].pid);
     let result = h.tick();
     expect(result.redispatched).toEqual(['issue:101']);
     expect(h.spawnCalls[h.spawnCalls.length - 1].cmd.join(' ')).toMatch(/sonnet/);
 
     // dies again → strong
+    writeToolUseLog(h.spawnCalls[h.spawnCalls.length - 1].logFile);
     h.alive.delete(h.spawnCalls[h.spawnCalls.length - 1].pid);
     result = h.tick();
     expect(result.redispatched).toEqual(['issue:101']);
@@ -2707,6 +2841,7 @@ describe('#468 AC2: teardown + report dispatch on merge', () => {
     // "waiting for the deploy run") → verify-complete` from the bug report.
     // Completion must still require the report milestone, not silently fall
     // back to the issue's already-closed status.
+    writeToolUseLog(h.spawnCalls[h.spawnCalls.length - 1].logFile);
     h.alive.delete(h.spawnCalls[h.spawnCalls.length - 1].pid);
     const result = h.tick();
     expect(result.completed).toEqual([]);
@@ -3511,7 +3646,7 @@ describe('zombie-run fencing on redispatch (#504)', () => {
     expect(h.fenceCalls[1].takeover).not.toBe(h.fenceCalls[0].takeover);
     const slot = h.state().slots.find((s) => s.unit === 'issue:504');
     expect(slot?.gen).toBe(2);
-    expect(slot?.recoveries).toBe(2);
+    expect(slot?.process_retries).toBe(2);
     expect(h.spawnCalls[2].prompt).toContain('--gen 2');
   });
 
@@ -3812,14 +3947,14 @@ describe('#683: fence lifecycle — write → bind → release, and the defer cl
   });
 
   it('breaks the exact #683 livelock: a takeover deferring to a ghost is not failed at the cap (AC3/AC5)', () => {
-    // mechanical → mid → strong, each recovery re-fencing. The gen-2 takeover then
+    // Two process retries, each recovery re-fencing. The gen-2 takeover then
     // DEFERS (its log carries the checkpoint verdict for the trail run). Before #683
     // this defer read as a third unverified exit — `unverified-exit-at-strongest-tier`,
     // unit failed, the issue's work untouched. Now it is a no-op that redispatches.
-    const h = takeover(); // recoveries=1, tier=mid, fence gen 1, takeover bound
+    const h = takeover(); // process_retries=1, tier=mechanical, fence gen 1, takeover bound
     h.advance(HOUR + 1000);
-    h.tick(); // recovery 2: fence gen 2, tier strong, recoveries 2
-    expect(h.state().entries.find((e) => e.issue === 683)?.tier).toBe('strong');
+    h.tick(); // retry 2: fence gen 2, same tier
+    expect(h.state().entries.find((e) => e.issue === 683)?.tier).toBe('mechanical');
 
     const deferringTakeover = h.spawnCalls[2];
     writeFenceAbortLog(deferringTakeover.logFile, RUN, 2, 'slot-1-r2');
@@ -3832,10 +3967,10 @@ describe('#683: fence lifecycle — write → bind → release, and the defer cl
     expect(result.redispatched).toEqual(['issue:683']);
     expect(h.events().some((e) => e.detail === 'unverified-exit-at-strongest-tier')).toBe(false);
     expect(h.events().some((e) => e.event === 'deferred-to-owner')).toBe(true);
-    // The defer consumed NO rung: still strong, still 2 recoveries — the ladder the
+    // The defer consumed NO rung: still mechanical, still 2 retries — the ladder the
     // issue watched climb to its cap never moved.
-    expect(h.state().entries.find((e) => e.issue === 683)?.tier).toBe('strong');
-    expect(h.state().slots.find((s) => s.unit === 'issue:683')?.recoveries).toBe(2);
+    expect(h.state().entries.find((e) => e.issue === 683)?.tier).toBe('mechanical');
+    expect(h.state().slots.find((s) => s.unit === 'issue:683')?.process_retries).toBe(2);
     // The successor owns generation 3 and is bound to its own pid — the loop cannot
     // recur on this trail (AC8: the takeover for the new fence proceeds).
     expect(h.fenceCalls).toHaveLength(3);

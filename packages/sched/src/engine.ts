@@ -20,8 +20,8 @@
  *      external advance (kill the leftover agent, complete); new milestone or
  *      pushed commit → progress; no progress for the in-flight phase's
  *      stall timeout (`stall_timeout_ms`, or a per-phase override —
- *      `implement` defaults to 90 min, #495) → redispatch one tier
- *      stronger (cap 2, then failed)
+ *      `implement` defaults to 90 min, #495) → retry at the same tier
+ *      (cap 2, then failed)
  *    - `exited`/`verifying` slots: the agent exited — completion is verified
  *      against ground truth, never assumed (AC2); an exit whose milestone is
  *      the ship phase's `awaiting-merge` (with `pr=`) is a VERIFIED park:
@@ -148,6 +148,7 @@ import {
   usageParserFor,
 } from './run-log';
 import { assignToIdleSlot, computeAssignments, freeCapacity, setPaused } from './scheduler';
+import { latestWork } from './stall-progress';
 import {
   advanceStreak,
   CLEARED_ENTRY_DEDUP_MARKERS,
@@ -295,7 +296,7 @@ export interface TickResult {
   teardownDone: string[];
   /** Units whose teardown failed a step this tick (#468) — degradation, not unit failure. */
   teardownFailed: string[];
-  /** Units redispatched one tier stronger (stall or unverified exit). */
+  /** Units redispatched after recovery, including same-tier retries. */
   redispatched: string[];
   /**
    * Units that hit a failure rail. Full-cycle units end `failed`; MERGED
@@ -932,6 +933,7 @@ function spawnAndRecord(
     // start", the anchor `runs.jsonl`'s duration_ms is measured from.
     spawned_at: now.toISOString(),
     log_offset_at_spawn: logOffset,
+    work_counts: undefined,
   };
   const next =
     slot.status === 'assigned' || slot.status === 'recovering'
@@ -1018,7 +1020,7 @@ function spawnUnit(ctx: TickCtx, state: SchedState, unit: string): SchedState {
           // the same label the fence announced and the bind names (one spelling,
           // `takeoverLabelFor`). Descriptive only: ownership is decided by run id +
           // generation, never by matching this label (AC7).
-          slot.gen > 0 ? takeoverLabelFor(slot.id, slot.recoveries) : undefined,
+          slot.gen > 0 ? takeoverLabelFor(slot.id, attempts(slot)) : undefined,
           // #887: the repo's detected merge mechanism decides detached vs attached ship.
           ctx.mechanism
         ),
@@ -1271,7 +1273,7 @@ function spawnReportAgent(ctx: TickCtx, state: SchedState, unit: string): SchedS
       entry.cleanup,
       slot.gen,
       // #683 AC6, same rule as the cycle-agent prompt above.
-      slot.gen > 0 ? takeoverLabelFor(slot.id, slot.recoveries) : undefined
+      slot.gen > 0 ? takeoverLabelFor(slot.id, attempts(slot)) : undefined
     ),
     phase: 'report',
     // Merged-aware: the PR is merged — a report spawn failure never blocks
@@ -1405,6 +1407,41 @@ function blockTransitiveDependents(
  */
 const RUN_ID_FOR_ISSUE_RE = /^r-(\d+)-[0-9a-f]{4,}$/;
 
+function attempts(slot: SlotEntry): number {
+  return slot.recoveries + (slot.process_retries ?? 0);
+}
+
+// GroundTruth reads only the trusted trail. A gate's mechanical next=setup
+// can contradict the remote checks runstate resume just performed (#1390).
+function effectivePhase(slot: SlotEntry, m: GroundTruthMilestone | null, unit: string, now: Date) {
+  const ordinary = m?.keys.next ?? slot.phase;
+  if (
+    !m ||
+    m.phase !== 'gate' ||
+    m.status !== 'done' ||
+    ordinary !== 'setup' ||
+    isReportSlot(slot) ||
+    slot.spawned_at === null ||
+    !(Date.parse(m.at) >= Date.parse(slot.spawned_at) && Date.parse(m.at) <= now.getTime()) ||
+    Number(RUN_ID_FOR_ISSUE_RE.exec(m.run)?.[1]) !== issueOfUnit(unit) ||
+    (slot.run_id && slot.run_id !== m.run)
+  )
+    return ordinary;
+  const { resumed_from, verified } = m.keys;
+  if (verified === 'branch' && resumed_from === 'plan') return 'plan';
+  if (
+    verified === 'pr' &&
+    (resumed_from === 'ship-wait' || resumed_from === 'ship-teardown' || resumed_from === 'ship')
+  )
+    return 'ship';
+  if (
+    (verified === 'branch,head' || verified === 'head,branch') &&
+    (resumed_from === 'implement' || resumed_from === 'review' || resumed_from === 'ship')
+  )
+    return resumed_from;
+  return ordinary;
+}
+
 /** A phase name safe to hand to the CLI, matching the milestone grammar's shape. */
 const PHASE_TOKEN_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
@@ -1477,7 +1514,7 @@ function writeFence(
   // slot's counter is bumped by this recovery's transition right after. Every later
   // reader of the same dispatch (the spawn-path bind, the exit-path release) derives
   // the label from the BUMPED counter via `takeoverLabelFor`, so both spellings agree.
-  const takeover = takeoverLabelFor(slot.id, slot.recoveries + 1);
+  const takeover = takeoverLabelFor(slot.id, attempts(slot) + 1);
 
   const outcome = ctx.deps.fencer(issue, run, phase, takeover);
   if (!outcome.ok) {
@@ -1513,7 +1550,7 @@ function bindFenceToSpawn(
   const binder = ctx.deps.fenceBinder;
   if (binder === undefined || slot.gen <= 0 || slot.run_id === null) return;
   const phase = slot.fence_phase ?? slot.phase ?? 'gate';
-  const takeover = takeoverLabelFor(slot.id, slot.recoveries);
+  const takeover = takeoverLabelFor(slot.id, attempts(slot));
   const outcome = binder(issue, slot.run_id, phase, takeover, slot.gen, pid, pidStart);
   journal(ctx, outcome.ok ? 'fence-bound' : 'fence-bind-failed', unit, {
     slot: slot.id,
@@ -1540,7 +1577,7 @@ function releaseFenceOnExit(ctx: TickCtx, unit: string, issue: number, slot: Slo
   const releaser = ctx.deps.fenceReleaser;
   if (releaser === undefined || slot.gen <= 0 || slot.run_id === null) return;
   const phase = slot.fence_phase ?? slot.phase ?? 'gate';
-  const takeover = takeoverLabelFor(slot.id, slot.recoveries);
+  const takeover = takeoverLabelFor(slot.id, attempts(slot));
   const outcome = releaser(issue, slot.run_id, phase, takeover, slot.gen);
   journal(ctx, outcome.ok ? 'fence-released' : 'fence-release-failed', unit, {
     slot: slot.id,
@@ -1574,8 +1611,7 @@ function failOrAdoptOpenPr(
   slot: SlotEntry,
   report: boolean,
   // #629: never `'dispatch-failure'` in practice — `enterRecovery` only
-  // reaches this function under `escalate: true` (its cap-check is itself
-  // gated on `escalate`), and a `dispatch-failure` cause always passes
+  // reaches the bounded retry limit. A `dispatch-failure` cause always passes
   // `escalate: false`. Kept as the two-member union `enterRecovery` uses
   // before its escalate check, so a maintainer reading this signature does
   // not read "a spend wall can terminally fail a unit" as a live path.
@@ -1624,9 +1660,11 @@ function failOrAdoptOpenPr(
   // designed signal that a human, not a stronger model, is next.
   const reason = report
     ? 'report-escalation-cap'
-    : slot.recoveries >= ESCALATION_CAP
-      ? 'escalation-cap'
-      : `${cause}-at-strongest-tier`;
+    : attempts(slot) >= ESCALATION_CAP && slot.process_retries
+      ? 'recovery-cap'
+      : slot.recoveries >= ESCALATION_CAP
+        ? 'escalation-cap'
+        : `${cause}-at-strongest-tier`;
   // #591/#620: surface `last_tool` on the terminal `unit-failed` journal
   // entry too — the `evidence` object already carries it for the non-terminal
   // `verify-incomplete` journal event, because BOTH rails that reach here
@@ -1638,20 +1676,7 @@ function failOrAdoptOpenPr(
   // survives regardless of which tick reaches this decision. It stays
   // OPTIONAL: a slice with no parseable `tool_use` yields null, hence the
   // guard below.
-  const extra = {
-    ...(typeof evidence.last_tool === 'string' ? { last_tool: evidence.last_tool } : {}),
-    ...(prCheck !== 'skipped' ? { pr_check: prCheck } : {}),
-    // #684 AC3: the terminal stall verdict keeps what it checked — last
-    // milestone time, last observed head, head at decision time — so a false
-    // `stall-at-strongest-tier` (the issue:4156 kill, `last_head` never
-    // populated) is diagnosable from the `unit-failed` entry alone. The keys
-    // are present only when the caller supplied them: a stall passes all
-    // three (nulls included — `last_head: null` IS the diagnostic), while a
-    // `verify-incomplete` exit passes none.
-    ...('last_milestone_at' in evidence ? { last_milestone_at: evidence.last_milestone_at } : {}),
-    ...('last_head' in evidence ? { last_head: evidence.last_head } : {}),
-    ...('decision_head' in evidence ? { decision_head: evidence.decision_head } : {}),
-  };
+  const extra = { ...evidence, ...(prCheck !== 'skipped' ? { pr_check: prCheck } : {}) };
   return failUnit(ctx, state, unit, reason, {
     merged: report,
     extra: Object.keys(extra).length > 0 ? extra : undefined,
@@ -1659,10 +1684,8 @@ function failOrAdoptOpenPr(
 }
 
 /**
- * The recovery decision for a unit that must be redispatched one tier
- * stronger (stall or unverified exit, AC4). At the escalation cap or the
- * strongest tier, the unit fails instead — the designed signal that a human,
- * not a stronger model, is next. Report agents (#468) climb their own
+ * Stalls and silent exits retry at the same tier. Only an evidenced
+ * unverified exit advances the model ladder. Both share the retry limit. Report agents (#468) climb their own
  * mechanical-starting ladder and fail MERGED-AWARE at the cap: the PR is
  * already merged, so dependents stay released.
  */
@@ -1684,11 +1707,12 @@ function enterRecovery(
   // (a spend/rate wall is not the issue's fault), so the respawn keeps the
   // slot's CURRENT tier and `recoveries` count unchanged. #683/#685: the
   // `deferred-to-owner` and `announced-wait` causes pass it too — both are
-  // known-recoverable conditions, not capability signals. Every other caller
-  // keeps the default (`true`), unaffected.
+  // known-recoverable conditions, not capability signals. Escalation requires an explicit request.
   options: { escalate?: boolean } = {}
 ): SchedState {
-  const escalate = options.escalate ?? true;
+  const escalate = causeEvent === 'verify-incomplete' && options.escalate === true;
+  const processRetry =
+    causeEvent === 'stalled' || (causeEvent === 'verify-incomplete' && !escalate);
   const issue = issueOfUnit(unit);
   if (issue === null) return state;
   const now = ctx.deps.now();
@@ -1713,35 +1737,27 @@ function enterRecovery(
   }
 
   const report = isReportSlot(slot);
-  let resolvedTier: ModelTier;
-  if (escalate) {
-    const escalated = report ? reportTierFor(slot.recoveries + 1) : escalateTier(entry.tier);
-    if (slot.recoveries >= ESCALATION_CAP || escalated === null) {
-      // #629: unreachable with `causeEvent === 'dispatch-failure'`,
-      // `'deferred-to-owner'` (#683) or `'announced-wait'` (#685) — all three
-      // causes always pass `escalate: false` above, so this branch (and the
-      // narrower `causeEvent` type `failOrAdoptOpenPr` declares) is never
-      // actually asked to terminally fail a unit over a provider wall, a
-      // defer, or an announced wait.
-      return failOrAdoptOpenPr(
-        ctx,
-        state,
-        unit,
-        slot,
-        report,
-        causeEvent as 'stalled' | 'verify-incomplete',
-        cause,
-        evidence
-      );
-    }
-    resolvedTier = escalated;
-  } else {
-    // An unescalated redispatch keeps the CURRENT tier — `reportTierFor`
-    // evaluated at the unchanged `slot.recoveries` for a report slot (mirrors
-    // `recordDispatchRunLog`'s own tier expression), `entry.tier` verbatim
-    // otherwise — never `escalateTier`/`recoveries + 1`.
-    resolvedTier = report ? (reportTierFor(slot.recoveries) ?? entry.tier) : entry.tier;
+  const currentTier = report ? (reportTierFor(slot.recoveries) ?? entry.tier) : entry.tier;
+  const resolvedTier = escalate
+    ? report
+      ? reportTierFor(slot.recoveries + 1)
+      : escalateTier(entry.tier)
+    : currentTier;
+  const capped = (escalate || processRetry) && attempts(slot) >= ESCALATION_CAP;
+  evidence = {
+    ...evidence,
+    tier: capped ? currentTier : (resolvedTier ?? currentTier),
+    recovery_reason: cause,
+    tier_decision: capped || !resolvedTier ? 'stop' : escalate ? 'escalate' : 'same-tier',
+    ...(slot.last_progress_at ? { last_progress_at: slot.last_progress_at } : {}),
+  };
+  if (
+    (causeEvent === 'stalled' || causeEvent === 'verify-incomplete') &&
+    (capped || resolvedTier === null)
+  ) {
+    return failOrAdoptOpenPr(ctx, state, unit, slot, report, causeEvent, cause, evidence);
   }
+  if (resolvedTier === null) throw new Error('Missing recovery tier');
 
   // Fence BEFORE the respawn (#504 AC1/AC4): `killUnitAgent` above only reaches a pid
   // this process can see and signal, and #472 proved that is not the same as a dead
@@ -1755,6 +1771,7 @@ function enterRecovery(
     'recovering',
     {
       pid: null,
+      ...(processRetry ? { process_retries: (slot.process_retries ?? 0) + 1 } : {}),
       recoveries: escalate ? slot.recoveries + 1 : slot.recoveries,
       gen: fenced !== null ? fenced.gen : slot.gen,
       // Only a fence that actually landed starts the short takeover watch: an
@@ -1934,7 +1951,10 @@ function applyProgressSignals(
     if (slot.branch === null && typeof truth.milestone.keys.branch === 'string') {
       next = patchSlot(next, slot.id, { branch: truth.milestone.keys.branch }, now);
     }
-    if (Date.parse(truth.milestone.at) > Date.parse(slot.last_progress_at ?? '')) {
+    if (
+      Date.parse(truth.milestone.at) <= now.getTime() &&
+      Date.parse(truth.milestone.at) > Date.parse(slot.last_progress_at ?? '')
+    ) {
       progressed = true;
       milestoneAdvanced = true;
     }
@@ -2054,7 +2074,11 @@ function journalMilestoneProgressIfDue(
     // `at` is the decision clock; `since` is the streak's onset. Both are
     // needed: `ticks_persisted` is a TICK count, which maps to no fixed
     // wall-clock across operator-tunable tick intervals.
+    const active = effectivePhase(cur, milestone, unit, now);
     journal(ctx, 'progress', unit, {
+      active_phase: active,
+      stall_timeout_ms: stallTimeoutForSlot(ctx.dispatch, active, cur.fenced_at),
+      ...(cur.last_progress_at ? { last_progress_at: cur.last_progress_at } : {}),
       slot: slotId,
       detail: `milestone ${milestone.phase}/${milestone.status}`,
       run: milestone.run,
@@ -2600,13 +2624,44 @@ function reconcileRunning(
   // AFTER it (#495). Falls back to `slot.phase` (set to 'gate' at spawn,
   // 'report' for a report agent) for the brief window before any milestone
   // has posted.
-  const activePhase = truth.milestone?.keys.next ?? slot.phase;
+  const activePhase = effectivePhase(slot, truth.milestone, unit, now);
   // A takeover that has posted NOTHING since it was fenced in gets the short fence
   // window instead of the phase's full allowance (#504 AC4) — a takeover can die on its
   // own first breath, and waiting out an `implement`-length timeout to notice wastes the
   // time the redispatch was meant to save.
   const stallTimeoutMs = stallTimeoutForSlot(ctx.dispatch, activePhase, slot.fenced_at);
   if (msSinceLastProgress(slot, now) >= stallTimeoutMs) {
+    // Only inspect bounded dispatch output at the deadline. The actual
+    // completion time, never the time of this poll, anchors any extension.
+    const work =
+      slot.fenced_at === null && slot.log_offset_at_spawn != null
+        ? latestWork(
+            readDispatchLog(
+              dispatchLogPath(ctx.deps.store.runsDir, unit),
+              slot.log_offset_at_spawn,
+              512 * 1024
+            ),
+            activePhase,
+            slot,
+            now
+          )
+        : null;
+    if (work && now.getTime() - work.at < stallTimeoutMs) {
+      const at = new Date(work.at).toISOString();
+      journal(ctx, 'progress', unit, {
+        slot: slot.id,
+        detail: work.kind,
+        active_phase: activePhase,
+        stall_timeout_ms: stallTimeoutMs,
+        last_progress_at: at,
+      });
+      return patchSlot(
+        progress.state,
+        slot.id,
+        { last_progress_at: at, work_counts: work.counts },
+        now
+      );
+    }
     return enterRecovery(ctx, progress.state, unit, 'stalled', 'stall', truth, {
       active_phase: activePhase,
       stall_timeout_ms: stallTimeoutMs,
@@ -2896,15 +2951,12 @@ function completeUnitOrRecover(
   const hasMilestoneProgress =
     truth.milestone !== null &&
     slot.spawned_at !== null &&
+    Date.parse(truth.milestone.at) <= ctx.deps.now().getTime() &&
     Date.parse(truth.milestone.at) > Date.parse(slot.spawned_at);
   const progressed =
-    // An unreadable log remains unknown, preserving the existing conservative
-    // recovery rail. A tool call is concrete agent progress; arbitrary text is
-    // not, so an early stop that only leaves output stays on the same tier.
-    !resolved.logReadable ||
-    resolved.hasUsage ||
-    resolved.lastTool !== null ||
-    hasMilestoneProgress;
+    // Explicit incomplete-work policy: require evidence of work before
+    // escalating. Missing logs and process death alone are not evidence.
+    resolved.hasUsage || resolved.lastTool !== null || hasMilestoneProgress;
   next = recordDispatchOutcome(ctx, next, unit, slot, suspect);
   return enterRecovery(
     ctx,

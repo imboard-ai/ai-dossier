@@ -1062,6 +1062,28 @@ export function validateState(data: unknown): SchedState {
     ) {
       throw new Error(`Slot ${slot.id}: last_head must be a string or null`);
     }
+    if (
+      slot.work_counts !== undefined &&
+      (!Array.isArray(slot.work_counts) ||
+        slot.work_counts.length > 32 ||
+        slot.work_counts.some(
+          (pair) =>
+            !Array.isArray(pair) ||
+            pair.length !== 2 ||
+            typeof pair[0] !== 'string' ||
+            pair[0].length > 128 ||
+            !Number.isSafeInteger(pair[1]) ||
+            pair[1] < 1
+        ))
+    ) {
+      throw new Error(`Slot ${slot.id}: invalid work_counts`);
+    }
+    if (
+      slot.process_retries !== undefined &&
+      (!Number.isSafeInteger(slot.process_retries) || slot.process_retries < 0)
+    ) {
+      throw new Error(`Slot ${slot.id}: process_retries must be a non-negative integer`);
+    }
     if (!Number.isInteger(slot.recoveries) || slot.recoveries < 0) {
       throw new Error(`Slot ${slot.id}: recoveries must be a non-negative integer`);
     }
@@ -1573,6 +1595,7 @@ export const CLEARED_SLOT_FIELDS = {
   // #524: a released slot holds no dispatch — its next spawn stamps these fresh.
   spawned_at: null,
   log_offset_at_spawn: null,
+  work_counts: undefined,
   // #610: a released slot owns no dispatch to have journalled a stale
   // milestone for.
   stale_milestone_ignored_for: null,
@@ -1604,7 +1627,7 @@ export function transitionSlot(
   }
   const slots = [...state.slots];
   const clearing = to === 'idle' ? CLEARED_SLOT_FIELDS : {};
-  const resetting = to === 'idle' ? { recoveries: 0 } : {};
+  const resetting = to === 'idle' ? { recoveries: 0, process_retries: 0 } : {};
   slots[idx] = transition(
     'slot',
     (from) => allowedSlotTransitions(from as SlotStatus),

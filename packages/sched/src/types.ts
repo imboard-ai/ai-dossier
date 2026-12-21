@@ -987,6 +987,10 @@ export interface SlotEntry {
   last_head: string | null;
   /** Recovery attempts for the current unit (stall ladder, cap 2 — RFC-0001 §C.1). */
   recoveries: number;
+  /** Same-tier process retries share the cap but never advance the model ladder. */
+  process_retries?: number;
+  /** Dispatch-local tool high-water marks retained across log truncation. */
+  work_counts?: [string, number][];
   /**
    * Runstate generation the agent in this slot owns (#504). 0 for a first dispatch —
    * the generation of a run that was never fenced — and the generation the fence
@@ -2149,6 +2153,11 @@ export type SlotReleaseReason =
 export interface JournalEvent extends Partial<GateIdentity> {
   ts: string;
   event: JournalEventName;
+  active_phase?: string | null;
+  stall_timeout_ms?: number;
+  last_progress_at?: string;
+  tier_decision?: 'same-tier' | 'escalate' | 'stop';
+  recovery_reason?: string;
   /** Unit the event concerns (`issue:<n>` / `batch:<id>`; parallel member events use `batch:<id>` plus `issue`), when applicable. */
   unit?: string;
   slot?: number;
