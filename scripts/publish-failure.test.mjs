@@ -14,7 +14,13 @@ function compile(job) {
   );
   expect(steps).toHaveLength(1);
   const [step] = steps;
-  return new Script(`(async () => {\n${step.with.script}\n})()`, { filename: job });
+  // Match actions/github-script@v7 injected parameter names so redeclarations fail too.
+  return new Script(
+    `(async function(require, __original_require__, github, octokit, context, core, exec, glob, io) {
+      ${step.with.script}
+    })(undefined, undefined, github, github, context, core)`,
+    { filename: job }
+  );
 }
 
 it('opens one tracking issue, comments on repeat failure, then closes it on recovery', async () => {
@@ -30,10 +36,7 @@ it('opens one tracking issue, comments on repeat failure, then closes it on reco
     head_sha: 'abc1234',
   };
   const issues = {
-    listForRepo: vi
-      .fn()
-      .mockResolvedValueOnce({ data: [] })
-      .mockResolvedValue({ data: [{ number: 42, title }] }),
+    listForRepo: vi.fn(),
     create: vi.fn().mockResolvedValue({ data: { number: 42 } }),
     createComment: vi.fn(),
     update: vi.fn(),
@@ -43,8 +46,12 @@ it('opens one tracking issue, comments on repeat failure, then closes it on reco
       data: { jobs: [{ name: 'publish', conclusion: 'failure' }] },
     }),
   };
+  const paginate = vi
+    .fn()
+    .mockResolvedValueOnce([])
+    .mockResolvedValue([{ number: 42, title }]);
   const sandbox = {
-    github: { rest: { issues, actions } },
+    github: { paginate, rest: { issues, actions } },
     context: { repo, payload: { workflow_run: run } },
     process: { env: workflow.env },
     core: { info: vi.fn() },
@@ -70,5 +77,10 @@ it('opens one tracking issue, comments on repeat failure, then closes it on reco
     issue_number: 42,
     body: expect.stringContaining('Recovered'),
   });
+  expect(paginate).toHaveBeenCalledTimes(3);
+  for (const [endpoint, params] of paginate.mock.calls) {
+    expect(endpoint).toBe(issues.listForRepo);
+    expect(params).toMatchObject({ ...repo, state: 'open', creator: 'github-actions[bot]' });
+  }
   expect(issues.update).toHaveBeenCalledWith({ ...repo, issue_number: 42, state: 'closed' });
 });
