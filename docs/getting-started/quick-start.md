@@ -50,15 +50,32 @@ Want to verify it first?
 npx @ai-dossier/cli verify https://raw.githubusercontent.com/imboard-ai/ai-dossier/main/examples/setup/scaffold-typescript-project.ds.md
 ```
 
-### 3. As a trigger skill — install it once, trigger by phrase
+### Agent skills
 
-Install a published dossier as a Claude Code skill that fires on a phrase:
+Try Today's Work Summary in a Git repository. The commands below work with stable `@ai-dossier/cli@0.110.0`. No `@next` install is needed. Install and authenticate your chosen agent separately.
+
+**Preview first.** Review the [skill source](https://dossier-registry.vercel.app/api/v1/dossiers/imboard-ai/git/today-summary-skill/content?version=1.0.3) before installing it. A skill can read your repository. Use the line for your agent to verify the file and preview an explicit executor without launching it.
 
 ```bash
-ai-dossier install-skill imboard-ai/skills/full-cycle-issue-skill
+# Claude Code
+ai-dossier run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code --dry-run
+# Codex
+ai-dossier run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
 ```
 
-Restart Claude Code, then trigger it naturally ("full cycle issue 42"). The skill invokes the versioned, signed dossier behind it — verified before every run. ([How trigger skills work →](../guides/claude-code-integration.md#dossiers-as-claude-code-skills))
+If verification blocks an unknown signer, stop and [check the key independently](../how-to/verify-signed-skill.md). The demo uses temporary trust. Only remove `--dry-run` to launch a trusted workflow from a regular terminal. A direct run needs no skill installation.
+
+**Install for reuse.** Pick one column. Installation writes a user skill. Open a fresh session in your repository and look for the name in the agent's menu before invoking it.
+
+| Step | Claude Code | Codex |
+| --- | --- | --- |
+| Install | `ai-dossier install-skill imboard-ai/git/today-summary-skill@1.0.3 --for claude` | `ai-dossier install-skill imboard-ai/git/today-summary-skill@1.0.3 --for codex` |
+| Discover | Type `/` and find `today-summary-skill` | Type `$` and find `today-summary-skill` |
+| Remove | `ai-dossier install-skill --for claude --remove today-summary-skill` | `ai-dossier install-skill --for codex --remove today-summary-skill` |
+
+The flags differ. `--for both` targets Claude Code and opencode, excluding Codex. Use `--for claude` for installation and `--llm claude-code` for execution. See [Codex skill management](../how-to/codex-skills.md) and [running with Codex](../how-to/codex-run.md).
+
+**Missing a flag?** In Bash, compare `type -a ai-dossier` and `ai-dossier --version` with `"$(npm prefix -g)/bin/ai-dossier" --version`. A repository's `node_modules/.bin` can shadow the global CLI, including an unbuilt checkout missing `dist/cli.js`. Run the global binary by full path or open a terminal outside the checkout.
 
 ---
 
