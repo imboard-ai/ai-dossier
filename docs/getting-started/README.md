@@ -31,6 +31,12 @@ For MCP server integration, registry configuration, and authentication details, 
 ai-dossier verify https://raw.githubusercontent.com/imboard-ai/ai-dossier/main/examples/test/hello-world.ds.md
 ```
 
+Without a global install, use this equivalent command.
+
+```bash
+npx @ai-dossier/cli verify https://raw.githubusercontent.com/imboard-ai/ai-dossier/main/examples/test/hello-world.ds.md
+```
+
 With an empty trust store, expect a valid checksum and signature followed by `BLOCK` (exit 1). The signer is unknown to your CLI. Verify the key independently before trusting it. This command does not run the example.
 
 ## Next Steps
