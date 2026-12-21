@@ -62,7 +62,7 @@ flowchart LR
 **Works with**: Claude, ChatGPT, Cursor, any LLM — no vendor lock-in
 **Works with Agent Skills / `SKILL.md`**: Dossier is a layer on top of Agent Skills, not a rival format. It adds signing and versioning, and you move skills in and out with `ai-dossier install-skill` and `ai-dossier skill-export`.
 
-**Status**: Protocol v1.0 (stable spec) | CLI v0.14.0 | 15+ example skills | Active development
+**Status**: Protocol v1.0 (stable spec) | [CLI releases](https://www.npmjs.com/package/@ai-dossier/cli?activeTab=versions) | 15+ example skills | Active development
 
 > **File conventions**: Dossiers use `.ds.md` (immutable instructions) and `.dsw.md` (mutable working files). Signed dossiers use standard `---` YAML frontmatter in the [Agent Skills](https://agentskills.io/specification) layout, so each one is also a valid skill; hand-written ones can use the readable `---dossier` JSON layout, which `ai-dossier sign` converts. [Learn more](docs/explanation/faq.md#which-frontmatter-layout-does-a-dossier-use)
 
