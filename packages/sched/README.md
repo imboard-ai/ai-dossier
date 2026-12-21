@@ -655,9 +655,9 @@ HEAD is compared.
 
 A finished gate is adopted once (#1314). Adopting it removes its record, so the next attempt on the
 same state launches the gate (or reuses a recorded pass, as above). Discarding it removes the record
-too, and the same attempt launches the gate. If the process that launched it is still alive, the run
-directory stays, because that process reads its result from there and then deletes it. A `run-*`
-directory that no record names is deleted a day later, when the next gate launches.
+too, and the same attempt launches the gate. A launcher or another reader still using the result
+keeps the run directory alive. Discarded diagnostics stay for about 24 hours from discard.
+A later gate launch sweeps day-old `run-*` directories once no record or live reader needs them.
 
 ### Blind engine detection (#1300)
 
@@ -1614,7 +1614,7 @@ import {
   type RunLoopOptions,   // #1233: runTick (off-thread tick) / heartbeatMs / maxTickHeartbeatMs / shouldHeartbeat
   writeInFlight, readInFlight, removeInFlight, listInFlight, // #1233: <state>/in-flight/ gate registry
   takeInFlight,          // #1314: take a finished run out of the registry before reading it
-  sweepOrphanRunDirs,    // #1314: delete day-old run directories that no record names
+  sweepOrphanRunDirs,    // #1314: delete day-old unregistered runs without live readers
   listOwnInFlight,       // #1301: the gates one engine pid launched or waits on
   inFlightAlive, inFlightFinished, inFlightDir, ensureInFlightDir, describeInFlight,
   waitingOnLiveGate, pidExists, IN_FLIGHT_RUN_FILES, IN_FLIGHT_RUN_DIR_PREFIX,

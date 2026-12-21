@@ -49,6 +49,8 @@ import {
   type GateIdentity,
   gateIdentityMismatch,
   gateResultFresh,
+  gateStopCommand,
+  hasLiveGateReaders,
   IN_FLIGHT_RUN_DIR_PREFIX,
   IN_FLIGHT_RUN_FILES,
   type InFlightCapRun,
@@ -294,7 +296,7 @@ function waitForRun(
     if (Date.now() >= deadlineMs) break;
     if (hint) {
       process.stderr.write(
-        `Waiting for ${record.capability} pid ${record.pid}. Ctrl-C leaves it running for adoption by the next engine or resume. To stop it: kill -TERM -- -${record.pid}\n`
+        `Waiting for ${record.capability} pid ${record.pid}. Ctrl-C leaves it running for adoption by the next engine or resume. To stop it: ${gateStopCommand(record.pid)}\n`
       );
       hint = false;
     }
@@ -446,19 +448,18 @@ function journalTimeout(gate: GateJournal | undefined, record: InFlightCapRun): 
 // next run's ownership. Only touch real run directories, not symlinks.
 function pinReader(record: InFlightCapRun, pid = process.pid): void {
   if (!fs.lstatSync(record.run_dir).isDirectory()) throw new Error('Invalid gate directory');
-  fs.closeSync(
-    fs.openSync(
-      path.join(record.run_dir, `reader-${pid}`),
-      fs.constants.O_CREAT |
-        fs.constants.O_WRONLY |
-        fs.constants.O_NOFOLLOW |
-        fs.constants.O_NONBLOCK,
-      0o600
-    )
-  );
+  // The registry lock serializes replacement of stale pins after PID reuse.
+  const marker = path.join(record.run_dir, `reader-${pid}`);
+  fs.rmSync(marker, { force: true });
+  fs.writeFileSync(marker, String(procStartTime(pid) ?? ''), { flag: 'wx', mode: 0o600 });
 }
 
-function releaseRun(dir: string, record: InFlightCapRun, launcher = false): void {
+function releaseRun(
+  dir: string,
+  record: InFlightCapRun,
+  launcher = false,
+  discarded = false
+): void {
   try {
     withRegistryLock(dir, () => {
       const run = record.run_dir;
@@ -468,9 +469,7 @@ function releaseRun(dir: string, record: InFlightCapRun, launcher = false): void
       }
       const released = path.join(run, 'launcher-released');
       fs.rmSync(path.join(run, `reader-${process.pid}`), { force: true });
-      const readers = fs
-        .readdirSync(run)
-        .some((name) => name.startsWith('reader-') && otherProcessAlive(Number(name.slice(7))));
+      const readers = hasLiveGateReaders(run);
       if (launcher && readers) {
         // A failure here can delay orphan cleanup but must not lose a verdict.
         try {
@@ -485,7 +484,11 @@ function releaseRun(dir: string, record: InFlightCapRun, launcher = false): void
         pinReader(record, record.launcher_pid);
       }
       removeInFlight(dir, record, {
-        keepRunDir: readers || waitingLauncher || fs.existsSync(path.join(run, 'discarded')),
+        keepRunDir:
+          discarded ||
+          readers ||
+          waitingLauncher ||
+          fs.existsSync(path.join(run, IN_FLIGHT_RUN_FILES.discarded)),
       });
     });
   } catch (error) {
@@ -497,19 +500,25 @@ function releaseRun(dir: string, record: InFlightCapRun, launcher = false): void
 /** Pin a finished result before unlocking. A concurrent launcher may release immediately. */
 function takeNoted(dir: string, record: InFlightCapRun, notes: string[], discard = false): boolean {
   const taken = withRegistryLock(dir, () => {
-    if (!takeInFlight(dir, record)) return false;
-    if (inFlightFinished(record)) pinReader(record);
+    if (readInFlight(dir, record.cwd, record.capability)?.run_dir !== record.run_dir) return false;
     if (discard && fs.lstatSync(record.run_dir, { throwIfNoEntry: false })?.isDirectory()) {
       // Creating a marker resets the orphan sweep clock at discard, even
       // when the launcher died days ago. Later releases must keep the logs.
       try {
-        fs.writeFileSync(path.join(record.run_dir, 'discarded'), '', { flag: 'wx', mode: 0o600 });
+        fs.writeFileSync(path.join(record.run_dir, IN_FLIGHT_RUN_FILES.discarded), '', {
+          flag: 'wx',
+          mode: 0o600,
+        });
       } catch (error) {
+        const now = new Date();
+        fs.utimesSync(record.run_dir, now, now);
         process.stderr.write(
           `⚠ sched: cannot mark discarded gate ${record.pid}: ${String(error)}\n`
         );
       }
     }
+    if (!takeInFlight(dir, record)) return false;
+    if (inFlightFinished(record)) pinReader(record);
     return true;
   });
   if (taken) return true;
@@ -551,7 +560,7 @@ function discardExisting(
     outcome = opts.outcomeOf(collect(existing, false, opts.maxBuffer, []), envelope);
   }
   journalGate(opts.gate, 'gate-discarded', existing, { reason, outcome, detail: heads });
-  releaseRun(opts.inFlightDir, existing);
+  releaseRun(opts.inFlightDir, existing, false, true);
 }
 
 /**

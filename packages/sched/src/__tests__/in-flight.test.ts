@@ -191,7 +191,15 @@ describe('in-flight capability runs (#1233)', () => {
 
     sweepOrphanRunDirs(dir, new Date(Date.now() + 25 * 60 * 60 * 1000));
     expect(fs.readdirSync(dir).sort()).toEqual(before.filter((n) => n !== 'run-orphan'));
+    // A delayed release must not restart the discard clock.
+    const discarded = path.join(pinned, 'discarded');
+    fs.writeFileSync(discarded, '');
+    fs.utimesSync(discarded, new Date(0), new Date(0));
     fs.unlinkSync(pin);
+    sweepOrphanRunDirs(dir);
+    expect(fs.existsSync(pinned)).toBe(false);
+    fs.mkdirSync(pinned);
+    if (procStartTime(process.pid) !== null) fs.writeFileSync(pin, '-1');
     sweepOrphanRunDirs(dir, new Date(Date.now() + 25 * 60 * 60 * 1000));
     expect(fs.existsSync(pinned)).toBe(false);
     expect(fs.existsSync(outside)).toBe(true);
