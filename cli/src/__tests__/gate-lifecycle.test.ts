@@ -235,7 +235,7 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     expect(launches()).toBe(3);
   });
 
-  it('journals an untracked gate when the in-flight record cannot be written', () => {
+  it('refuses an untracked gate when the in-flight record cannot be written', () => {
     const real = fs.renameSync;
     // The record is written tmp + rename; break only that rename.
     fs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
@@ -243,12 +243,13 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
       return real(from, to);
     }) as typeof fs.renameSync;
     try {
-      expect(run().outcome).toBe('ok');
+      expect(run().outcome).toBe('automation-broken');
     } finally {
       fs.renameSync = real;
     }
-    expect(events()).toEqual(['gate-untracked', 'gate-finished']);
-    expect(last('gate-untracked')?.detail).toContain('untracked');
+    expect(events()).toEqual(['gate-finished']);
+    expect(last('gate-finished')?.reason).toBe('launch-failed');
+    expect(launches()).toBe(0);
   });
 
   it('a gate that dies without a verdict says how, before its logs are deleted', () => {
@@ -566,6 +567,24 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
       expect(raced).toBe(true);
     };
 
+    it('fails closed on an unmovable record instead of retrying forever', () => {
+      hungOrphan();
+      const real = fs.renameSync;
+      let attempts = 0;
+      fs.renameSync = ((from, to) => {
+        if (String(from).startsWith(inFlight) && ++attempts === 1) throw new Error('read only');
+        real(from, to);
+      }) as typeof fs.renameSync;
+      syncBuiltinESMExports();
+      try {
+        expect(run({ ...CTX, resumable: false }).outcome).toBe('automation-broken');
+        expect(attempts).toBe(1);
+      } finally {
+        fs.renameSync = real;
+        syncBuiltinESMExports();
+      }
+    });
+
     it('of two adopters only one gets it; the other launches', () => {
       const record = hungOrphan();
       raceAfterRead(() => expect(takeInFlight(inFlight, record)).toBe(true));
@@ -632,7 +651,7 @@ exec "${gitPath}" "$@"
         );
         const pair = [startLauncher(), startLauncher()];
         await vi.waitUntil(
-          () => pair.every((p) => fs.existsSync(path.join(root, 'probe-' + p.launcher.pid))),
+          () => pair.every((p) => fs.existsSync(path.join(root, `probe-${p.launcher.pid}`))),
           WAIT
         );
         fs.writeFileSync(path.join(root, 'continue'), '');
@@ -641,9 +660,12 @@ exec "${gitPath}" "$@"
           WAIT
         );
         const observed = launches();
+        const record = readInFlight(inFlight, worktree, CAP);
         fs.writeFileSync(path.join(root, 'finish'), '');
         await Promise.all(pair.map((p) => p.closed));
         expect(observed).toBeLessThan(2);
+        expect(record).not.toBeNull();
+        expect(fs.existsSync(record?.run_dir ?? '')).toBe(false);
         expect(launches()).toBe(1);
         for (const p of pair)
           expect(JSON.parse(p.output())).toMatchObject({ status: 0, outcome: 'ok' });
