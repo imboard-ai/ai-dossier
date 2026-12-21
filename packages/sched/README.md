@@ -2045,18 +2045,25 @@ to skip the check entirely):
   tree left on disk: every not-torn-down run of a `done` batch (a kept batch's, or one
   a crash stranded), and a run of any ended batch whose teardown FAILED
   (`teardown_failed_at` — the message says so; the cause is in the `teardown-failed`
-  journal line, and the scheduler never retries it). For each kept path, `sched status` reports:
+  journal line, and the scheduler never retries it). For failed teardowns, `sched status` asks the
+  operator to verify ownership before probing or touching the checkout. For each
+  deliberately kept path it reports
   whether it still exists on disk; whether it is pool-claimed (the claim is held
   indefinitely until returned); and, via two local, read-only `git` probes scoped to
   that worktree's own `HEAD` (`git --no-optional-locks status --porcelain`, `git log
   HEAD --not --remotes`), whether it has uncommitted or unpushed work. The remedy is the
-  exact `git worktree remove <path>` or `worktree-pool return --path <path>` command,
-  properly shell-quoted — report-only, never executed. `reconcileKeptWorktrees`
+  proposed cleanup command. Verify the current owner, checkout and branch before
+  acting, especially after an ownership refusal (#1256). For member pool claims use
+  `worktree-pool return-assigned --path P --issue N --branch B --id ID` (0.7.9+).
+  The displayed `git worktree remove <path>` or `worktree-pool return --path <path>` command,
+  is shell-quoted for reporting and never executed by status. `reconcileKeptWorktrees`
   (`batch-dispatch.ts`, run every tick) separately clears the ledger's `worktree`/
   `pool_claimed` fields once there is DEFINITIVE evidence the cleanup already
   happened — the path no longer exists, or the pool itself reports it back as a warm
   spare — so the warning does not persist after the operator (or the pool) has already
-  dealt with it; it never removes anything itself. A candidate whose path is currently
+  dealt with it. For failed member cleanup, a missing path also requires
+  confirmation from Git and, for pool claims, release evidence from the original
+  pool inventory. Reconciliation never removes anything itself. A candidate whose path is currently
   claimed by a different, still in-flight batch is skipped (a returned pool worktree can
   be re-issued before the done batch's own field clears). Local-git-only, capped at 10
   probed candidates per run — no network call, so unlike `sched status --anchors` this

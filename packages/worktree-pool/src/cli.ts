@@ -111,6 +111,7 @@ Commands:
   status [--json]                 Show pool inventory (--json for callers)
   replenish [--count N]             Pre-warm spares up to target
   claim --issue N --branch B      Claim a warm worktree, print path
+  return-assigned --path P --issue N --branch B --id ID [--json]  Verify assignment under lock before return
   return --path P [--json]        Return worktree to pool (kills its processes first)
   refresh                         Fetch + rebuild all warm worktrees
   gc [--dry-run] [--yes]          Remove stale/orphaned worktrees (kills their processes first)
@@ -285,6 +286,7 @@ async function main(): Promise<void> {
         break;
       }
 
+      case 'return-assigned':
       case 'return': {
         const wtPath = flags.path ? String(flags.path) : null;
         if (!wtPath) {
@@ -293,7 +295,23 @@ async function main(): Promise<void> {
         }
         // Failures fall through to the outer catch, which prints the step and
         // exits 1 (#453). The entry is left `broken`, never `assigned`.
-        const returned = await returnWorktree(wtPath);
+        // A distinct command makes older clients reject the guarded operation
+        // instead of silently ignoring new flags on an ordinary return.
+        let expected: { issue: number; branch: string; id: string } | undefined;
+        if (command === 'return-assigned') {
+          if (
+            typeof flags.issue !== 'string' ||
+            !/^[1-9]\d*$/.test(flags.issue) ||
+            !Number.isSafeInteger(Number(flags.issue)) ||
+            typeof flags.branch !== 'string' ||
+            !flags.branch ||
+            typeof flags.id !== 'string' ||
+            !flags.id
+          )
+            throw new Error('return-assigned requires --issue N, --branch B and --id ID');
+          expected = { issue: Number(flags.issue), branch: flags.branch, id: flags.id };
+        }
+        const returned = await returnWorktree(wtPath, expected);
         if (boolFlag(flags.json)) {
           console.log(JSON.stringify(returned, null, 2));
           break;
@@ -447,7 +465,11 @@ async function main(): Promise<void> {
         console.error(`Pool entry ${err.entryId} is now marked 'broken' and was NOT destroyed.`);
       }
       console.error(`  Worktree left at: ${err.worktreePath}`);
-      console.error("  Inspect with 'worktree-pool status --json'; clear with 'worktree-pool gc'.");
+      console.error(
+        err.entryId === null
+          ? "  Verify current ownership with 'worktree-pool status --json' before touching the checkout."
+          : "  Inspect with 'worktree-pool status --json'; clear with 'worktree-pool gc'."
+      );
     }
     process.exit(1);
   }

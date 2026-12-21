@@ -9,6 +9,7 @@ import {
   runPoolExpectingFailure as runPoolExpectingFailureIn,
   runPool as runPoolIn,
   writePoolConfig,
+  writePoolState,
 } from './helpers/cli';
 import { createTempRepo, type TempRepo } from './helpers/setup';
 
@@ -37,6 +38,43 @@ describe.sequential('pool return failure modes', () => {
 
   afterEach(() => {
     repo.cleanup();
+  });
+
+  it('#1256 refuses reassignment between inspection and guarded return under lock', () => {
+    runPool('replenish --count 1');
+    const tree = runPool('claim --issue 901 --branch batch/old-m1-901').trim();
+    const before = state();
+    if (!before) throw Error('missing fixture state');
+    const command = `return-assigned --issue 901 --branch batch/old-m1-901 --path "${tree}" --id ${before.worktrees[0].id} --json`;
+    const marker = path.join(tree, 'keep');
+    fs.writeFileSync(marker, 'untouched');
+    const reassigned = {
+      ...before,
+      worktrees: before.worktrees.map((w) => ({ ...w, assigned_branch: 'batch/fresh' })),
+    };
+    writePoolState(poolDir, reassigned);
+    expect(runPoolExpectingFailure(command).output).toContain('Pool assignment');
+    expect(state()).toEqual(reassigned);
+    expect(fs.readFileSync(marker, 'utf8')).toBe('untouched');
+    const replacement = {
+      ...before,
+      worktrees: before.worktrees.map((w) => ({ ...w, id: `${w.id}-new` })),
+    };
+    writePoolState(poolDir, replacement);
+    expect(runPoolExpectingFailure(command).output).toContain('Pool assignment');
+    expect(state()).toEqual(replacement);
+    const alias = path.join(poolDir, 'alias');
+    fs.symlinkSync(tree, alias);
+    const duplicate = {
+      ...before,
+      worktrees: [...before.worktrees, { ...replacement.worktrees[0], path: 'alias' }],
+    };
+    writePoolState(poolDir, duplicate);
+    expect(runPoolExpectingFailure(command).output).toContain('Pool assignment');
+    expect(state()).toEqual(duplicate);
+    fs.unlinkSync(alias);
+    writePoolState(poolDir, before);
+    expect(JSON.parse(runPool(command)).verification.entry_status).toBe('warm');
   });
 
   it('leaves the entry broken (not assigned) when a dirty dir blocks the re-branch', () => {

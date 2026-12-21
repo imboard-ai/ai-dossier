@@ -33,6 +33,7 @@ Requires Node.js >= 20.0.0.
 | `worktree-pool status [--json]` | Show pool inventory (warm/assigned/broken counts); `--json` prints the whole inventory, including per-entry `status`, for callers. Not strictly read-only: first repairs [stale worktree links](#stale-worktree-links-self-heal) of pool entries (git metadata only) |
 | `worktree-pool replenish [--count N]` | Pre-warm spares up to target count, after repairing [stale worktree links](#stale-worktree-links-self-heal) |
 | `worktree-pool claim --issue N --branch B` | Claim a warm worktree, print path (repairs [stale worktree links](#stale-worktree-links-self-heal) first); exits non-zero, renaming nothing, if a folder named after the branch already exists |
+| `worktree-pool return-assigned --path P --issue N --branch B --id ID [--json]` | Verify issue, assignment and checked-out branch under the recycling lock. A lookup mismatch preserves the entry and tree. |
 | `worktree-pool return --path P [--json]` | Return worktree to pool for reuse; kills any process still running out of it first, self-checks on success, and on failure marks the entry `broken` and exits non-zero naming the step |
 | `worktree-pool refresh` | Fetch origin + rebuild in all warm worktrees |
 | `worktree-pool gc [--dry-run] [--yes]` | Remove stale/orphaned pool worktrees (never anything else), killing any process still running out of one first |
@@ -282,6 +283,8 @@ Note the two distinct fields, matching the two sections above: the top-level
 
 ### Programmatic use
 
+`returnWorktree(path, { issue, branch, id })` checks the optional expected assignment before recycling. A mismatch throws `ReturnFailure` at lookup without marking the entry broken.
+
 `returnWorktree` is `async` (it kills processes before recycling — see
 [Process cleanup](#process-cleanup)):
 
@@ -294,7 +297,8 @@ try {
 } catch (err) {
   if (err instanceof ReturnFailure) {
     // err.step (a ReturnStep), err.entryId, err.worktreePath, err.killedProcesses, err.killErrors
-    // The entry is 'broken' and the directory was NOT destroyed — unless
+    // A null entryId indicates lookup refusal and leaves assignments unchanged.
+    // Otherwise the entry is 'broken' and the directory is preserved unless
     // err.markError is non-null, which means the marking write itself failed
     // and pool state should be re-checked before the next claim.
   }

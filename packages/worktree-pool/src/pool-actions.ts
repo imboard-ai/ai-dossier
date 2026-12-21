@@ -319,6 +319,25 @@ function readState(poolDir: string): PoolState {
   return validateState(JSON.parse(raw));
 }
 
+function claimsPath(dir: string, entry: PoolWorktree, worktree: string): boolean {
+  const candidate = toAbs(dir, entry.path);
+  if (candidate === worktree) return true;
+  if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return false;
+  return fs.realpathSync(candidate) === fs.realpathSync(worktree);
+}
+
+/**
+ * Pool entries are direct children of the pool directory. A cold-path
+ * cleanup must reject a stale cold flag for a pool-owned member. Reading
+ * beside the target avoids discovering or initializing a host pool.
+ */
+export function poolOwnsPath(worktree: string): boolean {
+  const dir = path.dirname(worktree);
+  const statePath = getStatePath(dir);
+  if (!fs.statSync(statePath, { throwIfNoEntry: false })) return false;
+  return readState(dir).worktrees.some((w) => claimsPath(dir, w, worktree));
+}
+
 function writeState(poolDir: string, state: PoolState): void {
   const statePath = getStatePath(poolDir);
   fs.mkdirSync(path.dirname(statePath), { recursive: true });
@@ -1379,7 +1398,8 @@ export interface ReturnResult {
 
 /**
  * A `return` that failed, tagged with the step that failed (#453 AC1). The
- * pool entry has been left in `status: 'broken'` — not `assigned`, not `warm`
+ * lookup step leaves assignments unchanged (entryId is null). After lookup,
+ * the pool entry has been left in `status: 'broken'`
  * — and the worktree directory is deliberately NOT destroyed, so the failure
  * is inspectable and `gc` can clear it deliberately.
  *
@@ -1391,7 +1411,7 @@ export class ReturnFailure extends Error {
   readonly step: ReturnStep;
   readonly entryId: string | null;
   readonly worktreePath: string;
-  /** Why the entry could NOT be marked broken, or `null` when it was marked. */
+  /** Why the entry could NOT be marked broken, or `null` when marked or refused at lookup. */
   readonly markError: string | null;
   /** Processes killed before the failure (imboard-ai/ai-dossier#760), if any. */
   readonly killedProcesses: KilledProcess[];
@@ -1550,9 +1570,10 @@ function markEntryBroken(
 }
 
 /**
- * Recycle an assigned worktree back to `warm`.
+ * Recycle an assigned worktree back to `warm`. The optional expectation is checked
+ * under the recycling lock. A lookup refusal preserves the original assignment.
  *
- * Transactional in outcome (#453): it either finishes and returns a verified
+ * Once lookup succeeds (#453), it either finishes and returns a verified
  * `warm` entry, or it leaves the entry `broken` and throws a `ReturnFailure`
  * naming the step. It never leaves the entry `assigned`, never reports success
  * over an unverified pool, and — unlike the pre-#453 behaviour — never
@@ -1560,7 +1581,10 @@ function markEntryBroken(
  * (recorded id, actual on-disk path, a pool-owned temp branch) so `status`
  * shows it and `gc` can remove it.
  */
-export async function returnWorktree(worktreePath: string): Promise<ReturnResult> {
+export async function returnWorktree(
+  worktreePath: string,
+  expected?: { issue: number; branch: string; id: string }
+): Promise<ReturnResult> {
   const gitRoot = findGitRoot();
   const cfg = readPoolFileConfig(gitRoot);
   const poolDir = resolvePoolDirSync(gitRoot);
@@ -1583,6 +1607,19 @@ export async function returnWorktree(worktreePath: string): Promise<ReturnResult
           `Worktree not found in pool state: ${worktreePath} (resolved to ${absPath}); ` +
             `pool dir ${poolDir} tracks ${state.worktrees.length} entries`
         );
+      }
+      if (
+        expected &&
+        (state.worktrees.filter((w) => w.id === found.id || claimsPath(poolDir, w, absPath))
+          .length !== 1 ||
+          found.id !== expected.id ||
+          found.status !== 'assigned' ||
+          found.assigned_to_issue !== expected.issue ||
+          found.assigned_branch !== expected.branch ||
+          git(['symbolic-ref', 'HEAD'], { cwd: absPath }).trim() !==
+            `refs/heads/${expected.branch}`)
+      ) {
+        throw new Error('Pool assignment or checked-out branch changed before return');
       }
       if (found.status === 'broken') throw new Error('Cannot return a quarantined worktree');
       return {

@@ -1224,6 +1224,7 @@ describe('#855: a failed member teardown on any ended batch is a kept-worktree c
       keptWorktreeCandidates(batchWithRun('stopped', { teardown_failed_at: FAILED_AT })),
       reader
     );
+    expect(w.remedy).toContain('verify current ownership');
     expect(w.message).toContain(`teardown of it FAILED at ${FAILED_AT}`);
     expect(w.message).toContain('not retried');
     expect(w.message).toContain('teardown-failed');
