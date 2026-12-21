@@ -1,6 +1,6 @@
 # Share a Claude Code skill with Codex
 
-Install the same signed registry skill in Claude Code and Codex. Pin one version so both agents receive the release you reviewed.
+Install the same signed registry skill in Claude Code and Codex. Pin the version you reviewed and compare checksums across machines.
 
 ## Find the version
 
@@ -33,4 +33,8 @@ Look for `today-summary-skill [codex] v1.0.3`. Open a fresh Codex session and ty
 
 ## Choose when to update
 
-Omit `@1.0.3` to request the latest release. A registry page reflects its last site build. An unpinned `run` can reuse a cached version for five minutes by default. Use `--max-age 0` to request a fresh lookup and check for stale resolution warnings. For reproducible sharing, review the new release and change the pin on both sides.
+The public registry only serves the current version. An older pin can fail with `VERSION_NOT_FOUND` on a fresh machine while a cached copy still works elsewhere. If that happens, check the current listing and review the new source before changing both pins.
+
+A publisher can replace content at the same version. Compare the signed dossier checksums against the reviewed copy on each machine. For an adapter, check the adjacent original as described in [Codex skill management](codex-skills.md). Stop if they differ.
+
+Omit `@1.0.3` to request the latest release. A registry page reflects its last site build. An unpinned `run` can reuse a cached version for five minutes by default. Use `--max-age 0` to request a fresh lookup and check for stale resolution warnings.

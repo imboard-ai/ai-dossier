@@ -30,6 +30,7 @@ const ref = pin ? d.name + '@' + d.version : d.name;
   <h2>Use it</h2>
   <p><a href="/docs/how-to/verify-signed-skill/">Verify a signed agent skill before running it</a> or <a href="/docs/how-to/share-claude-code-skill-with-codex/">share a Claude Code skill with Codex</a>.</p>
   <p>{pin ? "These commands pin the version shown at build time. Omit @version to request the latest release." : "These commands request the latest release because no supported version pin is available."} An unpinned run can reuse a cached version.</p>
+  <p>The public registry serves only the current version. If a pin is unavailable, review the new source before updating it. Compare checksums because content can change under the same version.</p>
   <CopyCommand label="Inspect metadata" command={`ai-dossier info ${ref}`} />
   <CopyCommand label="Download to the CLI cache" command={`ai-dossier pull ${ref}`} />
   <CopyCommand label="Preview without running" command={`ai-dossier run ${ref} --dry-run`} />
