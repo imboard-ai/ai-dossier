@@ -990,7 +990,9 @@ export interface SlotEntry {
   /** Same-tier process retries share the cap but never advance the model ladder. */
   process_retries?: number;
   /** Persisted before signalling a stalled agent, cleared on replacement. */
-  stall_pending?: boolean;
+  stall_pending?: boolean | 'recorded';
+  /** Retry number used to announce the current fence, even for an exempt defer. */
+  fence_attempt?: number;
   /** Dispatch-local tool high-water marks retained across log truncation. */
   work_counts?: [string, number][];
   /**
@@ -1197,8 +1199,8 @@ export interface SchedState {
 export interface SchedConfig {
   max_slots: number;
   /**
-   * Stall timeout in ms — no new milestone AND no new pushed commit for this
-   * long → redispatch stronger (default 30 min). Applies to any phase with
+   * Stall timeout in ms — no milestone, push or qualifying tool progress for this
+   * long → retry at the same tier (default 30 min). Applies to any phase with
    * no per-phase allowance; a phase with a built-in `DEFAULT_PHASE_STALL_TIMEOUT_MS`
    * entry (`implement`, 90 min) uses `max(built-in, this value)` — raising
    * this floor never silently shortens it — while an explicit
@@ -1335,8 +1337,8 @@ export interface DispatchConfig {
    * phase (one of `PHASES`/`BATCH_PHASES` below — an unrecognized key is
    * rejected at config-load time, never silently ignored) — falls back to
    * `stall_timeout_ms` (or its own built-in default, for `implement`) for
-   * any phase not listed. Selected by the CURRENTLY RUNNING phase — the last
-   * milestone's `next=` — not the last COMPLETED phase, since a long
+   * any phase not listed. Selected by the CURRENTLY RUNNING phase — verified resume or
+   * the last milestone's `next=` — not the last COMPLETED phase, since a long
    * phase's progress signals go quiet for its entire duration (#495).
    */
   phase_stall_timeout_ms?: Record<string, number>;
@@ -1634,8 +1636,9 @@ export const JOURNAL_DEDUP_REANNOUNCE_TICKS = 20;
  * `null`/`null` backfilled on load.
  * 1.30.0 (#637): `QueueEntry` gains `ground_truth_unreachable_condition` —
  * the streak's stable condition key; `null` backfilled on load.
+ * 1.31.0 (#1390): preserve the same-tier retry budget across restarts.
  */
-export const SCHEMA_VERSION = '1.30.0' as const;
+export const SCHEMA_VERSION = '1.31.0' as const;
 
 /** Schema versions `validateState` accepts on load (migrated to SCHEMA_VERSION on save). */
 export const LEGACY_SCHEMA_VERSIONS: readonly string[] = [
@@ -1669,6 +1672,7 @@ export const LEGACY_SCHEMA_VERSIONS: readonly string[] = [
   '1.27.0',
   '1.28.0',
   '1.29.0',
+  '1.30.0',
 ];
 
 export const CONFIG_SCHEMA_VERSION = '1.9.0' as const;

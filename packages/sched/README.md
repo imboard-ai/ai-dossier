@@ -199,7 +199,8 @@ where every mechanical supervision decision is code, not remembered prose:
    the `implement` phase alone can run 1-3h on a large monorepo with zero intermediate
    milestone or pushed commit, so it gets a longer built-in default (90 min,
    `DEFAULT_PHASE_STALL_TIMEOUT_MS`) than every other phase's 30-min default — selected by
-   the phase now IN FLIGHT (the last milestone's `next=`, not the last completed phase;
+   the phase now IN FLIGHT (a verified resume overrides the gate's generic `next=setup`,
+   otherwise use the last milestone's `next=`;
    before any milestone posts it falls back to the slot's own phase). A built-in phase
    default is a FLOOR against the global `stall_timeout_ms` — raising the global never
    silently shortens `implement`'s allowance. Override any phase via
@@ -521,10 +522,8 @@ Two supported shapes, one rule: **dispatched agents must outlive the tick or eng
 spawned them.** Agents are spawned detached and unref'd precisely so they survive a sched
 crash or restart (restart reconciles by pid) — any supervisor that tears down the process
 tree on exit defeats that by construction. The symptom when it happens is cruelly
-misleading: agents die with zero usage events, get classified `unverified-exit`, and walk
-up the escalation ladder to `unverified-exit-at-strongest-tier` — a failure reason that
-reads as a model-capability verdict when the strongest tier was never given a chance to
-run.
+misleading. Agents that die without evidence of work get classified as
+`unverified-exit` and consume the same-tier retry budget.
 
 **Long-running engine** — `Type=simple` user service:
 
@@ -1981,7 +1980,7 @@ after-the-fact recovery, not a missing-data bug.
   queue data.
 - **Schema**: state/config files from #460 (schema 1.0.0), #464 (1.1.0), #468 (1.2.0),
   #472 (1.3.0), #500 (1.4.0), #505 (1.5.0), #504 (1.6.0), #523 (1.7.0) and #524 (1.8.0)
-  load and migrate to the current schema (1.30.0 — 1.24.0 was #810: no backfill,
+  load and migrate to the current schema (1.31.0 — 1.24.0 was #810: no backfill,
   `kind`/`branch` optional, absent = an `evicted` record with no branch) automatically
   (slot `branch`/`last_head`/`pid_start`, slot `role` (inferred from the
   unit's queue entry, with the persisted `phase` as a fallback — #500), entry
@@ -2014,6 +2013,9 @@ after-the-fact recovery, not a missing-data bug.
   Schema 1.30.0 (#637): `QueueEntry` gains `ground_truth_unreachable_condition` (the
   `ground-truth-unreachable` streak's stable per-site key — a changed key starts a new
   streak; `null` backfilled, cleared with the other entry dedup markers).
+  Schema 1.31.0 (#1390) adds same-tier retry accounting, interrupted stall recovery,
+  fence labels and tool counters. Missing counters start at zero on older slots.
+  Redispatch archives logs larger than 8 MiB beside the new log to isolate stale writers.
   No version change (#1310): `EvictionRecord` gains optional `unreverted`, and
   `FixAttemptRecord` optional `head`/`commits`; absent on older records.
 - **`max_slots`** bounds live units (`assigned | running | recovering`); dependency
@@ -2363,9 +2365,9 @@ watch has the same backstop (#921): the batch blocks `no-merge-mechanism`, and t
    the report). The slot records `role: 'report'` at assignment, fixed for the
    assignment and never resynced by `phase-updated` (#500) — the issue is already
    closed at merge, so for a report-role slot the closed signal is suppressed and
-   only a `report done` milestone completes the unit. A report that stalls climbs the
-   same ladder (mechanical → mid → strong, cap 2), and at the cap the unit
-   completes (`done`, reason `report-escalation-cap`) with a `report-failed`
+   only a `report done` milestone completes the unit. A stalled report retries at the same tier.
+   When the shared two-retry budget runs out, the unit
+   completes (`done`, reason `report-recovery-cap` for process retries or `report-escalation-cap` for escalations) with a `report-failed`
    journal event — the work is merged, so dependents are never re-blocked.
    The full-cycle tail-run pattern (re-dispatching a whole run for
    teardown+report) is retired.

@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { prepareDispatchLog } from '../dispatch';
 import {
   buildStatusReport,
   createExecFn,
@@ -40,6 +41,14 @@ import {
   writeFenceAbortLog,
   writeToolUseLog,
 } from './helpers/dispatch-log';
+
+function retryStrongTwice(h: ReturnType<typeof harness>) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(h.tick().redispatched).toEqual(['issue:101']);
+    expect(h.state().entries[0].tier).toBe('strong');
+    h.advance(60 * 60_000);
+  }
+}
 
 /**
  * Engine harness: a real SchedStore on a temp dir, fully fake process I/O
@@ -90,6 +99,7 @@ function harness(
   const spawnCalls: Array<{ cmd: string[]; prompt: string; logFile: string; pid: number }> = [];
   const killedPids: number[] = [];
   const spawnDeps: SpawnDeps = {
+    prepareLog: prepareDispatchLog,
     spawn: (cmd, prompt, logFile) => {
       const pid = pidSeq++;
       alive.add(pid);
@@ -1088,13 +1098,6 @@ describe('#682: progress journals once per distinct milestone (dedup + trigger a
 });
 
 describe('stall/escalation ladder (AC4)', () => {
-  function retryStrongTwice(h: ReturnType<typeof harness>) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      expect(h.tick().redispatched).toEqual(['issue:101']);
-      expect(h.state().entries[0].tier).toBe('strong');
-      h.advance(60 * 60_000);
-    }
-  }
   function stalledHarness() {
     const h = harness({ stallTimeoutMs: 30 * 60 * 1000 });
     REGISTRIES.push(h.dir);
@@ -1131,6 +1134,44 @@ describe('stall/escalation ladder (AC4)', () => {
     return h;
   }
 
+  it('#1390 resumes an interrupted stall kill and isolates the replacement log', () => {
+    const h = resumed();
+    const log = h.spawnCalls[0].logFile;
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    const old = fs.openSync(log, 'a');
+    try {
+      const kill = h.deps.spawnDeps.kill;
+      h.deps.spawnDeps.kill = (pid) => {
+        kill(pid);
+        throw new Error('simulated restart');
+      };
+      h.advance(91 * 60000);
+      expect(() => h.tick()).toThrow('simulated restart');
+      expect(h.state().slots[0].stall_pending).toBe(true);
+      h.deps.spawnDeps.kill = kill;
+      expect(h.tick().redispatched).toEqual(['issue:101']);
+      expect(h.state().entries[0].tier).toBe('mid');
+      fs.writeSync(old, 'stale writer');
+      expect(fs.readFileSync(log, 'utf8')).not.toContain('stale writer');
+    } finally {
+      fs.closeSync(old);
+    }
+  });
+  it('#1390 rechecks reachability and closure after fencing is interrupted', () => {
+    const h = resumed();
+    h.deps.fencer = () => {
+      throw new Error('fence interrupted');
+    };
+    h.advance(91 * 60000);
+    expect(() => h.tick()).toThrow('fence interrupted');
+    h.unreachable.add(101);
+    expect(h.tick().redispatched).toEqual([]);
+    h.unreachable.delete(101);
+    h.closedIssues.add(101);
+    expect(h.tick().externalAdvances).toEqual(['issue:101']);
+    expect(h.spawnCalls).toHaveLength(1);
+    expect(fs.readFileSync(schedRunsLogPath(h.homeDir), 'utf8').trim().split('\n')).toHaveLength(1);
+  });
   it('#1390 parks recovery during shutdown', () => {
     const h = resumed();
     h.advance(91 * 60000);
@@ -1234,6 +1275,17 @@ describe('stall/escalation ladder (AC4)', () => {
     // with a fresh observation time cannot earn a second extension.
     fs.writeFileSync(log, '');
     emit(120, 20);
+    // Refresh the observation time of all 32 earlier calls, including
+    // the one evicted when the 33rd call was credited.
+    for (let i = 0; i < 32; i++) emit(120, 1);
+    fs.writeFileSync(
+      log,
+      fs
+        .readFileSync(log, 'utf8')
+        .split('\n')
+        .map((line, i) => (i === 0 ? line : line.replace('call1', `old${i - 1}`)))
+        .join('\n')
+    );
     emit(130, 100, 'unrelated');
     fs.appendFileSync(log, 'still running\nTests 999 passed\n');
     h.advance((minutes - 1) * 60_000);
@@ -3990,6 +4042,7 @@ describe('#683: fence lifecycle — write → bind → release, and the defer cl
     expect(h.fenceCalls[2].takeover).toBe('slot-1-r3');
     expect(h.bindCalls).toHaveLength(3);
     expect(h.bindCalls[2].gen).toBe(3);
+    expect(h.bindCalls[2].takeover).toBe(h.fenceCalls[2].takeover);
     expect(h.spawnCalls[3].prompt).toContain('--gen 3');
   });
 

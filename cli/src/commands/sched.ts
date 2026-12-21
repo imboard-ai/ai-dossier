@@ -92,6 +92,7 @@ import {
   readJsonl,
   readStoppingMarker,
   recordTickFailure,
+  recoveryAttempts,
   reportCrashRestart,
   reprioritizeBatch,
   reprioritizeIssue,
@@ -649,7 +650,7 @@ function renderReport(report: StatusReport, staleness?: EngineStalenessCheck): s
             s.role,
             s.phase ?? '-',
             s.last_progress_at !== null ? relativeTime(s.last_progress_at) : '-',
-            String(s.recoveries + (s.process_retries ?? 0)),
+            String(recoveryAttempts(s)),
             s.gen > 0 ? String(s.gen) : '-',
             s.fenced_at !== null ? relativeTime(s.fenced_at) : '-',
           ])

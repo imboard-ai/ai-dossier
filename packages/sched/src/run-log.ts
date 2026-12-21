@@ -338,13 +338,7 @@ export function finalizeRunLogEntry(
   journal: (event: JournalEventName, extra: Record<string, unknown>) => void,
   extraFields: Record<string, unknown> = {}
 ): void {
-  if (
-    runEntry.input_tokens === null &&
-    runEntry.output_tokens === null &&
-    runEntry.reasoning_tokens === null &&
-    runEntry.cache_creation_tokens === null &&
-    runEntry.cache_read_tokens === null
-  ) {
+  if (!hasTokenUsage(runEntry)) {
     journal('run-log-no-usage', {
       ...extraFields,
       bytes: logContent === null ? null : logContent.length,
@@ -376,4 +370,17 @@ export function finalizeRunLogEntry(
       output_tokens: runEntry.output_tokens,
     });
   }
+}
+
+export function hasTokenUsage(usage: AgentRunUsage | RunLogEntry | null): boolean {
+  return (
+    usage !== null &&
+    [
+      usage.input_tokens,
+      usage.output_tokens,
+      usage.reasoning_tokens,
+      usage.cache_creation_tokens,
+      usage.cache_read_tokens,
+    ].some((n) => n != null)
+  );
 }

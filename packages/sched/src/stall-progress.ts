@@ -74,6 +74,10 @@ export function latestWork(
         kind = 'test work advanced';
       } else continue;
       if (!Number.isSafeInteger(count) || count <= (seen.get(id) ?? 0)) continue;
+      // At capacity, an unknown older call may have been evicted. Only
+      // newly started calls or tracked counters can then earn credit.
+      if (slot.work_counts?.length === MAX_CALLS && !seen.has(id) && state.time.start <= since)
+        continue;
       seen.delete(id);
       seen.set(id, count);
       if (at > since && (!latest || at > latest.at)) latest = { at, kind };

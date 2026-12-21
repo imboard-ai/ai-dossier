@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-import { constants, copyFileSync, renameSync, rmSync } from 'node:fs';
 /**
  * The scheduler engine (#464): dispatch, completion verification, and the
  * stall/escalation ladder (RFC-0001 §C.1) — the deterministic organs that
@@ -145,6 +143,7 @@ import {
   buildSchedRunLogEntry,
   type FenceAbortEvidence,
   finalizeRunLogEntry,
+  hasTokenUsage,
   parseFenceAbort,
   readDispatchLog,
   usageParserFor,
@@ -350,6 +349,7 @@ function emptyResult(): TickResult {
 
 /** Ground-truth snapshot for one unit, gathered outside the lock. */
 interface UnitTruth {
+  rejectedRun?: string;
   /** False when the milestone poll FAILED (unreachable) — decisions that need truth pause (decision 2, option A). */
   reachable: boolean;
   milestone: GroundTruthMilestone | null;
@@ -913,18 +913,7 @@ function spawnAndRecord(
 
   let pid: number;
   try {
-    // Retain history but detach the new reader from any surviving writer's
-    // open descriptor. Take the offset from the isolated copy.
-    if (fileSizeOrZero(logFile) > 0) {
-      const tmp = `${logFile}.${randomUUID()}`;
-      try {
-        copyFileSync(logFile, tmp, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-        renameSync(tmp, logFile);
-      } finally {
-        rmSync(tmp, { force: true });
-      }
-    }
-    logOffset = fileSizeOrZero(logFile);
+    logOffset = ctx.deps.spawnDeps.prepareLog?.(logFile) ?? fileSizeOrZero(logFile);
     pid = ctx.deps.spawnDeps.spawn(opts.spawn.cmd, opts.prompt, logFile);
   } catch (err) {
     return failUnit(ctx, state, unit, `spawn-error: ${(err as Error).message}`, opts.failOpts);
@@ -1035,7 +1024,9 @@ function spawnUnit(ctx: TickCtx, state: SchedState, unit: string): SchedState {
           // the same label the fence announced and the bind names (one spelling,
           // `takeoverLabelFor`). Descriptive only: ownership is decided by run id +
           // generation, never by matching this label (AC7).
-          slot.gen > 0 ? takeoverLabelFor(slot.id, attempts(slot)) : undefined,
+          slot.gen > 0
+            ? takeoverLabelFor(slot.id, slot.fence_attempt ?? recoveryAttempts(slot))
+            : undefined,
           // #887: the repo's detected merge mechanism decides detached vs attached ship.
           ctx.mechanism
         ),
@@ -1288,7 +1279,9 @@ function spawnReportAgent(ctx: TickCtx, state: SchedState, unit: string): SchedS
       entry.cleanup,
       slot.gen,
       // #683 AC6, same rule as the cycle-agent prompt above.
-      slot.gen > 0 ? takeoverLabelFor(slot.id, attempts(slot)) : undefined
+      slot.gen > 0
+        ? takeoverLabelFor(slot.id, slot.fence_attempt ?? recoveryAttempts(slot))
+        : undefined
     ),
     phase: 'report',
     // Merged-aware: the PR is merged — a report spawn failure never blocks
@@ -1422,7 +1415,7 @@ function blockTransitiveDependents(
  */
 const RUN_ID_FOR_ISSUE_RE = /^r-(\d+)-[0-9a-f]{4,}$/;
 
-function attempts(slot: SlotEntry): number {
+export function recoveryAttempts(slot: SlotEntry): number {
   return slot.recoveries + (slot.process_retries ?? 0);
 }
 
@@ -1508,6 +1501,10 @@ function writeFence(
     return failed('no fencer configured — redispatching unfenced');
   }
 
+  if (truth.rejectedRun)
+    return failed(
+      `trail run id '${truth.rejectedRun}' belongs to another issue — redispatching unfenced`
+    );
   const run = truth.milestone?.run ?? '';
   if (run === '') {
     return failed('no run id on the trail to fence — redispatching unfenced');
@@ -1525,11 +1522,8 @@ function writeFence(
   // is preferred over spending the attempt on it.
   const claimed = truth.milestone?.phase ?? '';
   const phase = PHASE_TOKEN_RE.test(claimed) ? claimed : (slot.phase ?? 'gate');
-  // The label of the dispatch ABOUT to spawn: `recoveries + 1` here, because the
-  // slot's counter is bumped by this recovery's transition right after. Every later
-  // reader of the same dispatch (the spawn-path bind, the exit-path release) derives
-  // the label from the BUMPED counter via `takeoverLabelFor`, so both spellings agree.
-  const takeover = takeoverLabelFor(slot.id, attempts(slot) + 1);
+  // Keep the advertised number on the slot. Exempt retries do not bump the budget.
+  const takeover = takeoverLabelFor(slot.id, recoveryAttempts(slot) + 1);
 
   const outcome = ctx.deps.fencer(issue, run, phase, takeover);
   if (!outcome.ok) {
@@ -1565,7 +1559,7 @@ function bindFenceToSpawn(
   const binder = ctx.deps.fenceBinder;
   if (binder === undefined || slot.gen <= 0 || slot.run_id === null) return;
   const phase = slot.fence_phase ?? slot.phase ?? 'gate';
-  const takeover = takeoverLabelFor(slot.id, attempts(slot));
+  const takeover = takeoverLabelFor(slot.id, slot.fence_attempt ?? recoveryAttempts(slot));
   const outcome = binder(issue, slot.run_id, phase, takeover, slot.gen, pid, pidStart);
   journal(ctx, outcome.ok ? 'fence-bound' : 'fence-bind-failed', unit, {
     slot: slot.id,
@@ -1592,7 +1586,7 @@ function releaseFenceOnExit(ctx: TickCtx, unit: string, issue: number, slot: Slo
   const releaser = ctx.deps.fenceReleaser;
   if (releaser === undefined || slot.gen <= 0 || slot.run_id === null) return;
   const phase = slot.fence_phase ?? slot.phase ?? 'gate';
-  const takeover = takeoverLabelFor(slot.id, attempts(slot));
+  const takeover = takeoverLabelFor(slot.id, slot.fence_attempt ?? recoveryAttempts(slot));
   const outcome = releaser(issue, slot.run_id, phase, takeover, slot.gen);
   journal(ctx, outcome.ok ? 'fence-released' : 'fence-release-failed', unit, {
     slot: slot.id,
@@ -1674,8 +1668,10 @@ function failOrAdoptOpenPr(
   // Cap reached (2 escalations) or already at the strongest tier — the
   // designed signal that a human, not a stronger model, is next.
   const reason = report
-    ? 'report-escalation-cap'
-    : attempts(slot) >= ESCALATION_CAP && slot.process_retries
+    ? slot.process_retries
+      ? 'report-recovery-cap'
+      : 'report-escalation-cap'
+    : recoveryAttempts(slot) >= ESCALATION_CAP && slot.process_retries
       ? 'recovery-cap'
       : slot.recoveries >= ESCALATION_CAP
         ? 'escalation-cap'
@@ -1738,7 +1734,7 @@ function enterRecovery(
   // #683 AC3: a `deferred-to-owner` cause arrives AFTER the agent's exit was
   // already detected and recorded by the dead-pid branch of `reconcileRunning`
   // — same contract as `verify-incomplete` (#524), never re-recorded here.
-  if (causeEvent === 'stalled')
+  if (causeEvent === 'stalled' && !slot.stall_pending)
     ctx.deps.store.save(patchSlot(state, slot.id, { stall_pending: true }, now));
   killUnitAgent(ctx, state, unit);
   // #524: only the STALL path kills a still-live, not-yet-recorded agent —
@@ -1748,7 +1744,9 @@ function enterRecovery(
   // here would double-count that same dispatch. #591: a stall kill still has
   // a fresh log slice worth reading for `last_tool` — a hung agent's last
   // tool is exactly what tells an operator what it hung in.
-  if (causeEvent === 'stalled') {
+  if (causeEvent === 'stalled' && slot.stall_pending !== 'recorded') {
+    // At-most-once telemetry across a crash in fencing or dispatch.
+    ctx.deps.store.save(patchSlot(state, slot.id, { stall_pending: 'recorded' }, now));
     const stallLastTool = recordDispatchRunLog(ctx, state, slot, unit).lastTool;
     if (stallLastTool !== null) evidence = { ...evidence, last_tool: stallLastTool };
   }
@@ -1760,7 +1758,7 @@ function enterRecovery(
       ? reportTierFor(slot.recoveries + 1)
       : escalateTier(entry.tier)
     : currentTier;
-  const capped = (escalate || processRetry) && attempts(slot) >= ESCALATION_CAP;
+  const capped = (escalate || processRetry) && recoveryAttempts(slot) >= ESCALATION_CAP;
   evidence = {
     ...evidence,
     tier: capped ? currentTier : (resolvedTier ?? currentTier),
@@ -1800,7 +1798,13 @@ function enterRecovery(
       // fence keeps whatever the slot already recorded (the same run's earlier fence,
       // if any — the coordinates are per-dispatch, and the spawn that follows an
       // unfenced recovery is not bound to anything).
-      ...(fenced !== null ? { run_id: fenced.run, fence_phase: fenced.phase } : {}),
+      ...(fenced !== null
+        ? {
+            run_id: fenced.run,
+            fence_phase: fenced.phase,
+            fence_attempt: recoveryAttempts(slot) + 1,
+          }
+        : {}),
     },
     now
   );
@@ -1812,6 +1816,7 @@ function enterRecovery(
       ),
     };
   }
+  if (causeEvent === 'stalled') ctx.deps.store.save(next);
   journal(ctx, causeEvent, unit, {
     detail: cause,
     slot: slot.id,
@@ -1845,7 +1850,9 @@ function enterRecovery(
   // Respawn immediately on the recovering rail — recovering → running. A
   // report-role slot (`role`, never `phase` — #500) routes to the report
   // agent with its escalated tier.
-  return spawnUnit(ctx, next, unit);
+  const spawned = spawnUnit(ctx, next, unit);
+  if (causeEvent === 'stalled') ctx.deps.store.save(spawned);
+  return spawned;
 }
 
 /**
@@ -2401,15 +2408,7 @@ function readDispatchSignalsForSlot(
       .some((line) => line.trim() !== '' && !line.includes('"type":"sched-dispatch"')) ?? false;
   return {
     lastTool: parseLastToolUse(content),
-    hasUsage:
-      usage !== null &&
-      [
-        usage.input_tokens,
-        usage.output_tokens,
-        usage.reasoning_tokens,
-        usage.cache_creation_tokens,
-        usage.cache_read_tokens,
-      ].some((n) => n != null),
+    hasUsage: hasTokenUsage(usage),
     hasAgentOutput,
     apiError: parseDispatchApiError(content),
     fenceAbort: parseFenceAbort(content, run),
@@ -2540,12 +2539,7 @@ function recordDispatchRunLog(
   const fenceRun = run !== '' ? run : (slot.run_id ?? '');
   return {
     lastTool: parseLastToolUse(logContent),
-    hasUsage:
-      runEntry.input_tokens !== null ||
-      runEntry.output_tokens !== null ||
-      runEntry.reasoning_tokens !== null ||
-      runEntry.cache_creation_tokens !== null ||
-      runEntry.cache_read_tokens !== null,
+    hasUsage: hasTokenUsage(runEntry),
     hasAgentOutput:
       logContent
         ?.split('\n')
@@ -2566,18 +2560,15 @@ function reconcileRunning(
 ): SchedState {
   const now = ctx.deps.now();
 
-  if (slot.stall_pending)
-    return enterRecovery(ctx, state, unit, 'stalled', 'stall', truth, {
-      active_phase: effectivePhase(slot, truth.milestone, unit, now),
-      stall_timeout_ms: stallTimeoutForSlot(
-        ctx.dispatch,
-        effectivePhase(slot, truth.milestone, unit, now),
-        slot.fenced_at
-      ),
-    });
+  // An interrupted stall kill is not an ordinary agent exit. Recheck
+  // reachability, completion and progress before retrying the recovery.
   // Orphaned pid after a sched restart, or a normally-exited agent: the exit
   // is DETECTED, never trusted as completion (AC2/AC3).
-  if (slot.pid !== null && !ctx.deps.spawnDeps.isAlive(slot.pid, slot.pid_start ?? undefined)) {
+  if (
+    !slot.stall_pending &&
+    slot.pid !== null &&
+    !ctx.deps.spawnDeps.isAlive(slot.pid, slot.pid_start ?? undefined)
+  ) {
     journal(ctx, 'exit-detected', unit, { pid: slot.pid, slot: slot.id });
     // #683 AC1: the owning run just ended — release its fence here, BEFORE the
     // classification below decides between completion and a (re-fencing) recovery, so
@@ -2638,7 +2629,7 @@ function reconcileRunning(
     // The agent was still alive (that's what "externally-advanced" means) —
     // log it here too, or an external-advance dispatch would never get a
     // runs.jsonl entry at all (it never takes the dead-pid branch above).
-    recordDispatchRunLog(ctx, marked, slot, unit);
+    if (slot.stall_pending !== 'recorded') recordDispatchRunLog(ctx, marked, slot, unit);
     const exited = transitionSlot(marked, slot.id, 'exited', {}, now);
     return completeUnitOrRecover(ctx, exited, unit, truth, 'external-advance');
   }
@@ -3110,7 +3101,8 @@ function reconcileSlots(
       branch: null,
     };
     const owner = truth.milestone && RUN_ID_FOR_ISSUE_RE.exec(truth.milestone.run);
-    if (owner && Number(owner[1]) !== issueOfUnit(unit)) truth = { ...truth, milestone: null };
+    if (owner && Number(owner[1]) !== issueOfUnit(unit))
+      truth = { ...truth, milestone: null, rejectedRun: owner[0] };
     switch (slot.status) {
       case 'assigned':
         next = reconcileAssigned(ctx, next, slot, unit, truth);

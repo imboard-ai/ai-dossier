@@ -1063,7 +1063,16 @@ export function validateState(data: unknown): SchedState {
     ) {
       throw new Error(`Slot ${slot.id}: last_head must be a string or null`);
     }
-    if (slot.stall_pending !== undefined && typeof slot.stall_pending !== 'boolean')
+    if (
+      slot.fence_attempt !== undefined &&
+      (!Number.isSafeInteger(slot.fence_attempt) || slot.fence_attempt < 1)
+    )
+      throw new Error('Invalid fence_attempt');
+    if (
+      slot.stall_pending !== undefined &&
+      slot.stall_pending !== 'recorded' &&
+      typeof slot.stall_pending !== 'boolean'
+    )
       throw new Error('Invalid stall_pending');
     if (
       slot.work_counts !== undefined &&
@@ -1600,6 +1609,7 @@ export const CLEARED_SLOT_FIELDS = {
   log_offset_at_spawn: null,
   work_counts: undefined,
   stall_pending: undefined,
+  fence_attempt: undefined,
   // #610: a released slot owns no dispatch to have journalled a stale
   // milestone for.
   stale_milestone_ignored_for: null,

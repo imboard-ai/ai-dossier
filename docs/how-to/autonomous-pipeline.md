@@ -98,8 +98,11 @@ tracked-issue closures and the end-of-pipeline summary, both of which Telegram d
 ## Stall detection and escalation
 
 Within a project, `sched start`'s reconcile tick detects a unit with no new runstate
-milestone AND no new pushed commit for `stall_timeout_ms` (the per-project default
-above), or a phase-specific timeout when one applies. `implement` carries a built-in
+milestone, push or qualifying tool progress for `stall_timeout_ms` (the per-project default
+above), or a phase-specific timeout when one applies. The scheduler checks the current
+dispatch’s OpenCode JSON for completed reviewers and advancing test counts when the deadline
+arrives. The event time anchors the next deadline. A verified resume can override the
+gate’s generic setup hint. `implement` carries a built-in
 90-minute **floor** (#495) — `max(90 min, stall_timeout_ms)`, never a shorter allowance
 than the project global — because it can run 1-3h on a large repo with no intermediate
 signal: 90 min on `imboard-ai-ai-dossier` (1h global), 3h on `imboard-ai-imboard-monorepo`
