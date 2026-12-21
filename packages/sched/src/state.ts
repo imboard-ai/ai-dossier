@@ -1,3 +1,4 @@
+import { MAX_CALL_ID, MAX_CALLS } from './stall-progress';
 /**
  * Pure state machines for the scheduler core — RFC-0001 §D as explicit typed
  * transitions. Every function here is pure: it takes a state and returns a new
@@ -1062,16 +1063,18 @@ export function validateState(data: unknown): SchedState {
     ) {
       throw new Error(`Slot ${slot.id}: last_head must be a string or null`);
     }
+    if (slot.stall_pending !== undefined && typeof slot.stall_pending !== 'boolean')
+      throw new Error('Invalid stall_pending');
     if (
       slot.work_counts !== undefined &&
       (!Array.isArray(slot.work_counts) ||
-        slot.work_counts.length > 32 ||
+        slot.work_counts.length > MAX_CALLS ||
         slot.work_counts.some(
           (pair) =>
             !Array.isArray(pair) ||
             pair.length !== 2 ||
             typeof pair[0] !== 'string' ||
-            pair[0].length > 128 ||
+            pair[0].length > MAX_CALL_ID ||
             !Number.isSafeInteger(pair[1]) ||
             pair[1] < 1
         ))
@@ -1596,6 +1599,7 @@ export const CLEARED_SLOT_FIELDS = {
   spawned_at: null,
   log_offset_at_spawn: null,
   work_counts: undefined,
+  stall_pending: undefined,
   // #610: a released slot owns no dispatch to have journalled a stale
   // milestone for.
   stale_milestone_ignored_for: null,

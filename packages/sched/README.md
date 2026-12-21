@@ -660,8 +660,8 @@ clean filter).
 The batch gate and `sched resume --batch` never reuse a journaled result. They can still adopt a
 gate recorded in `<state>/in-flight/`. Adoption also needs all four parts known and unchanged
 since the launch, so after a restart a gate that writes non-ignored files into its own worktree is
-waited for and then run again. A record left by an engine before 0.78.0 carries only HEAD, so only
-HEAD is compared.
+waited for and then run again. A record left by an engine before 0.78.0 carries only HEAD, so it
+cannot certify success. Wait for the live process and rerun against the current tree.
 
 A finished gate is adopted once (#1314). Adopting it removes its record, so the next attempt on the
 same state launches the gate (or reuses a recorded pass, as above). Discarding it removes the record

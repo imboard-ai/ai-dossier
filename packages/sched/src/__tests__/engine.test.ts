@@ -1088,6 +1088,13 @@ describe('#682: progress journals once per distinct milestone (dedup + trigger a
 });
 
 describe('stall/escalation ladder (AC4)', () => {
+  function retryStrongTwice(h: ReturnType<typeof harness>) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(h.tick().redispatched).toEqual(['issue:101']);
+      expect(h.state().entries[0].tier).toBe('strong');
+      h.advance(60 * 60_000);
+    }
+  }
   function stalledHarness() {
     const h = harness({ stallTimeoutMs: 30 * 60 * 1000 });
     REGISTRIES.push(h.dir);
@@ -1124,6 +1131,15 @@ describe('stall/escalation ladder (AC4)', () => {
     return h;
   }
 
+  it('#1390 parks recovery during shutdown', () => {
+    const h = resumed();
+    h.advance(91 * 60000);
+    h.deps.stopRequested = () => true;
+    expect(h.tick().redispatched).toEqual([]);
+    expect(h.state().slots[0].status).toBe('recovering');
+    h.tick();
+    expect(h.spawnCalls).toHaveLength(1);
+  });
   it('#1390: a verified review resume outlives setup, then retries at the same tier', () => {
     const h = resumed();
     h.advance(31 * 60_000);
@@ -1153,12 +1169,12 @@ describe('stall/escalation ladder (AC4)', () => {
     expect(h.tick().redispatched).toEqual(['issue:101']);
     expect(h.events().find((e) => e.event === 'stalled')?.active_phase).toBe('setup');
   });
-  it('#1390 rejects another issue’s resume and future timestamp', () => {
+  it.each([1, 10800000])('#1390 rejects another issue’s resume at offset %i', (offset) => {
     const h = resumed();
     const m = h.milestones.get(101);
     if (!m) throw Error('missing fixture');
     m.run = 'r-102-ab12';
-    m.at = new Date(h.clock().getTime() + 3600000 * 3).toISOString();
+    m.at = new Date(h.clock().getTime() + offset).toISOString();
     h.advance(31 * 60_000);
     expect(h.tick().redispatched).toEqual(['issue:101']);
   });
@@ -1193,6 +1209,15 @@ describe('stall/escalation ladder (AC4)', () => {
         })}\n`
       );
     };
+    for (let i = 0; i < 32; i++) emit(i + 1, 1);
+    fs.writeFileSync(
+      log,
+      fs
+        .readFileSync(log, 'utf8')
+        .split('\n')
+        .map((line, i) => line.replace('call1', `old${i}`))
+        .join('\n')
+    );
     emit(70, 10);
     if (tool === 'bash') emit(80, 20);
     const minutes = tool === 'task' ? 70 : 80;
@@ -1319,11 +1344,7 @@ describe('stall/escalation ladder (AC4)', () => {
     h.tick();
     h.advance(31 * 60 * 1000);
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      expect(h.tick().redispatched).toEqual(['issue:101']);
-      expect(h.state().entries[0].tier).toBe('strong');
-      h.advance(60 * 60_000);
-    }
+    retryStrongTwice(h);
     const result = h.tick();
     expect(result.failed).toEqual(['issue:101']);
     expect(h.state().entries.find((e) => e.issue === 101)?.reason).toBe('recovery-cap');
@@ -1523,11 +1544,7 @@ describe('stall/escalation ladder (AC4)', () => {
     h.openPrs.set('feature/101-x', 3999);
     h.advance(60 * 60 * 1000); // well past the stall allowance; the agent stays ALIVE
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      expect(h.tick().redispatched).toEqual(['issue:101']);
-      expect(h.state().entries[0].tier).toBe('strong');
-      h.advance(60 * 60_000);
-    }
+    retryStrongTwice(h);
     const result = h.tick();
     expect(result.parked).toHaveLength(0);
     expect(result.failed).toEqual(['issue:101']);
@@ -1645,11 +1662,7 @@ describe('pushed-commit stall signal for a slot no milestone ever named (#684)',
     h.setMilestone(101, 'implement', 'done');
     h.advance(31 * 60 * 1000);
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      expect(h.tick().redispatched).toEqual(['issue:101']);
-      expect(h.state().entries[0].tier).toBe('strong');
-      h.advance(60 * 60_000);
-    }
+    retryStrongTwice(h);
     const result = h.tick();
     expect(result.failed).toEqual(['issue:101']); // strongest tier: terminal — the issue:4156 kill shape
     const failed = h.journal.read().find((e) => e.event === 'unit-failed' && e.issue === 101);

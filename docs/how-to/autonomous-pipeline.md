@@ -42,7 +42,7 @@ where it deliberately stops and asks a human instead of guessing.
 | `imboard-ai-imboard-monorepo` | `imboard-ai/imboard-monorepo` | `max_slots=3`, `stall_timeout_ms=10800000` (3h — larger repo, longer builds), detached ship mode where a merge mechanism is confirmed (parks the PR on auto-merge; the engine's PR watcher takes it from there) |
 
 Both configs share the same tier ladder: `mechanical` → `haiku`, `mid` → `sonnet`,
-`strong` → `opus`. The engine escalates a unit one tier on a stall and dispatch can
+`strong` → `opus`. The engine retries a stall at the same tier and dispatch can
 override the command/model/prompt per tier independently (a mixed agent-CLI ladder —
 see `dispatch.tiers` in the sched README), though on the runner host today both projects use the
 `claude` CLI at every tier. The dispatch prompt is the operator's own contract with the
@@ -105,15 +105,13 @@ than the project global — because it can run 1-3h on a large repo with no inte
 signal: 90 min on `imboard-ai-ai-dossier` (1h global), 3h on `imboard-ai-imboard-monorepo`
 (3h global, so the floor doesn't change it there). An explicit
 `dispatch.phase_stall_timeout_ms` entry in config overrides both. A stalled unit is
-killed and redispatched on the SAME issue, one tier stronger (`mechanical → mid →
-strong`), reading that tier's own resolved command/model. Two escalations (or a stall at
-`strong`) fails the unit and blocks anything that transitively depends on it — the
+killed and redispatched on the SAME issue, at the same tier. An incomplete exit with evidence of work can
+escalate one tier. Exhausting the shared budget of two retries fails the unit and blocks anything that transitively depends on it — the
 operator sees `unit-failed` in the Telegram feed (`dependents-blocked` is recorded in
 `events.jsonl` but is not in the Telegram whitelist above), not a silently stuck slot.
 An agent exiting is never itself proof of completion — the engine only marks a unit done when the
 issue's `runstate` trail shows a terminal milestone or GitHub shows the issue closed —
-so a unit that exits early without a real milestone rides the same stall ladder as one
-that hangs.
+so a silent exit consumes a same-tier retry.
 
 ## Resuming after a host reboot
 

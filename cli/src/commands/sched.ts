@@ -649,7 +649,7 @@ function renderReport(report: StatusReport, staleness?: EngineStalenessCheck): s
             s.role,
             s.phase ?? '-',
             s.last_progress_at !== null ? relativeTime(s.last_progress_at) : '-',
-            String(s.recoveries),
+            String(s.recoveries + (s.process_retries ?? 0)),
             s.gen > 0 ? String(s.gen) : '-',
             s.fenced_at !== null ? relativeTime(s.fenced_at) : '-',
           ])
@@ -3001,7 +3001,7 @@ function registerStartSubcommand(cmd: Command): void {
   cmd
     .command('start')
     .description(
-      'Run the dispatch engine: spawn agents, verify completion, escalate stalls, watch parked PRs, tear down merged worktrees, dispatch report agents (Ctrl-C stops the engine; agents keep running). ' +
+      'Run the dispatch engine: spawn agents, verify completion, retry stalls at the same tier, watch parked PRs, tear down merged worktrees, dispatch report agents (Ctrl-C stops the engine; agents keep running). ' +
         'Config edits (config.json, user dispatch_profiles) are re-read every tick (#883); ONLY these are startup-only: the tick interval, --auto-upgrade / auto_upgrade, and the dispatch.tiers auto-detect warning'
     )
     .option(

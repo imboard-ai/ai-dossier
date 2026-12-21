@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { constants, copyFileSync, renameSync, rmSync } from 'node:fs';
 /**
  * The scheduler engine (#464): dispatch, completion verification, and the
  * stall/escalation ladder (RFC-0001 §C.1) — the deterministic organs that
@@ -907,10 +909,22 @@ function spawnAndRecord(
   // a redispatch's output lands after any prior dispatch's in the SAME file.
   // Captured BEFORE spawning — the size at this instant is exactly where
   // THIS dispatch's own output will start.
-  const logOffset = fileSizeOrZero(logFile);
+  let logOffset = 0;
 
   let pid: number;
   try {
+    // Retain history but detach the new reader from any surviving writer's
+    // open descriptor. Take the offset from the isolated copy.
+    if (fileSizeOrZero(logFile) > 0) {
+      const tmp = `${logFile}.${randomUUID()}`;
+      try {
+        copyFileSync(logFile, tmp, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+        renameSync(tmp, logFile);
+      } finally {
+        rmSync(tmp, { force: true });
+      }
+    }
+    logOffset = fileSizeOrZero(logFile);
     pid = ctx.deps.spawnDeps.spawn(opts.spawn.cmd, opts.prompt, logFile);
   } catch (err) {
     return failUnit(ctx, state, unit, `spawn-error: ${(err as Error).message}`, opts.failOpts);
@@ -934,6 +948,7 @@ function spawnAndRecord(
     spawned_at: now.toISOString(),
     log_offset_at_spawn: logOffset,
     work_counts: undefined,
+    stall_pending: undefined,
   };
   const next =
     slot.status === 'assigned' || slot.status === 'recovering'
@@ -1723,6 +1738,8 @@ function enterRecovery(
   // #683 AC3: a `deferred-to-owner` cause arrives AFTER the agent's exit was
   // already detected and recorded by the dead-pid branch of `reconcileRunning`
   // — same contract as `verify-incomplete` (#524), never re-recorded here.
+  if (causeEvent === 'stalled')
+    ctx.deps.store.save(patchSlot(state, slot.id, { stall_pending: true }, now));
   killUnitAgent(ctx, state, unit);
   // #524: only the STALL path kills a still-live, not-yet-recorded agent —
   // `causeEvent === 'verify-incomplete'`/`'dispatch-failure'` arrive from
@@ -1811,9 +1828,7 @@ function enterRecovery(
   // `sched resume`: `reconcileRecovering` (below) is what retries it once the
   // pause clears — no separate re-classification happens while parked, since
   // this function is reached exactly once per dead dispatch.
-  if (next.paused) {
-    return next;
-  }
+  if (next.paused || ctx.deps.stopRequested?.()) return next;
 
   let dispatch: ResolvedDispatch;
   try {
@@ -2311,8 +2326,6 @@ function journalStaleMilestoneIfIgnored(
  */
 interface DispatchSignals {
   lastTool: string | null;
-  /** The dispatch log slice could be read, so an empty slice is meaningful. */
-  logReadable: boolean;
   /** Whether this dispatch emitted parseable model usage. */
   hasUsage: boolean;
   /** A readable log slice contains output from the agent, not only scheduler preambles. */
@@ -2335,7 +2348,6 @@ interface DispatchSignals {
 
 const NO_DISPATCH_SIGNALS: DispatchSignals = {
   lastTool: null,
-  logReadable: false,
   hasUsage: false,
   hasAgentOutput: false,
   apiError: null,
@@ -2382,14 +2394,22 @@ function readDispatchSignalsForSlot(
           isReportSlot(slot) ? (reportTierFor(slot.recoveries) ?? entry.tier) : entry.tier,
           issue
         ).cmd[0];
+  const usage = cmd0 === undefined ? null : usageParserFor(cmd0)(content);
   const hasAgentOutput =
     content
       ?.split('\n')
       .some((line) => line.trim() !== '' && !line.includes('"type":"sched-dispatch"')) ?? false;
   return {
     lastTool: parseLastToolUse(content),
-    logReadable: content !== null,
-    hasUsage: cmd0 !== undefined && usageParserFor(cmd0)(content) !== null,
+    hasUsage:
+      usage !== null &&
+      [
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.reasoning_tokens,
+        usage.cache_creation_tokens,
+        usage.cache_read_tokens,
+      ].some((n) => n != null),
     hasAgentOutput,
     apiError: parseDispatchApiError(content),
     fenceAbort: parseFenceAbort(content, run),
@@ -2411,11 +2431,12 @@ function readDispatchSignalsForSlot(
 function dispatchLogSlice(
   ctx: TickCtx,
   slot: SlotEntry,
-  unit: string
+  unit: string,
+  limit?: number
 ): { logFile: string; offset: number; content: string | null } {
   const logFile = dispatchLogPath(ctx.deps.store.runsDir, unit);
   const offset = slot.log_offset_at_spawn ?? 0;
-  return { logFile, offset, content: readDispatchLog(logFile, offset) };
+  return { logFile, offset, content: readDispatchLog(logFile, offset, limit) };
 }
 
 /**
@@ -2519,7 +2540,6 @@ function recordDispatchRunLog(
   const fenceRun = run !== '' ? run : (slot.run_id ?? '');
   return {
     lastTool: parseLastToolUse(logContent),
-    logReadable: logContent !== null,
     hasUsage:
       runEntry.input_tokens !== null ||
       runEntry.output_tokens !== null ||
@@ -2546,6 +2566,15 @@ function reconcileRunning(
 ): SchedState {
   const now = ctx.deps.now();
 
+  if (slot.stall_pending)
+    return enterRecovery(ctx, state, unit, 'stalled', 'stall', truth, {
+      active_phase: effectivePhase(slot, truth.milestone, unit, now),
+      stall_timeout_ms: stallTimeoutForSlot(
+        ctx.dispatch,
+        effectivePhase(slot, truth.milestone, unit, now),
+        slot.fenced_at
+      ),
+    });
   // Orphaned pid after a sched restart, or a normally-exited agent: the exit
   // is DETECTED, never trusted as completion (AC2/AC3).
   if (slot.pid !== null && !ctx.deps.spawnDeps.isAlive(slot.pid, slot.pid_start ?? undefined)) {
@@ -2635,18 +2664,9 @@ function reconcileRunning(
     // completion time, never the time of this poll, anchors any extension.
     const work =
       slot.fenced_at === null && slot.log_offset_at_spawn != null
-        ? latestWork(
-            readDispatchLog(
-              dispatchLogPath(ctx.deps.store.runsDir, unit),
-              slot.log_offset_at_spawn,
-              512 * 1024
-            ),
-            activePhase,
-            slot,
-            now
-          )
+        ? latestWork(dispatchLogSlice(ctx, slot, unit, 512 * 1024).content, activePhase, slot, now)
         : null;
-    if (work && now.getTime() - work.at < stallTimeoutMs) {
+    if (work) {
       const at = new Date(work.at).toISOString();
       journal(ctx, 'progress', unit, {
         slot: slot.id,
@@ -2655,12 +2675,13 @@ function reconcileRunning(
         stall_timeout_ms: stallTimeoutMs,
         last_progress_at: at,
       });
-      return patchSlot(
+      progress.state = patchSlot(
         progress.state,
         slot.id,
         { last_progress_at: at, work_counts: work.counts },
         now
       );
+      if (now.getTime() - work.at < stallTimeoutMs) return progress.state;
     }
     return enterRecovery(ctx, progress.state, unit, 'stalled', 'stall', truth, {
       active_phase: activePhase,
@@ -3055,7 +3076,7 @@ function reconcileRecovering(
   // itself deliberately parked an unescalated redispatch here, see its own
   // pause check). Either way, `sched resume` is what lets the tick loop reach
   // this function again and actually respawn.
-  if (state.paused) return state;
+  if (state.paused || ctx.deps.stopRequested?.()) return state;
   return spawnUnit(ctx, state, unit);
 }
 
@@ -3081,13 +3102,15 @@ function reconcileSlots(
     // `closed: false` default below only ever reaches one the poll snapshot
     // did not see (the single engine lease makes that a same-tick race, not a
     // steady state) — the stale-closed guard then catches it next tick.
-    const truth: UnitTruth = polled.get(unit) ?? {
+    let truth: UnitTruth = polled.get(unit) ?? {
       reachable: true,
       milestone: null,
       closed: false,
       head: null,
       branch: null,
     };
+    const owner = truth.milestone && RUN_ID_FOR_ISSUE_RE.exec(truth.milestone.run);
+    if (owner && Number(owner[1]) !== issueOfUnit(unit)) truth = { ...truth, milestone: null };
     switch (slot.status) {
       case 'assigned':
         next = reconcileAssigned(ctx, next, slot, unit, truth);

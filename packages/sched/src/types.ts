@@ -963,7 +963,7 @@ export interface SlotEntry {
    * The phase of the LATEST POSTED milestone — the phase that just
    * COMPLETED, not the one in flight, since it only advances when a
    * milestone lands (see `role`'s doc below for the report-agent case). For
-   * the CURRENTLY RUNNING phase, use the milestone's `next=` key instead
+   * the CURRENTLY RUNNING phase, use the verified resume phase or the milestone's `next=` key
    * (`stallTimeoutForPhase`, #495) — reading `phase` directly for that
    * purpose applies a phase's stall allowance one phase too late.
    */
@@ -979,16 +979,18 @@ export interface SlotEntry {
    * backfill it on load (see `validateState`).
    */
   role: SlotRole;
-  /** Last progress signal (new milestone or pushed commit) — stall-timer anchor. */
+  /** Last progress signal (milestone, push or qualifying tool event) — stall-timer anchor. */
   last_progress_at: string | null;
   /** Working branch of the unit, captured from the setup milestone's `branch=` key. */
   branch: string | null;
   /** Last seen head sha of `branch` on origin — the "new pushed commit" stall signal. */
   last_head: string | null;
-  /** Recovery attempts for the current unit (stall ladder, cap 2 — RFC-0001 §C.1). */
+  /** Capability escalations. Combined with process_retries, capped at two. */
   recoveries: number;
   /** Same-tier process retries share the cap but never advance the model ladder. */
   process_retries?: number;
+  /** Persisted before signalling a stalled agent, cleared on replacement. */
+  stall_pending?: boolean;
   /** Dispatch-local tool high-water marks retained across log truncation. */
   work_counts?: [string, number][];
   /**

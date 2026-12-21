@@ -1,5 +1,7 @@
 import type { SlotEntry } from './types';
 
+export const MAX_CALLS = 32;
+export const MAX_CALL_ID = 128;
 interface Work {
   at: number;
   kind: 'reviewer completed' | 'test work advanced';
@@ -32,7 +34,7 @@ export function latestWork(
         part?.type !== 'tool' ||
         typeof id !== 'string' ||
         !id ||
-        id.length > 128 ||
+        id.length > MAX_CALL_ID ||
         typeof row.sessionID !== 'string' ||
         !row.sessionID ||
         part.sessionID !== row.sessionID ||
@@ -49,11 +51,13 @@ export function latestWork(
         phase === 'review' &&
         part.tool === 'task' &&
         completed &&
+        typeof state.input?.description === 'string' &&
         /\breview(?:er)?\b/i.test(state.input?.description ?? '')
       ) {
         kind = 'reviewer completed';
       } else if (
         part.tool === 'bash' &&
+        typeof state.input?.command === 'string' &&
         (completed || state.status === 'running') &&
         /^(?:(?:npm|pnpm|yarn|bun|make) (?:run )?test\b|(?:npx )?(?:vitest|jest|pytest)\b|ai-dossier cap run (?:test\.|gate\.))/u.test(
           state.input?.command ?? ''
@@ -62,18 +66,20 @@ export function latestWork(
         const output = completed ? state.output : state.metadata?.output;
         if (typeof output !== 'string') continue;
         count = 0;
-        for (const match of output.matchAll(/^(?:ok (\d+)\b|\s*(?:Tests?\s+)?(\d+) passed\b)/gm)) {
+        for (const match of output.matchAll(
+          /^(?:ok (\d+)\b|[ \t]*(?:Tests?[ \t]+)?(\d+) passed\b)/gm
+        )) {
           count = Math.max(count, Number(match[1] ?? match[2]));
         }
         kind = 'test work advanced';
       } else continue;
       if (!Number.isSafeInteger(count) || count <= (seen.get(id) ?? 0)) continue;
-      if (!seen.has(id) && seen.size >= 32) continue;
+      seen.delete(id);
       seen.set(id, count);
       if (at > since && (!latest || at > latest.at)) latest = { at, kind };
     } catch {
       // Ignore partial lines, damaged JSON and malformed event payloads.
     }
   }
-  return latest ? { ...latest, counts: [...seen] } : null;
+  return latest ? { ...latest, counts: [...seen].slice(-MAX_CALLS) } : null;
 }
