@@ -25,6 +25,8 @@ const links = [
     background: color-mix(in srgb, var(--bg) 82%, transparent);
     -webkit-backdrop-filter: saturate(160%) blur(14px); backdrop-filter: saturate(160%) blur(14px);
   }
+  /* A wrapped navigation bar can cover hash targets and keyboard focus. */
+  @media (max-width: 48rem) { header { position: static; } }
   .bar { max-width: var(--page); margin: 0 auto; padding: 10px 20px; display: flex; gap: 8px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; min-height: 56px; }
   .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 650; font-size: 1.02rem; letter-spacing: -0.01em; color: var(--fg); text-decoration: none; }
   .brand:hover { text-decoration: none; }
