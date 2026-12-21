@@ -6532,7 +6532,10 @@ describe('#832: the batch tail runs over landed members only, and a tail verdict
     expect(row?.reason).toMatch(/sched abandon --batch b-832-blocked/);
   }, 60_000);
 
-  it('AC3: a tail that keeps exiting unverified is respawned at most MAX_BATCH_AGENT_RESPAWNS times, then the batch blocks respawn-cap:tail', async () => {
+  it.each([
+    false,
+    true,
+  ])('#976 AC3: an unverified tail reaches the respawn cap (excluded gate log: %s)', async (withLog) => {
     const repo = scratchRepo();
     const h = batchHarness(repo, ['--mode=batch', '--commit-file=f-{issue}.txt', '--tail-die=1'], {
       maxSlots: 1,
@@ -6543,7 +6546,15 @@ describe('#832: the batch tail runs over landed members only, and a tail verdict
     expect(await waitUntilDead(h.spawnDeps, batchSlotPid(h, 'b-832-cap') as number)).toBe(true);
     h.tick(); // validated → reviewing → tail #1
 
-    await tickThroughAgents(h, 'b-832-cap', 12);
+    if (withLog) {
+      const tree = findBatch(h.state(), 'b-832-cap')?.worktree;
+      const pid = batchSlotPid(h, 'b-832-cap');
+      if (!tree || !pid) throw new Error('missing tail checkout or pid');
+      expect(await waitUntilDead(h.spawnDeps, pid)).toBe(true);
+      fs.writeFileSync(path.join(tree, 'gate-token.log'), 'diagnostic');
+      expect(gitAt(['status', '--porcelain'], tree)).toContain('?? gate-token.log');
+    }
+    await tickUntil(h, 'b-832-cap', (b) => b.status === 'blocked');
 
     const batch = findBatch(h.state(), 'b-832-cap');
     expect(batch?.status).toBe('blocked');

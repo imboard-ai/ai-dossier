@@ -756,14 +756,16 @@ agent left there (`preserve.ts`):
 
 A takeover's worktree path comes from a setup milestone (an issue comment), so it is acted on only
 when `git worktree list` registers it in this repository, it is under the sanctioned `worktrees/`
-roots, it is not the main checkout, and no batch holds it (`takeoverWorktreeRefusal`; a refusal is
-journaled `work-preserve-failed` and never blocks the respawn). **The takeover rescue runs outside
+roots, and it is not the main checkout. The registered branch must agree with any branch in the
+milestone. A batch or competing issue claim, or unreadable competing ownership evidence, skips rescue.
+The engine journals `work-preserve-failed` once per unit and reason and allows the respawn. **The takeover rescue runs outside
 the state lock** (it shells out to `gh`, `git` and `git push`): a stalled unit enters recovery on
 one tick and its takeover is spawned on the next, after the rescue. Takeover preservation is on
 only when the engine is given a `rescueExec` (the CLI wires one, 120 s per call).
 
 **Batch tail, respawn only:** when the previous tail exited unverified and its worktree holds
-uncommitted files, or the NEWEST `gate.batch` row in `caps.jsonl` for that worktree (matched by realpath of `cwd`) is a
+tracked changes or captured untracked files, the engine blocks respawn. A failed rescue treats
+all dirty files as work. Excluded untracked logs alone permit respawn. If the NEWEST `gate.batch` row in `caps.jsonl` for that worktree (matched by realpath of `cwd`) is a
 passing run on a **dirty** tree (`dirty: true` or `git_probe` set — #941's fields) newer than the
 last pushed head while local work exists, the engine does **not** respawn. Rows without #941's
 fields (the engine's own post-landing gate rows) and clean rows are never evidence; an older dirty
