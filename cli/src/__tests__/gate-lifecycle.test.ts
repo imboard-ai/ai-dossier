@@ -310,6 +310,29 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
   const suiteContext = (baseRef: string) =>
     gateContextHash({ DOSSIER_BATCH_ID: 'b1', DOSSIER_BATCH_BASE: baseRef });
 
+  it('an unreadable record cannot be overwritten by a second launcher', () => {
+    const record = orphan(true);
+    const file = fs.readdirSync(inFlight).find((name) => name.endsWith('.json'));
+    if (!file) throw new Error('Missing gate record');
+    const target = path.join(inFlight, file);
+    const original = fs.readFileSync(target, 'utf8');
+    const read = fs.readFileSync;
+    fs.readFileSync = ((...args: Parameters<typeof read>) => {
+      if (args[0] === target) throw new Error('permission denied');
+      return read(...args);
+    }) as typeof read;
+    syncBuiltinESMExports();
+    try {
+      expect(run().outcome).toBe('automation-broken');
+    } finally {
+      fs.readFileSync = read;
+      syncBuiltinESMExports();
+    }
+    expect(launches()).toBe(1);
+    expect(fs.readFileSync(target, 'utf8')).toBe(original);
+    expect(readInFlight(inFlight, worktree, CAP)?.pid).toBe(record.pid);
+  });
+
   it('journals adoption of a live gate', () => {
     fs.writeFileSync(path.join(root, 'during'), 'sleep 1\n');
     const { pid } = orphan(false);

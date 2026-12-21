@@ -252,7 +252,7 @@ function signalGroup(pgid: number, signal: NodeJS.Signals): void {
 
 /** Another live process (not this one) — the launcher of a run we adopted, say. */
 function otherProcessAlive(pid: number): boolean {
-  return Number.isInteger(pid) && pid > 1 && pid !== process.pid && pidExists(pid);
+  return Number.isInteger(pid) && pid > 0 && pid !== process.pid && pidExists(pid);
 }
 
 function errno(message: string, code: string): Error {
@@ -443,29 +443,34 @@ function pinReader(record: InFlightCapRun): void {
 }
 
 function releaseRun(dir: string, record: InFlightCapRun, launcher = false): void {
-  withRegistryLock(dir, () => {
-    const run = record.run_dir;
-    if (!fs.lstatSync(run, { throwIfNoEntry: false })?.isDirectory()) {
-      takeInFlight(dir, record);
-      return;
-    }
-    const released = path.join(run, 'launcher-released');
-    if (!launcher) fs.rmSync(path.join(run, `reader-${process.pid}`), { force: true });
-    const readers = fs
-      .readdirSync(run)
-      .some((name) => name.startsWith('reader-') && otherProcessAlive(Number(name.slice(7))));
-    if (launcher && readers) {
-      // A failure here can delay orphan cleanup but must not lose a verdict.
-      try {
-        fs.writeFileSync(released, '', { flag: 'wx', mode: 0o600 });
-      } catch {
-        // The orphan sweep handles a launcher that cannot mark its release.
+  try {
+    withRegistryLock(dir, () => {
+      const run = record.run_dir;
+      if (!fs.lstatSync(run, { throwIfNoEntry: false })?.isDirectory()) {
+        takeInFlight(dir, record);
+        return;
       }
-    }
-    const waitingLauncher =
-      !launcher && otherProcessAlive(record.launcher_pid) && !fs.existsSync(released);
-    removeInFlight(dir, record, { keepRunDir: readers || waitingLauncher });
-  });
+      const released = path.join(run, 'launcher-released');
+      if (!launcher) fs.rmSync(path.join(run, `reader-${process.pid}`), { force: true });
+      const readers = fs
+        .readdirSync(run)
+        .some((name) => name.startsWith('reader-') && otherProcessAlive(Number(name.slice(7))));
+      if (launcher && readers) {
+        // A failure here can delay orphan cleanup but must not lose a verdict.
+        try {
+          fs.writeFileSync(released, '', { flag: 'wx', mode: 0o600 });
+        } catch {
+          // The orphan sweep handles a launcher that cannot mark its release.
+        }
+      }
+      const waitingLauncher =
+        !launcher && otherProcessAlive(record.launcher_pid) && !fs.existsSync(released);
+      removeInFlight(dir, record, { keepRunDir: readers || waitingLauncher });
+    });
+  } catch (error) {
+    // Cleanup runs in finally. Do not mask an already resolved verdict.
+    process.stderr.write(`⚠ sched: could not release gate ${record.pid}: ${String(error)}\n`);
+  }
 }
 
 /** Pin a finished result before unlocking. A concurrent launcher may release immediately. */
@@ -830,14 +835,19 @@ export function launchTrackedCapRun(
       context_hash: opts.context_hash,
     };
     try {
-      writeInFlight(dir, record);
+      // A malformed or unreadable record also looks absent. Publish the
+      // fully written record exclusively so even that case cannot clobber it.
+      const staged = writeInFlight(runDir, record);
+      fs.linkSync(staged, path.join(dir, path.basename(staged)));
+      fs.unlinkSync(staged);
+      fs.writeFileSync(path.join(runDir, GO_FILE), '', { mode: 0o600 });
     } catch (err) {
       // Never let an unrecorded wrapper race a second launcher.
       signalGroup(pid, 'SIGKILL');
+      takeInFlight(dir, record);
       fs.rmSync(runDir, { recursive: true, force: true });
       return { error: err as Error };
     }
-    fs.writeFileSync(path.join(runDir, GO_FILE), '', { mode: 0o600 });
     return { record, recorded: true };
   });
 }
