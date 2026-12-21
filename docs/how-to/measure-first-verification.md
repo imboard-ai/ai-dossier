@@ -48,7 +48,7 @@ Do not infer unique people, abandonment or conversion rates from the differences
 
 For the #1369 flow, follow “Try a signed skill” from the README or homepage,
 or the verification link from registry details or a guide. Keep the original
-entry even after a redirect. The walkthrough has no demo copy button, so
-record copies as null. Installer and registry command clicks do not count.
+entry even after a redirect. The ai-dossier.dev walkthrough has no demo copy button, so
+record copies as null there. On other renderers, count observed demo copy clicks. Installer and registry command clicks do not count.
 The start is still the participant beginning the demo block. Recheck these
 paths on the built site and production after navigation changes.
