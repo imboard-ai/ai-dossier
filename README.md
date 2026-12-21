@@ -106,7 +106,7 @@ npx @ai-dossier/cli verify https://raw.githubusercontent.com/imboard-ai/ai-dossi
 
 ### 2. Choose Claude Code or Codex
 
-To summarize today's commits, review the skill first and pick one install command. Open a fresh agent session afterward.
+[Install the CLI](docs/getting-started/installation.md) (stable 0.110.0). To summarize today's commits, [verify and review the skill](docs/getting-started/quick-start.md#agent-skills) first, then pick one install command. Open a fresh agent session afterward.
 
 | Agent | Install Today's Work Summary | Discover |
 | --- | --- | --- |

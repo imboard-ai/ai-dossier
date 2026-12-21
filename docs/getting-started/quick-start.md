@@ -63,9 +63,13 @@ ai-dossier run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code --dry-
 ai-dossier run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
 ```
 
-If verification blocks an unknown signer, stop and [check the key independently](../how-to/verify-signed-skill.md). The demo uses temporary trust. Only remove `--dry-run` to launch a trusted workflow from a regular terminal. A direct run needs no skill installation.
+If verification blocks an unknown signer, stop and [check the key independently](../how-to/verify-signed-skill.md). The demo uses temporary trust. If you independently confirmed this skill's full public key and want to trust that signer for future dossiers, run `ai-dossier keys add "CONFIRMED_PUBLIC_KEY" imboard-ai` in your normal terminal with the confirmed value. Repeat the preview and check the executor in `Would run`. Installation alone can succeed with an unknown signer.
 
-**Install for reuse.** Pick one column. Installation writes a user skill. Open a fresh session in your repository and look for the name in the agent's menu before invoking it.
+Only remove `--dry-run` to launch a trusted workflow from a regular terminal. A direct run needs no skill installation.
+
+**Install for reuse.** Continue only after a successful preview. Pick one column. Installation writes a user skill. Open a fresh session in your repository and look for the name in the agent's menu before invoking it.
+
+**Before removing**, check for existing skills and local edits. In CLI 0.110.0 the Claude removal command also deletes `~/.config/opencode/skills/today-summary-skill` if present. Skip that command if the directory exists or you need either copy.
 
 | Step | Claude Code | Codex |
 | --- | --- | --- |
@@ -81,7 +85,7 @@ The flags differ. `--for both` targets Claude Code and opencode, excluding Codex
 
 ## What execution looks like
 
-When an agent runs a dossier, it verifies integrity first, then works through the dossier's phases and checks its success criteria — adapting to your project as it goes:
+After the CLI verifies a dossier and launches an agent, the agent works through the dossier's phases and checks its success criteria — adapting to your project as it goes:
 
 ```
 Running: scaffold-typescript-project (verified ✓ checksum + signature)
