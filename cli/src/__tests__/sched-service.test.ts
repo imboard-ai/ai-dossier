@@ -99,6 +99,7 @@ describe('systemd unit rendering (#945 AC1)', () => {
         '--scope',
         '--quiet',
         '--collect',
+        '--description=dossier-sched-episode',
         '--setenv=DOSSIER_SCHED_SCOPES=0',
         '--',
         ...argv,

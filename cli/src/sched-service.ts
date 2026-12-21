@@ -17,14 +17,15 @@
  *    its lease is stale or absent.
  *
  * Everything is injectable (exec, fs roots, crontab I/O) so unit generation and
- * both install paths are tested against temp directories — no test, and no
- * dry run, ever touches the real systemd or crontab.
+ * both install paths are tested against temp directories — dry runs and default tests
+ * never touch the real systemd or crontab. DOSSIER_TEST_SYSTEMD=1 opts in
+ * to real transient scopes for dispatch testing.
  */
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ENGINE_SERVICE_STOP_TIMEOUT_SEC } from '@ai-dossier/sched';
+import { ENGINE_SERVICE_STOP_TIMEOUT_SEC, episodeCommand } from '@ai-dossier/sched';
 import { isEphemeralPath } from './sched-service-path';
 import type { StandbyRecord } from './sched-standby';
 import { type LeaseHolder, type ProcessOps, refuseHolder, stopHolder } from './sched-takeover';
@@ -121,7 +122,7 @@ export function renderSystemdUnit(spec: ServiceSpec): string {
     `WorkingDirectory=${unitValue(spec.repoDir)}`,
     `Environment=${quotedUnitValue(`PATH=${spec.envPath}`)}`,
     // Fail activation visibly if the user manager cannot create scopes.
-    'ExecStartPre=/usr/bin/systemd-run --user --scope --quiet --collect --setenv=DOSSIER_SCHED_SCOPES=0 -- /usr/bin/true',
+    `ExecStartPre=${episodeCommand(['/usr/bin/true'], true).join(' ')}`,
     `ExecStart=${exec}`,
     // Always: a clean exit (a graceful stop, an upgrade restart) must come back too.
     'Restart=always',

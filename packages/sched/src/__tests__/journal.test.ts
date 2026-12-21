@@ -116,6 +116,8 @@ describe('incremental journal summary (#1288)', () => {
     expect(read()).toEqual(['intact', 'spawned']);
     fs.writeFileSync(file, '{"event":"stalled"}\n');
     expect(read()).toEqual(['stalled']);
+    fs.writeFileSync(file, '{"event":"spawned"}\n');
+    expect(read()).toEqual(['spawned']);
     fs.renameSync(file, `${file}.old`);
     fs.writeFileSync(file, '{"event":"engine-cli-stale"}\n');
     expect(read()).toEqual(['engine-cli-stale']);

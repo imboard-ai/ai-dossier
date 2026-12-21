@@ -23,7 +23,7 @@
  * configured.
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SCHED_DISPATCH_EVENT } from '@ai-dossier/core';
@@ -1463,18 +1463,40 @@ export function procChildren(): Array<{ pid: number; state: string }> | null {
  * process group, cwd and stdio tracked by the scheduler stay intact. Reset
  * the opt-in flag so descendants stay in the episode's scope.
  */
-export function episodeCommand(command: readonly string[]): string[] {
-  if (process.env.DOSSIER_SCHED_SCOPES !== '1') return [...command];
+export function episodeCommand(
+  command: readonly string[],
+  scoped = process.env.DOSSIER_SCHED_SCOPES === '1'
+): string[] {
+  if (!scoped) return [...command];
   return [
     '/usr/bin/systemd-run',
     '--user',
     '--scope',
     '--quiet',
     '--collect',
+    '--description=dossier-sched-episode',
     '--setenv=DOSSIER_SCHED_SCOPES=0',
     '--',
     ...command,
   ];
+}
+
+// The scope launcher gets a PID even for a missing agent. Preserve the
+// synchronous dispatch failure before recording a successful launch.
+function checkAgentExecutable(bin: string, cwd = process.cwd()): void {
+  const dirs = bin.includes('/')
+    ? ['']
+    : (process.env.PATH ?? '/usr/bin:/bin').split(path.delimiter);
+  for (const dir of dirs) {
+    const candidate = path.resolve(cwd, dir, bin);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (fs.statSync(candidate).isFile()) return;
+    } catch {
+      // Continue searching PATH.
+    }
+  }
+  throw new Error(`failed to spawn '${bin}' — is it executable and on PATH?`);
 }
 
 /**
@@ -1552,6 +1574,13 @@ export function createSpawnDeps(cwd?: string): SpawnDeps {
             `⚠ sched: could not write dispatch preamble to ${logFile}: ${(err as Error).message}\n`
           );
         }
+        if (process.env.DOSSIER_SCHED_SCOPES === '1') {
+          checkAgentExecutable(cmd[0], cwd);
+          // A user manager outage must fail synchronously, before committing
+          // a slot to the launcher's PID. Never fall back to the engine cgroup.
+          const [probe, ...probeArgs] = episodeCommand(['/usr/bin/true']);
+          execFileSync(probe, probeArgs, { timeout: 5000, stdio: ['ignore', 'ignore', 'pipe'] });
+        }
         const [file, ...args] = episodeCommand(cmd);
         const child = spawn(file, args, {
           ...(cwd ? { cwd } : {}),
@@ -1562,7 +1591,7 @@ export function createSpawnDeps(cwd?: string): SpawnDeps {
         // async 'error' event must never crash the engine (ENOENT), and an
         // agent exiting before reading stdin must never crash it either (EPIPE).
         child.on('error', (err) => {
-          process.stderr.write(`⚠ sched: spawn '${cmd[0]}' failed: ${err.message}\n`);
+          process.stderr.write(`⚠ sched: spawn '${file}' failed: ${err.message}\n`);
         });
         if (child.stdin !== null) {
           child.stdin.on('error', () => {});
@@ -1586,9 +1615,7 @@ export function createSpawnDeps(cwd?: string): SpawnDeps {
         }
         child.unref();
         if (child.pid === undefined) {
-          throw new Error(
-            `failed to spawn '${cmd[0]}' — is it on PATH? (command: ${cmd.join(' ')})`
-          );
+          throw new Error(`failed to spawn '${file}' — is it on PATH? (command: ${cmd.join(' ')})`);
         }
         const start = procStartTime(child.pid);
         if (start !== null) spawnedStarts.set(child.pid, start);

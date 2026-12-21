@@ -5,7 +5,9 @@ journal on every idle tick. Tracing reads of `events.jsonl` in both isolates
 identified two callers. The worker built a set for rare missing dispatch
 profiles. The engine reversed the event list repeatedly to find recent upgrade
 decisions. Deferring the first lookup and folding new journal bytes into four
-upgrade records eliminated both whole-file reads during idle operation.
+upgrade records eliminated repeated whole-file reads. The
+first tick scans the existing journal in 64 KiB chunks. Later ticks read
+appends, restarting the scan after rotation or detected truncation.
 
 ## Measurements
 

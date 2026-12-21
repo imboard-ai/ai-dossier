@@ -2941,15 +2941,7 @@ export function buildEngineDeps(opts: {
     spawnDeps: createSpawnDeps(repoDir),
     now: () => new Date(),
     repoDir,
-    teardownExec: scopeWork(
-      createExecFn(TEARDOWN_TIMEOUT_MS, {
-        onError: (file, args, err) =>
-          process.stderr.write(
-            `⚠ sched teardown: '${file} ${args.join(' ')}' failed: ${err.message}\n`
-          ),
-      }),
-      true
-    ),
+    teardownExec: scopeWork(labelledExecFn('sched teardown', TEARDOWN_TIMEOUT_MS), true),
     // #945: takeover rescue (git commit-tree + push of a dead agent's WIP), run
     // OUTSIDE the state lock. Bounded like every other engine exec; failures
     // are per-call diagnostics — a failed rescue never blocks the respawn.
@@ -2993,27 +2985,12 @@ export function buildEngineDeps(opts: {
     // (worktree/git ops). The cold-path warm-up install/build (#561) does
     // NOT reuse this — see `batchWarmExec` below — a real `npm ci`+build
     // routinely exceeds this budget.
-    batchExec: scopeWork(
-      createExecFn(TEARDOWN_TIMEOUT_MS, {
-        onError: (file, args, err) =>
-          process.stderr.write(
-            `⚠ sched batch: '${file} ${args.join(' ')}' failed: ${err.message}\n`
-          ),
-      }),
-      true
-    ),
+    batchExec: scopeWork(labelledExecFn('sched batch', TEARDOWN_TIMEOUT_MS), true),
     // #561: batch-setup's cold-path warm-up (install + build) on its own
     // budget, matching `@ai-dossier/worktree-pool`'s own per-issue warm-up
     // budget for the identical work (`WARM_COMMAND_TIMEOUT_MS`) rather than
     // the git-op-tuned `batchExec` above.
-    batchWarmExec: scopeWork(
-      createExecFn(WARM_COMMAND_TIMEOUT_MS, {
-        onError: (file, args, err) =>
-          process.stderr.write(
-            `⚠ sched batch warm-up: '${file} ${args.join(' ')}' failed: ${err.message}\n`
-          ),
-      })
-    ),
+    batchWarmExec: scopeWork(labelledExecFn('sched batch warm-up', WARM_COMMAND_TIMEOUT_MS)),
     // One config per tick: the suite runner reads the snapshot the tick started with.
     // #1233: engine gates are tracked in the in-flight registry (adopted, never duplicated).
     runBatchSuite: createBatchSuiteRunner(getTickConfig, {

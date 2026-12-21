@@ -439,7 +439,10 @@ ai-dossier sched service uninstall
   updated entry point.
   Output goes to the journal (`journalctl --user -u <unit>`) and the durable trail is the
   project's `events.jsonl`. Run `loginctl enable-linger $USER` once so it starts at boot without a
-  login. Re-running `install` restarts an existing unit (agents keep running), including after
+  login. Before installing the memory-limited unit for the first time, drain existing
+  episodes. Only newly dispatched episodes enter separate scopes. Preserve the existing
+  install options as described in the [CLI guide](../../cli/README.md).
+  Re-running `install` restarts an existing unit (agents keep running), including after
   a render-only update. Installation reloads the manager, enables and starts/restarts the unit,
   then allows 10 seconds for loaded/active state and a live engine lease matching its MainPID.
   Failed activation or readiness exits nonzero with systemd diagnostics; the unit may already

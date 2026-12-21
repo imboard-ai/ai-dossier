@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import {
   defaultExec,
   describeInFlight,
+  episodeCommand,
   inFlightDir,
   Journal,
   listInFlight,
@@ -274,6 +275,15 @@ export function registerSchedServiceCommands(sched: Command): void {
       if (opts.print) {
         console.log(mode === 'systemd' ? renderSystemdUnit(spec) : renderCronBlock(spec));
         return;
+      }
+      // Verify scope support before replacing a working unit or taking over its lease.
+      if (mode === 'systemd' && !io.render) {
+        const [bin, ...args] = episodeCommand(['/usr/bin/true'], true);
+        if (io.run(bin, args, 10000) === null) {
+          fail([
+            `Cannot create a systemd user scope with ${bin}: ${io.lastError?.() ?? 'scope probe failed'}`,
+          ]);
+        }
       }
       const store = new SchedStore(schedStateDir(project));
       // Before the install: the choice stands even if activation fails and is retried.

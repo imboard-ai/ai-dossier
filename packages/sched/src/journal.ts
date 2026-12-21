@@ -26,6 +26,14 @@ export function journalSummary<T>(
   let offset = 0;
   let pending = Buffer.alloc(0);
   let skipping = false;
+  // Detect copy-truncate followed by regrowth between ticks even if the
+  // inode and size are unchanged. Only sample a bounded suffix.
+  let boundary: Buffer = Buffer.alloc(0);
+  function suffix(fd: number): Buffer {
+    const bytes = Buffer.alloc(Math.min(offset, 128));
+    fs.readSync(fd, bytes, 0, bytes.length, offset - bytes.length);
+    return bytes;
+  }
   const maxLine = 1024 * 1024;
   function consume(chunk: Buffer) {
     let start = 0;
@@ -60,12 +68,15 @@ export function journalSummary<T>(
       fd = fs.openSync(file, 'r');
       const { dev, ino, size } = fs.fstatSync(fd);
       const key = `${dev}:${ino}`;
-      if (key !== identity || size < offset) {
+      if (key !== identity || size < offset || (offset > 0 && !suffix(fd).equals(boundary))) {
+        processing = true;
+        summary = initial();
+        processing = false;
         identity = key;
         offset = 0;
+        boundary = Buffer.alloc(0);
         pending = Buffer.alloc(0);
         skipping = false;
-        summary = initial();
       }
       if (size === offset) return summary;
       const buffer = Buffer.allocUnsafe(64 * 1024);
@@ -81,6 +92,7 @@ export function journalSummary<T>(
         position += n;
         offset = position;
       }
+      boundary = suffix(fd);
     } catch (error) {
       // A broken reducer is a programming error. Discard its partial fold.
       if (processing) {
