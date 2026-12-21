@@ -611,6 +611,46 @@ describe.skipIf(process.platform === 'win32')('gate lifecycle and checkpoints (#
     };
 
     it(
+      'two concurrent launchers run one gate and both read its result',
+      { timeout: 30000 },
+      async () => {
+        // Hold both processes in their first identity probe after the empty lookup.
+        const gitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        fs.writeFileSync(
+          path.join(root, 'bin', 'git'),
+          `#!/bin/sh
+touch "${root}/probe-$PPID"
+while [ ! -e "${root}/continue" ]; do sleep 0.05; done
+exec "${gitPath}" "$@"
+`,
+          { mode: 0o755 }
+        );
+        fs.writeFileSync(
+          path.join(root, 'during'),
+          `while [ ! -e "${root}/finish" ]; do sleep 0.05; done
+`
+        );
+        const pair = [startLauncher(), startLauncher()];
+        await vi.waitUntil(
+          () => pair.every((p) => fs.existsSync(path.join(root, 'probe-' + p.launcher.pid))),
+          WAIT
+        );
+        fs.writeFileSync(path.join(root, 'continue'), '');
+        await vi.waitUntil(
+          () => launches() > 1 || readInFlight(inFlight, worktree, CAP)?.waiter_pid,
+          WAIT
+        );
+        const observed = launches();
+        fs.writeFileSync(path.join(root, 'finish'), '');
+        await Promise.all(pair.map((p) => p.closed));
+        expect(observed).toBeLessThan(2);
+        expect(launches()).toBe(1);
+        for (const p of pair)
+          expect(JSON.parse(p.output())).toMatchObject({ status: 0, outcome: 'ok' });
+      }
+    );
+
+    it(
       'the launcher still reads its own result, and leaves the next gate on record',
       { timeout: 30_000 },
       async () => {

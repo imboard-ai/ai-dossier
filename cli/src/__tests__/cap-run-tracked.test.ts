@@ -105,7 +105,7 @@ describe.skipIf(process.platform === 'win32')('tracked cap run (#1233)', () => {
     expect(pgid).toBe(run.spawned.pid);
     // Consumed: record and run directory are gone.
     expect(listInFlight(inFlight)).toEqual([]);
-    expect(fs.readdirSync(inFlight)).toEqual([]);
+    expect(fs.readdirSync(inFlight).filter((name) => name !== '.registry-lock')).toEqual([]);
   });
 
   it('adopts a LIVE gate a dead engine left behind instead of launching a duplicate', () => {

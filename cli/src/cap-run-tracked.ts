@@ -38,7 +38,7 @@
  * and a timeout kills the gate's whole process group, not just `cap run`.
  */
 
-import { type SpawnSyncReturns, spawn } from 'node:child_process';
+import { type SpawnSyncReturns, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -74,6 +74,40 @@ import {
   waitOrStop,
 } from './engine-stop-control';
 import { readGateIdentity, type WorktreeIdentity } from './gate-identity';
+
+/**
+ * Serialize only registry mutations (#1318), never identity probes or waits.
+ * Lock the permanent directory inode, not a record that gets replaced. The
+ * inherited open description stays locked after flock exits (as in sched's
+ * state guard), and the kernel releases it even on launcher death.
+ */
+function withRegistryLock<T>(dir: string, fn: () => T): T {
+  ensureInFlightDir(dir);
+  if (process.platform !== 'linux') {
+    // No util-linux flock on macOS. SQLite's writer lock also dies with
+    // the process. This file contains no data and must never be replaced.
+    const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite');
+    const db = new DatabaseSync(path.join(dir, '.registry-lock'));
+    try {
+      db.exec('PRAGMA busy_timeout=10000; BEGIN IMMEDIATE');
+      return fn();
+    } finally {
+      db.close();
+    }
+  }
+  const fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+  try {
+    const result = spawnSync('/usr/bin/flock', ['-x', '-w', '10', '3'], {
+      stdio: ['ignore', 'ignore', 'ignore', fd],
+      timeout: 11000,
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error('Cannot lock gate registry: ' + dir);
+    return fn();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 /** Poll cadence while waiting for a gate. */
 export const TRACKED_POLL_MS = 500;
@@ -400,12 +434,27 @@ function journalTimeout(gate: GateJournal | undefined, record: InFlightCapRun): 
  * alongside it): that launcher reads its result from there and cleans it up.
  */
 function releaseAdopted(dir: string, record: InFlightCapRun): void {
-  removeInFlight(dir, record, { keepRunDir: otherProcessAlive(record.launcher_pid) });
+  withRegistryLock(dir, () => {
+    fs.rmSync(path.join(record.run_dir, 'reader-' + process.pid), { force: true });
+    removeInFlight(dir, record, {
+      keepRunDir: otherProcessAlive(record.launcher_pid) || hasReaders(record),
+    });
+  });
+}
+
+/** A launcher must leave the envelope for live adopters still polling. */
+function hasReaders(record: InFlightCapRun): boolean {
+  return (
+    fs.existsSync(record.run_dir) &&
+    fs
+      .readdirSync(record.run_dir)
+      .some((name) => name.startsWith('reader-') && otherProcessAlive(Number(name.slice(7))))
+  );
 }
 
 /** {@link takeInFlight}, noting when somebody else was first. */
 function takeNoted(dir: string, record: InFlightCapRun, notes: string[]): boolean {
-  if (takeInFlight(dir, record)) return true;
+  if (withRegistryLock(dir, () => takeInFlight(dir, record))) return true;
   notes.push(
     `${record.capability} pid ${record.pid} (started ${record.started_at}) could not be taken: another process took it, or its record cannot be moved`
   );
@@ -459,15 +508,6 @@ function adoptLive(
   process.stderr.write(
     `▶ sched: adopting in-flight ${capability} (pid ${existing.pid}, started ${existing.started_at}) in ${worktree} instead of launching a duplicate\n`
   );
-  try {
-    // Say so in the record, unless it names another run by now (#1314): the
-    // in-tick heartbeat keys on it.
-    if (readInFlight(opts.inFlightDir, worktree, capability)?.run_dir === existing.run_dir) {
-      writeInFlight(opts.inFlightDir, { ...existing, waiter_pid: process.pid });
-    }
-  } catch {
-    // advisory: only the in-tick heartbeat reads waiter_pid
-  }
   journalGate(opts.gate, 'gate-adopted', existing, {
     reason: 'live',
     detail: adoptionDetail(existing),
@@ -503,7 +543,25 @@ function adoptExisting(
   notes: string[]
 ): TrackedCapRun | null {
   const finished = inFlightFinished(existing);
-  if (!finished && inFlightAlive(existing)) return adoptLive(existing, worktree, opts, notes);
+  if (!finished && inFlightAlive(existing)) {
+    const registered = withRegistryLock(opts.inFlightDir, () => {
+      if (
+        readInFlight(opts.inFlightDir, worktree, existing.capability)?.run_dir !== existing.run_dir
+      )
+        return false;
+      fs.writeFileSync(path.join(existing.run_dir, 'reader-' + process.pid), '', {
+        flag: 'a',
+        mode: 0o600,
+      });
+      try {
+        writeInFlight(opts.inFlightDir, { ...existing, waiter_pid: process.pid });
+      } catch {
+        // Advisory heartbeat only. The reader marker protects the result.
+      }
+      return true;
+    });
+    return registered ? adoptLive(existing, worktree, opts, notes) : null;
+  }
   const current = currentIdentity(existing.capability, worktree, opts.gate);
   const unusable = !finished
     ? 'dead'
@@ -604,54 +662,62 @@ export function runTrackedCapRun(
   const worktree = path.resolve(cwd);
   const dir = opts.inFlightDir;
 
-  const adopted = adoptRecorded(capabilityId, worktree, opts, notes);
-  if (adopted !== null) return adopted;
+  for (;;) {
+    const adopted = adoptRecorded(capabilityId, worktree, opts, notes);
+    if (adopted !== null) return adopted;
 
-  // #1301: once the engine is stopping, no NEW gate starts — the stopping tick
-  // parks here and the next engine reaches this point again and launches it.
-  if (stopRequested() && canPark()) {
-    const batchId = opts.env?.DOSSIER_BATCH_ID;
-    parkForStop({
-      kind: 'launch-refused',
-      capability: capabilityId,
-      cwd: worktree,
-      ...(batchId ? { batchId } : {}),
+    // #1301: once the engine is stopping, no NEW gate starts — the stopping tick
+    // parks here and the next engine reaches this point again and launches it.
+    if (stopRequested() && canPark()) {
+      const batchId = opts.env?.DOSSIER_BATCH_ID;
+      parkForStop({
+        kind: 'launch-refused',
+        capability: capabilityId,
+        cwd: worktree,
+        ...(batchId ? { batchId } : {}),
+      });
+    }
+
+    const launched = launchTrackedCapRun(capabilityId, worktree, {
+      timeoutMs: opts.timeoutMs,
+      env: opts.env,
+      inFlightDir: dir,
+      ...currentIdentity(capabilityId, worktree, opts.gate),
+    });
+    if ('error' in launched) {
+      if (launched.error instanceof GateOccupied) continue;
+      return launchFailed(capabilityId, worktree, launched.error, opts, notes);
+    }
+    const { record } = launched;
+    // Why a recorded run was not adopted: on a pass, `notes` reach nobody else.
+    const adoptionNotes = notes.length > 0 ? notes.join('; ') : undefined;
+    if (launched.note !== undefined) notes.push(launched.note);
+    journalGate(opts.gate, launched.recorded ? 'gate-launched' : 'gate-untracked', record, {
+      detail: [
+        launched.note,
+        opts.gate?.launchDetail,
+        adoptionNotes,
+        `budget ${record.timeout_ms} ms, logs ${record.run_dir}`,
+      ]
+        .filter((d) => d !== undefined)
+        .join('; '),
+    });
+    const { timedOut } = waitForRun(record, Date.now() + opts.timeoutMs, {
+      parkable: launched.recorded,
+    });
+    return trackedResult(record, opts, {
+      timedOut,
+      notes,
+      after: currentIdentity(capabilityId, worktree, opts.gate),
+      release: () =>
+        withRegistryLock(dir, () =>
+          removeInFlight(dir, record, { keepRunDir: hasReaders(record) })
+        ),
     });
   }
-
-  const launched = launchTrackedCapRun(capabilityId, worktree, {
-    timeoutMs: opts.timeoutMs,
-    env: opts.env,
-    inFlightDir: dir,
-    ...currentIdentity(capabilityId, worktree, opts.gate),
-  });
-  if ('error' in launched) {
-    return launchFailed(capabilityId, worktree, launched.error, opts, notes);
-  }
-  const { record } = launched;
-  // Why a recorded run was not adopted: on a pass, `notes` reach nobody else.
-  const adoptionNotes = notes.length > 0 ? notes.join('; ') : undefined;
-  if (launched.note !== undefined) notes.push(launched.note);
-  journalGate(opts.gate, launched.recorded ? 'gate-launched' : 'gate-untracked', record, {
-    detail: [
-      launched.note,
-      opts.gate?.launchDetail,
-      adoptionNotes,
-      `budget ${record.timeout_ms} ms, logs ${record.run_dir}`,
-    ]
-      .filter((d) => d !== undefined)
-      .join('; '),
-  });
-  const { timedOut } = waitForRun(record, Date.now() + opts.timeoutMs, {
-    parkable: launched.recorded,
-  });
-  return trackedResult(record, opts, {
-    timedOut,
-    notes,
-    after: currentIdentity(capabilityId, worktree, opts.gate),
-    release: () => removeInFlight(dir, record),
-  });
 }
+
+class GateOccupied extends Error {}
 
 /**
  * Start `cap run <capabilityId>` detached (its own process group) through the
@@ -677,73 +743,77 @@ export function launchTrackedCapRun(
     }
   | { error: Error } {
   const dir = opts.inFlightDir;
-  ensureInFlightDir(dir);
-  sweepOrphanRunDirs(dir);
-  const runDir = fs.mkdtempSync(path.join(dir, IN_FLIGHT_RUN_DIR_PREFIX));
-  const files = {
-    status: path.join(runDir, IN_FLIGHT_RUN_FILES.status),
-    stdout: path.join(runDir, IN_FLIGHT_RUN_FILES.stdout),
-    stderr: path.join(runDir, IN_FLIGHT_RUN_FILES.stderr),
-    envelope: path.join(runDir, IN_FLIGHT_RUN_FILES.envelope),
-  };
-  const outFd = fs.openSync(files.stdout, 'w', 0o600);
-  const errFd = fs.openSync(files.stderr, 'w', 0o600);
-  let pid: number | undefined;
-  let spawnError: Error | undefined;
-  try {
-    const child = spawn(
-      '/bin/sh',
-      ['-c', WRAPPER_SCRIPT, 'sh', capabilityId, files.status, path.join(runDir, GO_FILE)],
-      {
-        cwd: worktree,
-        env: { ...(opts.env ?? process.env), [CAP_ENVELOPE_FILE_ENV]: files.envelope },
-        stdio: ['ignore', outFd, errFd],
-        // #1233 (5): its own process group — isolated from signals aimed at the
-        // engine's group, and killable as a whole on timeout.
-        detached: true,
-      }
-    );
-    // An async spawn failure is reported as an 'error' event; unhandled, it
-    // would crash the engine (or its tick worker).
-    child.on('error', (err) => {
-      spawnError = err;
-    });
-    child.unref();
-    pid = child.pid;
-  } catch (err) {
-    spawnError = err as Error;
-  } finally {
-    fs.closeSync(outFd);
-    fs.closeSync(errFd);
-  }
-  if (pid === undefined) {
-    fs.rmSync(runDir, { recursive: true, force: true });
-    return { error: spawnError ?? errno('spawn /bin/sh failed: no pid', 'ENOENT') };
-  }
-  const record: InFlightCapRun = {
-    version: 1,
-    capability: capabilityId,
-    cwd: worktree,
-    pid,
-    pid_start: procStartTime(pid),
-    started_at: new Date().toISOString(),
-    timeout_ms: opts.timeoutMs,
-    launcher_pid: process.pid,
-    run_dir: runDir,
-    head: opts.head,
-    tree: opts.tree,
-    capability_hash: opts.capability_hash,
-    context_hash: opts.context_hash,
-  };
-  let note: string | undefined;
-  try {
-    writeInFlight(dir, record);
-  } catch (err) {
-    // The gate runs untracked: a restart mid-gate could duplicate it. Loud.
-    note = `in-flight record not written (${(err as Error).message}) — this gate is untracked`;
-    process.stderr.write(`⚠ sched: ${capabilityId} pid ${pid}: ${note}\n`);
-  }
-  // Record on disk (or loudly not) — let the wrapper start `cap run`.
-  fs.writeFileSync(path.join(runDir, GO_FILE), '', { mode: 0o600 });
-  return { record, recorded: note === undefined, ...(note !== undefined ? { note } : {}) };
+  return withRegistryLock(dir, () => {
+    // Identity probes can take seconds. Recheck under the same lock as
+    // publication before allocating a wrapper or creating its go-file.
+    if (readInFlight(dir, worktree, capabilityId)) return { error: new GateOccupied() };
+    sweepOrphanRunDirs(dir);
+    const runDir = fs.mkdtempSync(path.join(dir, IN_FLIGHT_RUN_DIR_PREFIX));
+    const files = {
+      status: path.join(runDir, IN_FLIGHT_RUN_FILES.status),
+      stdout: path.join(runDir, IN_FLIGHT_RUN_FILES.stdout),
+      stderr: path.join(runDir, IN_FLIGHT_RUN_FILES.stderr),
+      envelope: path.join(runDir, IN_FLIGHT_RUN_FILES.envelope),
+    };
+    const outFd = fs.openSync(files.stdout, 'w', 0o600);
+    const errFd = fs.openSync(files.stderr, 'w', 0o600);
+    let pid: number | undefined;
+    let spawnError: Error | undefined;
+    try {
+      const child = spawn(
+        '/bin/sh',
+        ['-c', WRAPPER_SCRIPT, 'sh', capabilityId, files.status, path.join(runDir, GO_FILE)],
+        {
+          cwd: worktree,
+          env: { ...(opts.env ?? process.env), [CAP_ENVELOPE_FILE_ENV]: files.envelope },
+          stdio: ['ignore', outFd, errFd],
+          // #1233 (5): its own process group — isolated from signals aimed at the
+          // engine's group, and killable as a whole on timeout.
+          detached: true,
+        }
+      );
+      // An async spawn failure is reported as an 'error' event; unhandled, it
+      // would crash the engine (or its tick worker).
+      child.on('error', (err) => {
+        spawnError = err;
+      });
+      child.unref();
+      pid = child.pid;
+    } catch (err) {
+      spawnError = err as Error;
+    } finally {
+      fs.closeSync(outFd);
+      fs.closeSync(errFd);
+    }
+    if (pid === undefined) {
+      fs.rmSync(runDir, { recursive: true, force: true });
+      return { error: spawnError ?? errno('spawn /bin/sh failed: no pid', 'ENOENT') };
+    }
+    const record: InFlightCapRun = {
+      version: 1,
+      capability: capabilityId,
+      cwd: worktree,
+      pid,
+      pid_start: procStartTime(pid),
+      started_at: new Date().toISOString(),
+      timeout_ms: opts.timeoutMs,
+      launcher_pid: process.pid,
+      run_dir: runDir,
+      head: opts.head,
+      tree: opts.tree,
+      capability_hash: opts.capability_hash,
+      context_hash: opts.context_hash,
+    };
+    let note: string | undefined;
+    try {
+      writeInFlight(dir, record);
+    } catch (err) {
+      // The gate runs untracked: a restart mid-gate could duplicate it. Loud.
+      note = `in-flight record not written (${(err as Error).message}) — this gate is untracked`;
+      process.stderr.write(`⚠ sched: ${capabilityId} pid ${pid}: ${note}\n`);
+    }
+    // Record on disk (or loudly not) — let the wrapper start `cap run`.
+    fs.writeFileSync(path.join(runDir, GO_FILE), '', { mode: 0o600 });
+    return { record, recorded: note === undefined, ...(note !== undefined ? { note } : {}) };
+  });
 }
