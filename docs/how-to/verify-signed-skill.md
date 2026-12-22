@@ -1,8 +1,8 @@
 # Verify a signed agent skill before running it
 
-Can you spot a changed instruction? Verify a signed Hello World skill, then
-watch the same check reject an edited copy. No sign-in, tracking, model
-subscription or agent run is part of this exercise.
+Verify an agent skill’s signature before you run it. Check the publisher’s key, then edit one instruction and see why verification fails.
+
+This exercise uses a signed Hello World skill. It requires no sign-in, tracking, model subscription or agent run.
 
 ## Before you start
 

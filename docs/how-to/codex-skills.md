@@ -1,6 +1,12 @@
 # Install and manage registry skills for Codex
 
-Install one skill by registry path. Add `@version` to select a specific version.
+Install a signed skill for Codex, pin its version, and check where Codex finds it. Learn how to update or remove it without losing local edits.
+
+Already using Claude Code? [Share the same skill with Codex](share-claude-code-skill-with-codex.md) and check that both copies match.
+
+## Install a registry skill
+
+Review the source and [verify the signer](verify-signed-skill.md) before use. Add `@version` to select a specific version.
 
 ```bash
 ai-dossier install-skill imboard-ai/skills/full-cycle-issue-skill --for codex
