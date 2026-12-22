@@ -11,22 +11,25 @@ import {
   issuePaths,
   MIN_FORMABLE_MEMBERS,
 } from './batch-compose';
+import { MAX_PREDICTED_FILES } from './prescreen';
 import { KEY_VALUE_RULES, requiredKeys } from './runstate';
+
+const URGENT_TITLE = /\b(?:urgent|p0|active exploit|live security incident|ongoing data loss)\b/i;
 
 function priority(input: ComposeIssueInput) {
   const labels = input.labels.join(' ');
   if (/\b(?:urgent|critical|security-incident|data-loss)\b/i.test(labels)) return 0;
   for (const n of [0, 1, 2, 3]) if (new RegExp(`\\bp${n}\\b`, 'i').test(labels)) return n;
-  if (/\b(?:urgent|active exploit|live security incident|ongoing data loss)\b/i.test(input.title))
-    return 0;
-  for (const n of [0, 1, 2, 3])
-    if (new RegExp(`\\bp${n}\\b`, 'i').test(`${labels} ${input.title}`)) return n;
+  if (URGENT_TITLE.test(input.title)) return 0;
+  for (const n of [1, 2, 3]) if (new RegExp(`\\bp${n}\\b`, 'i').test(input.title)) return n;
   return 2;
 }
 
 function candidate(input: ComposeIssueInput, a: AssessedIssue, base: string) {
   const c = input.classification;
   const tier = priority(input);
+  // Isolate urgent reports without letting an author overwrite a maintainer's explicit tier.
+  const urgent = tier === 0 || URGENT_TITLE.test(input.title);
   const paths = [
     ...new Set(issuePaths(input.body, input.predictedFiles).map((p) => p.replace(/^\.\//, ''))),
   ];
@@ -40,24 +43,30 @@ function candidate(input: ComposeIssueInput, a: AssessedIssue, base: string) {
     }
   }
   for (const pkg of a.packages) signals.add(`workspace:${pkg}`);
-  const areas = (c?.areas ?? '')
-    .toLowerCase()
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s && s !== 'none' && s !== 'unknown');
+  const areas = [
+    ...new Set(
+      (c?.areas ?? '')
+        .toLowerCase()
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s && s !== 'none' && s !== 'unknown')
+    ),
+  ];
   for (const area of areas) signals.add(`area:${area}`);
   const diff = Number(c?.est_diff);
   const review =
     a.review === 'full' ||
     c?.review === 'full' ||
     diff > 400 ||
-    Number(c?.est_files) > 8 ||
+    Number(c?.est_files) > MAX_PREDICTED_FILES ||
     ['broad', 'unknown'].includes(c?.test_scope ?? '')
       ? 'full'
       : 'light';
   const risky = review === 'full' || c?.risk !== 'low';
   const limits: string[] = a.excluded.map((e) => e.code);
-  if (tier === 0) limits.push('urgent');
+  if (urgent) limits.push('urgent');
+  if (input.unverifiedApp) limits.push('unverified-app');
+  if (input.dependencyOverflow) limits.push('dependency-scan-limit');
   if (!input.predictedFiles?.length) limits.push('missing-plan');
   if (!c) limits.push('missing-classification');
   else {
@@ -68,7 +77,7 @@ function candidate(input: ComposeIssueInput, a: AssessedIssue, base: string) {
       ) ||
       !Number.isSafeInteger(diff) ||
       (risky && !areas.length) ||
-      c.deps?.split(',').includes(String(a.issue))
+      input.classifierSelfDependency
     )
       limits.push('invalid-classification');
   }
@@ -85,6 +94,7 @@ function candidate(input: ComposeIssueInput, a: AssessedIssue, base: string) {
     issue: a.issue,
     title: a.title,
     tier,
+    urgent,
     review,
     areas,
     risky,
@@ -104,7 +114,7 @@ function partition(rows: Candidate[]) {
   const buckets = new Map<string, Candidate[]>();
   const remaining = new Set(rows);
   for (const row of rows) {
-    if (!row.admissible || row.tier === 0) continue;
+    if (!row.admissible || row.urgent) continue;
     for (const key of row.signals) {
       const members = buckets.get(key) ?? [];
       members.push(row);
@@ -231,7 +241,7 @@ export function groupBacklog(
       members: members.map((m) => m.issue),
       priority: `P${members[0].tier}`,
       evidence,
-      ...(members[0].tier === 0
+      ...(members[0].urgent
         ? { reason: 'Urgent issue isolated to avoid waiting for group preparation or review.' }
         : {}),
       batchable,

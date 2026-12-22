@@ -428,7 +428,7 @@ function runDetected(worktree: string, timeoutMs: number, env?: NodeJS.ProcessEn
 }
 
 /** The worktree's manifest, or `null` when it is malformed — `cap run` reports that itself. */
-function tryLoadManifest(worktree: string): CapabilityManifest | null {
+export function tryLoadManifest(worktree: string): CapabilityManifest | null {
   try {
     return loadCapabilityManifest(worktree);
   } catch {

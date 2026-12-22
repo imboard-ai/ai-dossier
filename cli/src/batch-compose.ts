@@ -90,6 +90,9 @@ export interface ComposeIssueInput {
   latestPhase?: string | null;
   /** Trusted latest classify/done fields for backlog grouping only. */
   classification?: Record<string, string>;
+  dependencyOverflow?: boolean;
+  classifierSelfDependency?: boolean;
+  unverifiedApp?: boolean;
   browserReview?: boolean;
   /** Status of the issue's non-terminal sched queue entry, or null when it has none. */
   schedStatus?: string | null;
@@ -266,7 +269,13 @@ export function issuePaths(body: string, predictedFiles?: readonly string[]): st
     ? [...predictedFiles]
     : [...stripReferenceMaterial(body).matchAll(PATH_TOKEN_RE)]
         // A sentence-ending period is punctuation, not part of the path.
-        .map((m) => m[1].replace(/\.+$/, ''))
+        .map((m) => {
+          // A trailing /\.+$/ scan backtracks quadratically on long interior runs.
+          const token = m[1];
+          let end = token.length;
+          while (end && token[end - 1] === '.') end--;
+          return token.slice(0, end);
+        })
         .filter(isPathToken);
 }
 

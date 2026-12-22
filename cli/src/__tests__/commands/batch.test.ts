@@ -749,4 +749,51 @@ describe('batch group', () => {
     fs.writeFileSync(store.configPath, '{');
     expect(await group([])).toMatchObject({ issue_count: 0, degraded: true, groups: [] });
   });
+
+  it('isolates an urgent report even when its existing priority label is lower', async () => {
+    const r = await group([
+      member(1),
+      { ...member(2), title: 'URGENT: Restore checkout', labels: ['P2-medium'] },
+    ]);
+    expect(r.groups).toContainEqual(
+      expect.objectContaining({
+        members: [2],
+        priority: 'P2',
+        batchable: false,
+        reason: expect.stringContaining('waiting'),
+      })
+    );
+  });
+  it('does not count the same area twice for one member', async () => {
+    const r = await group([member(1, 'api,api', 'full'), member(2)]);
+    expect(r.groups[0].batchable).toBe(true);
+  });
+  it('rejects a normalized self dependency', async () => {
+    const r = await group([member(1, 'api', 'light', 'low', { deps: '01' }), member(2)]);
+    expect(r.groups[0].limits).toContain('invalid-classification');
+  });
+  it('refuses to certify a remote batch without a matching checkout', async () => {
+    fakeGh([], [member(1), member(2)]);
+    await runCommandTree(registerBatchCommand, [
+      'batch',
+      'group',
+      '--repo',
+      'example/remote',
+      '--project',
+      PROJECT,
+    ]);
+    expect(report()).toMatchObject({
+      degraded: true,
+      groups: [{ batchable: false, limits: ['batch-gate-unverified'] }],
+    });
+  });
+
+  it('does not certify incomplete dependency scans', async () => {
+    const issue = member(1);
+    issue.body += ` ${Array.from({ length: 33 }, (_, i) => `Depends on #${i + 10}`).join(' ')}`;
+    const r = await group([issue, member(2)]);
+    expect(r.groups.find((g: { members: number[] }) => g.members.includes(1)).limits).toContain(
+      'dependency-scan-limit'
+    );
+  });
 });

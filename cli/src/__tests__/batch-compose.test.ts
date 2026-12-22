@@ -6,6 +6,7 @@ import {
   type ComposeOptions,
   composeBatch,
   inferPackages,
+  issuePaths,
   matchDataMutation,
   notAUnitReason,
   workspaceOf,
@@ -530,4 +531,9 @@ describe('#773 AC1 — the 2026-09-24 imboard picks', () => {
     expect(r.members.filter((m) => m.review === 'full').map((m) => m.issue)).toEqual([4327, 4343]);
     expect(r.shared_packages).toEqual(['packages/backend']);
   });
+});
+
+it('keeps internal punctuation in long issue paths and trims sentence dots', () => {
+  const token = `packages/foo/a${'.'.repeat(32000)}x.ts`;
+  expect(issuePaths(`Edit ${token}...`)).toEqual([token]);
 });

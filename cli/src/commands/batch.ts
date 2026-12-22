@@ -62,7 +62,7 @@ import {
   toAuthoredComments,
   trustedCommentBodies,
 } from '../plan-artifact';
-import { extractDependencyRefs } from '../prescreen';
+import { scanDependencyRefs } from '../prescreen';
 import { KEY_VALUE_RULES, parseMilestones } from '../runstate';
 import {
   discoverWorkspaceLayout,
@@ -149,6 +149,7 @@ function toInput(
     assignees: names(raw.assignees, 'login'),
     predictedFiles: plan?.artifact.predictedFiles,
     latestPhase: latest?.phase ?? null,
+    unverifiedApp: !enriched.ok,
     classification:
       latest?.phase === 'classify' && latest.status === 'done' ? latest.keys : undefined,
     browserReview:
@@ -298,7 +299,7 @@ function resolveWorkspaceLayout(
 }
 
 /** The sched project slug: explicit `--project`, else `--repo` as `owner-name`, else the cwd's repo. */
-function resolveProject(opts: ComposeCliOptions): string {
+function resolveProject(opts: GroupOptions): string {
   if (opts.project) return opts.project;
   if (opts.repo) return sanitizeSlug(opts.repo.replace('/', '-'));
   return resolveProjectSlug(schedExec);
@@ -332,7 +333,7 @@ function readSched(
   return { state, config };
 }
 
-/** Status of the issue's live queue entry (not terminal, not already merged), or null. */
+/** Grouping checks every nonterminal entry. Compose ignores already merged entries. */
 function activeSchedStatus(
   state: SchedState | null,
   issue: number,
@@ -454,7 +455,14 @@ function renderText(r: ComposeReport): void {
   for (const w of r.warnings) console.error(`⚠ ${w.replace(TERMINAL_CONTROL_RE, '')}`);
 }
 
-function runPreview(opts: ComposeCliOptions, grouping = false): void {
+type GroupOptions = Pick<ComposeCliOptions, 'repo' | 'project' | 'base' | 'json'>;
+type PreviewOptions =
+  | ({ command: 'compose' } & ComposeCliOptions)
+  | ({ command: 'group' } & GroupOptions &
+      Partial<Record<Exclude<keyof ComposeCliOptions, keyof GroupOptions>, never>>);
+
+function runPreview(opts: PreviewOptions): void {
+  const grouping = opts.command === 'group';
   if (opts.repo) requireRepoSlug(opts.repo);
   if (!SAFE_REF_RE.test(opts.base))
     fail([`--base must be a valid git ref name, got '${opts.base}'.`]);
@@ -516,10 +524,19 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
     const open: number[] = [];
     const unknown: number[] = [];
     const onPicks: number[] = [];
-    const refs = new Set(extractDependencyRefs(`${input.title}\n${input.body}`));
+    const scan = scanDependencyRefs(`${input.title}\n${input.body}`);
+    const refs = new Set(scan.refs);
+    if (grouping && scan.truncated) {
+      warnings.push(`#${input.issue}: too many dependency references to assess safely.`);
+      input.dependencyOverflow = true;
+    }
     const deps = input.classification?.deps;
     if (grouping && deps && deps !== 'none' && KEY_VALUE_RULES.deps.test(deps))
-      for (const id of deps.split(',')) refs.add(Number(id));
+      for (const id of deps.split(',')) {
+        const n = Number(id);
+        if (n === input.issue) input.classifierSelfDependency = true;
+        refs.add(n);
+      }
     for (const dep of refs) {
       if (dep === input.issue) continue;
       if (pickSet.has(dep)) {
@@ -609,6 +626,10 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
       );
     }
   }
+  if (remainingLookups < 0)
+    warnings.push(
+      'Reached the 100 dependency lookup limit. Verify outstanding dependencies separately.'
+    );
   if (unresolved.size > 0) {
     warnings.push(
       `Could not resolve open/closed state for dependency issue(s) ${[...unresolved].map((n) => `#${n}`).join(', ')} — those issues were excluded as open-dependency (fail closed).`
@@ -617,7 +638,7 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
 
   if (grouping) {
     const refusal = sched.config
-      ? previewBatchRefusal(sched.config, opts.repo)
+      ? previewBatchRefusal(sched.config, opts.repo, warnings)
       : 'scheduler-config-unavailable';
     const groups = groupBacklog(inputs, assessed, sched.state, maxFullReview, opts.base, refusal);
     console.log(
@@ -702,7 +723,7 @@ export function registerBatchCommand(program: Command): void {
     .option('--project <slug>', 'Local scheduler project for queue and limits')
     .option('--base <branch>', 'Default target branch', 'main')
     .option('--json', 'JSON output (default)')
-    .action((opts) => runPreview(opts, true));
+    .action((opts) => runPreview({ ...opts, command: 'group' }));
 
   batch
     .command('compose')
@@ -754,5 +775,5 @@ export function registerBatchCommand(program: Command): void {
       'v2'
     )
     .option('--json', `Machine-readable output (schema ${COMPOSE_SCHEMA})`)
-    .action((opts: ComposeCliOptions) => runPreview(opts));
+    .action((opts: ComposeCliOptions) => runPreview({ ...opts, command: 'compose' }));
 }

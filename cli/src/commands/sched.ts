@@ -131,12 +131,13 @@ import {
   batchGateRefusal,
   batchGateVars,
   createBatchSuiteRunner,
+  tryLoadManifest,
   withoutBatchEnv,
 } from '../batch-suite-runner';
 import { envelopeFields, spawnCapRun } from '../cap-envelope';
 import { gateGapWarning, SKIP_GATE_CHECK_ENV } from '../cap-init';
 import { type GateJournal, withResumeHints } from '../cap-run-tracked';
-import { type CapabilityManifest, loadCapabilityManifest, timeoutReasonSpent } from '../capability';
+import { timeoutReasonSpent } from '../capability';
 import { formatCost, formatCount } from '../cost-format';
 import { detectDispatchProfile, type ProfileCandidate } from '../dispatch-detect';
 import { formatAge, formatDurationMs } from '../duration';
@@ -1167,7 +1168,7 @@ function screenBatchGate(store: SchedStore, opts: EnqueueOptions, inputs: Enqueu
     }
     return;
   }
-  const manifest = readGateManifest(manifestDir);
+  const manifest = tryLoadManifest(manifestDir);
   if (!manifest) return;
   const refusal = batchGateRefusal(manifest);
   if (refusal !== null) fail([`Cannot form batch ${born.join(', ')}: ${refusal}`]);
@@ -3516,14 +3517,6 @@ export function registerSchedCommand(program: Command): void {
   registerSchedServiceCommands(schedCmd);
 }
 
-function readGateManifest(dir: string): CapabilityManifest | null {
-  try {
-    return loadCapabilityManifest(dir);
-  } catch {
-    return null;
-  }
-}
-
 function detectConfiguredProfile(config: SchedConfig, names: string[]) {
   const candidates: ProfileCandidate[] = names.map((name) => {
     const binaries = new Set<string>();
@@ -3538,11 +3531,25 @@ function detectConfiguredProfile(config: SchedConfig, names: string[]) {
 }
 
 /** Same local gates as a new slot batch without explicit profile overrides. */
-export function previewBatchRefusal(config: SchedConfig, repo?: string): string | null {
+export function previewBatchRefusal(
+  config: SchedConfig,
+  repo: string | undefined,
+  warnings: string[]
+): string | null {
   const names = Object.keys(config.dispatch?.dispatch_profiles ?? {}).sort();
   if (names.length && !detectConfiguredProfile(config, names))
     return 'dispatch-profile-undetermined';
   const dir = repo === undefined ? process.cwd() : resolveRepoCheckout({ repo });
-  const manifest = dir && readGateManifest(dir);
-  return manifest ? batchGateRefusal(manifest) : null;
+  if (!dir) {
+    warnings.push(`No matching checkout for ${repo}. Cannot verify the repository batch gate.`);
+    return 'batch-gate-unverified';
+  }
+  const manifest = tryLoadManifest(dir);
+  if (!manifest) {
+    warnings.push(
+      'Could not read the repository capability manifest. Check its syntax and permissions.'
+    );
+    return 'batch-gate-unverified';
+  }
+  return batchGateRefusal(manifest);
 }
