@@ -68,3 +68,61 @@ export function verificationTable(current, prior) {
     ...rows,
   ].join('\n');
 }
+
+// A source is an assertion by the aggregate provider, never inferred from volume.
+export function selfServiceWeek(input, collectedAt) {
+  if (!input) return undefined;
+  try {
+    const data = JSON.parse(input);
+    if (
+      data.week !== previousMonday(collectedAt) ||
+      Object.keys(data).length !== 2 ||
+      !Array.isArray(data.rows) ||
+      !data.rows.length ||
+      data.rows.length > 100
+    )
+      return null;
+    const seen = new Set();
+    for (const row of data.rows) {
+      const { route, cohort, source, unit, stage, count, coverage } = row;
+      if (
+        Object.keys(row).length !== 7 ||
+        !entries.includes(route) ||
+        !['organic', 'facilitated', 'paid'].includes(cohort) ||
+        !['exposure', 'start', 'verification', 'useful-task'].includes(stage) ||
+        !['complete', 'partial', 'unknown'].includes(coverage) ||
+        !(count === null || (Number.isSafeInteger(count) && count >= 0)) ||
+        !(
+          (source === 'anonymous' && unit === 'submission') ||
+          (source === 'eligible-deduplicated' && unit === 'person')
+        )
+      )
+        return null;
+      const key = [route, cohort, source, stage].join('/');
+      if (seen.has(key)) return null;
+      seen.add(key);
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export function selfServiceTable(data) {
+  if (data === undefined) return '';
+  const heading = '\n\n### Opt-in self-service results\n\n';
+  if (!data) return `${heading}Unavailable.`;
+  return (
+    heading +
+    [
+      `Week of ${data.week} UTC. Submissions may repeat. Never sum rows to infer distinct eligible people.`,
+      '',
+      '| Route | Cohort | Source | Unit | Stage | Count | Coverage |',
+      '| --- | --- | --- | --- | --- | ---: | --- |',
+      ...data.rows.map(
+        ({ route, cohort, source, unit, stage, count, coverage }) =>
+          `| ${[route, cohort, source, unit, stage, count ?? 'unknown', coverage].join(' | ')} |`
+      ),
+    ].join('\n')
+  );
+}
