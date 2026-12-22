@@ -87,6 +87,8 @@ Dossier calls this **hybrid model-driven orchestration**: model-driven inside ea
 
 ## Get Started
 
+[Start with Codex](docs/getting-started/quick-start.md#start-with-codex) to preview a signed skill and summarize today's Git commits without a global Dossier install.
+
 Start with the [signed skill challenge](https://ai-dossier.dev/docs/how-to/verify-signed-skill/). Verify the original and catch an edit without running an agent.
 Then [share a skill with Codex](docs/how-to/share-claude-code-skill-with-codex.md) or explore how teams supervise parallel work.
 [See the 14-issue case study](https://ai-dossier.dev/ai-dlc-case-study/) and [walk through a fleet cycle](https://ai-dossier.dev/ai-dlc/).
