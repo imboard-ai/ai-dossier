@@ -40,6 +40,7 @@ import {
   DEFAULT_MAX_MEMBERS,
   DEFAULT_MIN_MEMBERS,
 } from '../batch-compose';
+import { groupBacklog } from '../batch-group';
 import {
   asString,
   exec,
@@ -136,6 +137,7 @@ function toInput(
   const { latest: plan, ignored } = findLatestTrustedPlan(comments);
   if (ignored.length > 0) warnings.push(`#${issue}: ${ignoredPlanWarning(ignored)}`);
   const milestones = parseMilestones(trustedCommentBodies(rawComments));
+  const latest = milestones.at(-1);
   return {
     issue,
     source,
@@ -145,7 +147,12 @@ function toInput(
     state: asString(raw.state),
     assignees: names(raw.assignees, 'login'),
     predictedFiles: plan?.artifact.predictedFiles,
-    latestPhase: milestones.length > 0 ? milestones[milestones.length - 1].phase : null,
+    latestPhase: latest?.phase ?? null,
+    classification:
+      latest?.phase === 'classify' && latest.status === 'done' ? latest.keys : undefined,
+    browserReview:
+      milestones.some((m) => m.keys.visual_review === 'true') ||
+      /visual_review\s*[:=]\s*true/i.test(plan?.artifact.markdown ?? ''),
   };
 }
 
@@ -430,7 +437,7 @@ function renderText(r: ComposeReport): void {
   for (const w of r.warnings) console.error(`⚠ ${w.replace(TERMINAL_CONTROL_RE, '')}`);
 }
 
-function runCompose(opts: ComposeCliOptions): void {
+function runPreview(opts: ComposeCliOptions, grouping = false): void {
   if (opts.repo) requireRepoSlug(opts.repo);
   if (!SAFE_REF_RE.test(opts.base))
     fail([`--base must be a valid git ref name, got '${opts.base}'.`]);
@@ -452,7 +459,7 @@ function runCompose(opts: ComposeCliOptions): void {
       fail([`--issues: ${(err as Error).message}`]);
     }
   }
-  const limit = positiveInt(opts.limit, '--limit', { max: MAX_BACKLOG_LIMIT });
+  const limit = grouping ? 100001 : positiveInt(opts.limit, '--limit', { max: MAX_BACKLOG_LIMIT });
   const minMembers = positiveInt(opts.minMembers, '--min-members', { max: DEFAULT_MAX_MEMBERS });
   const maxMembers = positiveInt(opts.maxMembers, '--max-members', { max: DEFAULT_MAX_MEMBERS });
   if (minMembers > maxMembers) fail(['--min-members may not exceed --max-members.']);
@@ -549,6 +556,13 @@ function runCompose(opts: ComposeCliOptions): void {
   if (wantBacklog()) {
     backlogQueried = true;
     const backlog = fetchBacklog({ limit, labels, search: opts.search }, opts.repo, warnings);
+    if (
+      grouping &&
+      (backlog.length >= limit ||
+        new Set(backlog.map((b) => b.issue)).size !== backlog.length ||
+        (!backlog.length && warnings.length))
+    )
+      fail([...warnings, 'Unable to read a complete open backlog.']);
     for (const b of backlog) knownState.set(b.issue, b.state);
     for (const b of backlog) if (!pickSet.has(b.issue)) inputs.push(b);
   }
@@ -570,6 +584,28 @@ function runCompose(opts: ComposeCliOptions): void {
     );
   }
 
+  if (grouping) {
+    const groups = groupBacklog(inputs, assessed, sched.state, maxFullReview, opts.base);
+    console.log(
+      JSON.stringify(
+        {
+          schema: 'batch-group:v1',
+          repo: opts.repo ?? null,
+          project,
+          base_branch: opts.base,
+          issue_count: inputs.length,
+          max_full_review: maxFullReview,
+          groups,
+          degraded: warnings.length > 0,
+          warnings,
+          notices,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
   const composition = composeBatch(assessed, composeOpts);
 
   const excluded = assessed
@@ -619,11 +655,31 @@ function runCompose(opts: ComposeCliOptions): void {
   }
 }
 
-/** Registers the `batch` command tree (currently just `compose`). */
+/** Registers the `batch` command tree. */
 export function registerBatchCommand(program: Command): void {
   const batch = program
     .command('batch')
     .description('Batch-cycle helpers — deterministic, zero-token batch composition');
+
+  batch
+    .command('group')
+    .description('Rank the whole open backlog in evidence-backed groups (JSON, read-only)')
+    .option('--repo <owner/name>', 'Target repository (defaults to the current one)')
+    .option('--project <slug>', 'Local scheduler project for queue and limits')
+    .option('--base <branch>', 'Default target branch', 'main')
+    .option('--json', 'JSON output (default)')
+    .action((opts) =>
+      runPreview(
+        {
+          ...opts,
+          backlog: true,
+          rules: 'v2',
+          minMembers: String(DEFAULT_MIN_MEMBERS),
+          maxMembers: String(DEFAULT_MAX_MEMBERS),
+        },
+        true
+      )
+    );
 
   batch
     .command('compose')
@@ -675,5 +731,5 @@ export function registerBatchCommand(program: Command): void {
       'v2'
     )
     .option('--json', `Machine-readable output (schema ${COMPOSE_SCHEMA})`)
-    .action((opts: ComposeCliOptions) => runCompose(opts));
+    .action((opts: ComposeCliOptions) => runPreview(opts));
 }

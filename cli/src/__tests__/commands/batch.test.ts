@@ -577,3 +577,80 @@ describe('batch compose', () => {
     expect(code).toBe(1);
   });
 });
+
+describe('batch group', () => {
+  const group = async (issues: FakeIssue[]) => {
+    fakeGh([], issues);
+    await runCommandTree(registerBatchCommand, ['batch', 'group', '--project', PROJECT, '--json']);
+    return report();
+  };
+  function member(n: number, area = 'api', review = 'light', risk = 'low'): FakeIssue {
+    const file = `packages/api/src/f${n}.ts`;
+    return {
+      number: n,
+      body: `Edit \`${file}\` so the status column is right. Add a regression test.`,
+      comments: [
+        {
+          authorAssociation: 'OWNER',
+          body: planBody(1, 'aaa1111').replace('packages/p0/src/f.ts', file),
+        },
+        {
+          authorAssociation: 'MEMBER',
+          body: [
+            '<!-- runstate:v1 -->',
+            `phase=classify status=done run=r-${n}-aaaa at=2026-09-29T10:00:00Z`,
+            'mode=slot',
+            `review=${review}`,
+            `areas=${area}`,
+            `risk=${risk}`,
+            'est_diff=45',
+          ].join('\n'),
+        },
+      ],
+    };
+  }
+  it('splits the full-review cap and same-area risk independently and checks the largest fit', async () => {
+    const r = await group([
+      member(1, 'api', 'full', 'med'),
+      member(2, 'api', 'full', 'high'),
+      member(3, 'db', 'full', 'med'),
+      member(4),
+    ]);
+    const [g] = r.groups;
+    expect(g.batchable).toBe(false);
+    expect(g.limits).toEqual(expect.arrayContaining(['review-full-cap', 'same-area-risk']));
+    expect(g.largest_split).toEqual([1, 3, 4]);
+    expect(g.evidence.length).toBeGreaterThan(0);
+  });
+  it('isolates an urgent member before grouping and ranks it first', async () => {
+    const r = await group([member(1), { ...member(9), labels: ['P0-critical'] }, member(2)]);
+    expect(r.groups.map((g: { members: number[] }) => g.members)).toEqual([[9], [1, 2]]);
+    expect(r.groups[0].limits).toContain('urgent');
+    expect(r.groups[1].batchable).toBe(true);
+    expect(() => enqueueEntries(createEmptyState(), r.groups[1].manifest)).not.toThrow();
+  });
+
+  it('covers the whole backlog exactly once beyond the compose limit', async () => {
+    const r = await group(Array.from({ length: 501 }, (_, i) => member(i + 1)));
+    expect(r.issue_count).toBe(501);
+    expect(new Set(r.groups.flatMap((g: { members: number[] }) => g.members)).size).toBe(501);
+    expect(r.groups[0].limits).toContain('max-members');
+    expect(r.groups[0].largest_split).toHaveLength(6);
+  });
+  it('holds claimed work and requires trusted artifacts', async () => {
+    const r = await group([
+      member(1),
+      { ...member(2), comments: [] },
+      { ...member(3), assignees: ['alice'] },
+    ]);
+    expect(r.groups[0].batchable).toBe(false);
+    expect(r.groups[0].limits).toContain('missing-classification');
+    expect(r.groups[1].route).toBe('hold');
+  });
+  it('routes overlapping files and browser verification to a single full cycle', async () => {
+    const r = await group([member(1), { ...member(1), number: 2, labels: ['browser-verified'] }]);
+    expect(r.groups[0].limits).toEqual(expect.arrayContaining(['shared-code', 'browser-review']));
+    expect(r.groups[0].route).toBe('full-cycle');
+    expect(r.groups[0].manifest).toEqual([]);
+  });
+});
