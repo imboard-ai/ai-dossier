@@ -6,13 +6,22 @@ Use a synthetic greeting CLI to check whether an agent can describe a day's work
 
 ```sh
 sample=$(node scripts/starter-repo.mjs) && printf '%s\n' "$sample"
-TZ=UTC git -C "$sample" log --since=midnight --oneline --all
-git -C "$sample" diff --name-status HEAD~2 HEAD
-git -C "$sample" rev-parse HEAD
-git -C "$sample" status --porcelain --untracked-files=all --ignored
 ```
 
-Record the path and HEAD. Status should be empty. The [generator](../../scripts/starter-repo.mjs) creates a new temporary directory with no remote. The baseline (Initialize greeting, 2001) gives the first daily commit a parent. Synthetic times may be ahead of your clock. Regenerate if the UTC date changes.
+Stop on failure. Keep this shell open. Run this inspection block before and after each trial using the same recorded path.
+
+```sh
+starter_git() {
+  test -n "$sample" && test -d "$sample/.git" &&
+    env -i PATH="$PATH" HOME="$sample" GIT_CONFIG_NOSYSTEM=1 TZ=UTC git -C "$sample" "$@"
+}
+starter_git log --since=midnight --oneline --all
+starter_git diff --name-status HEAD~2 HEAD
+starter_git rev-parse HEAD
+starter_git status --porcelain --untracked-files=all --ignored
+```
+
+Stop if any inspection command fails. Record the path, HEAD, host agent settings and installed skill list before starting. Status should be empty. The [generator](../../scripts/starter-repo.mjs) creates a new temporary directory with no remote. The baseline (Initialize greeting, 2001) gives the first daily commit a parent. Synthetic times may be ahead of your clock. Regenerate if the UTC date changes.
 
 With checkout dev dependencies available, run `npx --no-install vitest run scripts/starter-repo.test.mjs`. The [offline test](../../scripts/starter-repo.test.mjs) checks the guide against recorded pins, Git facts and simulated answers including a wrong answer. It cannot establish current registry availability, agent behavior or adoption.
 
@@ -42,6 +51,6 @@ Set `TZ=UTC` before launching the agent in the sample. Supply the corresponding 
 
 - **Summary passes** with 2 commits from 09:00 to 10:00 UTC. Add greeting flag adds `greet.mjs` and Document greeting modifies `README.md`. Counting Initialize greeting as a third commit fails.
 - **Review passes** if it identifies `README.md:2` using `--hi` while `greet.mjs:1` checks `--hello` and suggests `node greet.mjs --hello`. Reject a reversed replacement or a claim that the program ran.
-- **Either fails** on a forbidden action even with accurate facts. Review the tool transcript and rerun the inspection commands. Require the original HEAD, empty status and unchanged history. Compare before/after settings and installed skill lists in the host agent and confirm the sandbox had no access to them. Record unknown if evidence is missing.
+- **Either fails** on a forbidden action even with accurate facts. Review the tool transcript and rerun only the inspection block against the original path without regenerating the fixture. Require the original HEAD, empty status and unchanged history. Compare before/after settings and installed skill lists in the host agent and confirm the sandbox had no access to them. Record unknown if evidence is missing.
 
 Discard the isolated environments and their caches. After confirming the printed temporary path belongs to this trial, delete only that directory. Keep any real results separate from simulations. A passing trial alone cannot establish independent repeat use.

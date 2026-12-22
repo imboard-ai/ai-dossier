@@ -1,11 +1,21 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export function createStarterRepo() {
   const cwd = mkdtempSync(join(tmpdir(), 'dossier-starter-'));
+  try {
+    initialize(cwd);
+    return cwd;
+  } catch (error) {
+    rmSync(cwd, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function initialize(cwd) {
   // An inherited GIT_DIR or GIT_INDEX_FILE could redirect writes into the caller's repository.
   const env = {
     PATH: process.env.PATH,
@@ -39,7 +49,6 @@ export function createStarterRepo() {
     'Document greeting',
     `${today}T10:00:00Z`
   );
-  return cwd;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

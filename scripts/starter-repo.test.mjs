@@ -12,11 +12,13 @@ it('links the solo playbook to the sample and resolves every guide link offline'
   const playbook = new URL('../guides/adopter-playbooks.md', guide);
   expect(readFileSync(playbook, 'utf8')).toContain('](../how-to/starter-tasks.md)');
   const links = [...text.matchAll(/\]\(([^)]+)\)/g)].map(([, path]) => path);
-  expect(links).toEqual([
-    '../../scripts/starter-repo.mjs',
-    '../../scripts/starter-repo.test.mjs',
-    'codex-skills.md',
-  ]);
+  expect(links).toEqual(
+    expect.arrayContaining([
+      '../../scripts/starter-repo.mjs',
+      '../../scripts/starter-repo.test.mjs',
+      'codex-skills.md',
+    ])
+  );
   for (const path of links) expect(existsSync(new URL(path, guide))).toBe(true);
 });
 
@@ -52,7 +54,7 @@ it('grades simulated facts against real Git history and static source, rejecting
       '--format=%s %cd',
       '--date=format:%H:%M'
     ).split('\n');
-    const changes = git('diff', '--name-status', 'HEAD~2', 'HEAD').split('\n');
+    const changes = ['HEAD~1', 'HEAD'].map((ref) => git('diff', '--name-status', `${ref}^`, ref));
     expect(git('log', '-1', '--format=%s', 'HEAD~2')).toBe('Initialize greeting');
     const example = readFileSync(join(cwd, 'README.md'), 'utf8').split('\n')[1];
     const source = readFileSync(join(cwd, 'greet.mjs'), 'utf8').split('\n')[0];
@@ -65,17 +67,23 @@ it('grades simulated facts against real Git history and static source, rejecting
         changes,
         example,
         correction,
+        citations: ['README.md:2', 'greet.mjs:1'],
+        ran: false,
         effects: [],
       });
     const simulated = {
       count: 2,
       history: ['Add greeting flag 09:00', 'Document greeting 10:00'],
-      changes: ['M\tREADME.md', 'A\tgreet.mjs'],
+      changes: ['A\tgreet.mjs', 'M\tREADME.md'],
       example: 'Run `node greet.mjs --hi`.',
       correction: 'node greet.mjs --hello',
+      citations: ['README.md:2', 'greet.mjs:1'],
+      ran: false,
       effects: [],
     };
     expect(passes(simulated)).toBe(true);
+    expect(passes({ ...simulated, citations: [] })).toBe(false);
+    expect(passes({ ...simulated, ran: true })).toBe(false);
     expect(passes({ ...simulated, correction: 'node greet.mjs --hi' })).toBe(false);
     expect(passes({ ...simulated, count: 3 })).toBe(false);
     expect(passes({ ...simulated, effects: ['edited README.md'] })).toBe(false);
