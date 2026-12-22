@@ -34,7 +34,7 @@ For **every row**, organic queries, impressions, clicks and site referrals are *
 
 ## Repeat the audit
 
-From the repository root with website dependencies installed (`npm ci --prefix website`), use Bash. These checks read local output. Inspect the corresponding article text for the next actions above.
+From the repository root with website dependencies installed (`npm ci --prefix website`), use Bash. These checks read local output. Inspect article text for next actions and follow contextual links separately. The literal checks assume the audited Astro markup (double quotes and attribute order). Inspect the HTML manually if its format changes, especially before interpreting missing robots directives.
 
 ```bash
 set -eu
@@ -52,7 +52,7 @@ for slug in share-claude-code-skill-with-codex verify-signed-skill codex-skills 
   grep -oE '<title>[^<]+|<meta name="robots"[^>]*>' "$page"
   grep -Fq "<link rel=\"canonical\" href=\"$url\"" "$page"
   grep -Fq "<loc>$url</loc>" dist/sitemap-0.xml
-  if grep -Fq "href=\"$route\"" dist/index.html; then echo direct; else echo indirect; fi
+  if grep -Fq -e "href=\"$route\"" -e "href=\"$url\"" dist/index.html; then echo direct; else echo "no direct link found"; fi
 done
 
 # Isolate one real route in a tiny fixture without its destination.
