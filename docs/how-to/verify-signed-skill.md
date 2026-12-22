@@ -79,7 +79,7 @@ Only the second check should pass. To stop early, press Ctrl+C in Bash.
 
 **Finish here** if all four messages and exit codes match. The block exits
 zero when the codes match, even if a different error caused a failure.
-Only the checksum error demonstrates detection of the edit. If any message
+Look for `Checksum INVALID` to distinguish an edit from a missing file. If any message
 differs or the block stops early, stop and check the download and key before
 retrying. Leave your regular trust settings alone.
 
