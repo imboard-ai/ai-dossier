@@ -2,6 +2,7 @@ import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as scheduler from '@ai-dossier/sched';
 import {
   createEmptyState,
   enqueueEntries,
@@ -11,6 +12,7 @@ import {
 } from '@ai-dossier/sched';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerBatchCommand } from '../../commands/batch';
+import { buildMilestone, validateMilestone } from '../../runstate';
 import { errored, execHandles, logged, runCommandTree } from '../helpers/test-utils';
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -61,6 +63,7 @@ function ghIssue(i: FakeIssue): Record<string, unknown> {
 interface FakeRepoFiles {
   files: Record<string, string>;
   dirs: string[];
+  origin?: string;
 }
 
 /**
@@ -71,6 +74,12 @@ function fakeGh(picks: FakeIssue[], backlog: FakeIssue[] = [], remote?: FakeRepo
   const all = new Map([...picks, ...backlog].map((i) => [i.number, i]));
   execHandles((file, args) => {
     if (file === 'git' && args[0] === 'rev-parse') return `${checkout}\n`;
+    if (file === 'git' && args[0] === 'remote')
+      return remote?.origin ?? 'https://github.com/Acme/Widgets.git';
+    if (file === 'gh' && args[0] === 'repo')
+      return args[3] === 'url'
+        ? 'https://github.com/Acme/Widgets'
+        : JSON.stringify({ owner: { login: 'Acme' }, name: 'Widgets' });
     if (file !== 'gh') throw new Error(`unexpected exec: ${file} ${args.join(' ')}`);
     if (args[0] === 'issue' && args[1] === 'view') {
       const issue = all.get(Number(args[2]));
@@ -79,7 +88,9 @@ function fakeGh(picks: FakeIssue[], backlog: FakeIssue[] = [], remote?: FakeRepo
       return JSON.stringify(ghIssue(issue));
     }
     if (args[0] === 'issue' && args[1] === 'list') {
-      return JSON.stringify(backlog.map(ghIssue));
+      return JSON.stringify(
+        backlog.slice(0, Number(args[args.indexOf('--limit') + 1])).map(ghIssue)
+      );
     }
     if (args[0] === 'api') {
       const target = (args.find((a) => a.startsWith('repos/')) ?? '').replace(
@@ -575,5 +586,256 @@ describe('batch compose', () => {
     fakeGh([]);
     const code = await compose('--issues', '1', '--min-members', '5', '--max-members', '4');
     expect(code).toBe(1);
+  });
+});
+
+describe('batch group', () => {
+  const group = async (issues: FakeIssue[]) => {
+    fakeGh([], issues);
+    await runCommandTree(registerBatchCommand, ['batch', 'group', '--project', PROJECT, '--json']);
+    return report();
+  };
+  function member(
+    n: number,
+    area = 'api',
+    review = 'light',
+    risk = 'low',
+    extra: Record<string, string> = {}
+  ): FakeIssue {
+    const record = {
+      phase: 'classify',
+      status: 'done',
+      run: `r-${n}-aaaa`,
+      keys: Object.entries({
+        mode: 'slot',
+        review,
+        areas: area,
+        risk,
+        est_diff: '45',
+        est_files: '1',
+        deps: 'none',
+        confidence: '0.9',
+        test_scope: 'focused',
+        ...extra,
+      }),
+    };
+    expect(validateMilestone(record)).toEqual([]);
+    const file = `packages/api/src/f${n}.ts`;
+    return {
+      number: n,
+      body: `Edit \`${file}\` so the status column is right. Add a regression test.`,
+      comments: [
+        {
+          authorAssociation: 'OWNER',
+          body: planBody(1, 'aaa1111').replace('packages/p0/src/f.ts', file),
+        },
+        {
+          authorAssociation: 'MEMBER',
+          body: buildMilestone(record),
+        },
+      ],
+    };
+  }
+  it('splits the full-review cap and same-area risk independently and checks the largest fit', async () => {
+    const r = await group([
+      member(1, 'api', 'full', 'med'),
+      member(2, 'api', 'full', 'high'),
+      member(3, 'db', 'full', 'med'),
+      member(4),
+    ]);
+    const [g] = r.groups;
+    expect(g.batchable).toBe(false);
+    expect(g.limits).toEqual(expect.arrayContaining(['review-full-cap', 'same-area-risk']));
+    expect(g.largest_split).toEqual([1, 3, 4]);
+    expect(g.evidence.length).toBeGreaterThan(0);
+  });
+  it('isolates an urgent member before grouping and ranks it first', async () => {
+    const r = await group([member(1), { ...member(9), labels: ['P0-critical'] }, member(2)]);
+    expect(r.groups.map((g: { members: number[] }) => g.members)).toEqual([[9], [1, 2]]);
+    expect(r.groups[0].limits).toContain('urgent');
+    expect(r.groups[1].batchable).toBe(true);
+    expect(() => enqueueEntries(createEmptyState(), r.groups[1].manifest)).not.toThrow();
+  });
+
+  it('covers the whole backlog exactly once beyond the compose limit', async () => {
+    const r = await group(Array.from({ length: 501 }, (_, i) => member(i + 1)));
+    expect(r.issue_count).toBe(501);
+    expect(new Set(r.groups.flatMap((g: { members: number[] }) => g.members)).size).toBe(501);
+    expect(r.groups[0].limits).toContain('max-members');
+    expect(r.groups[0].largest_split).toHaveLength(6);
+  });
+  it('holds claimed work and requires trusted artifacts', async () => {
+    const r = await group([
+      member(1),
+      { ...member(2), comments: [] },
+      { ...member(3), assignees: ['alice'] },
+    ]);
+    expect(r.groups[0].batchable).toBe(false);
+    expect(r.groups[0].limits).toContain('missing-classification');
+    expect(r.groups[1].route).toBe('hold');
+  });
+  it('routes overlapping files and browser verification to a single full cycle', async () => {
+    const r = await group([member(1), { ...member(1), number: 2, labels: ['browser-verified'] }]);
+    expect(r.groups[0].limits).toEqual(expect.arrayContaining(['shared-code', 'browser-review']));
+    expect(r.groups[0].route).toBe('full-cycle');
+    expect(r.groups[0].manifest).toEqual([]);
+  });
+
+  it('reports an urgent title even without a priority label', async () => {
+    const r = await group([
+      member(1),
+      { ...member(2), title: 'URGENT: Restore checkout during production outage' },
+    ]);
+    expect(r.groups[0]).toMatchObject({
+      members: [2],
+      priority: 'P0',
+      batchable: false,
+      reason: expect.stringContaining('waiting'),
+    });
+  });
+  it('refuses a timeout-prone sole gate without creating scheduler state', async () => {
+    const dir = path.join(checkout, '.dossier', 'automation');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.yaml'),
+      'version: 1\ncapabilities:\n  test.full:\n    command: make test\n    timeout_prone: true\n'
+    );
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(checkout);
+    try {
+      const r = await group([member(1), member(2)]);
+      expect(r.groups[0]).toMatchObject({
+        batchable: false,
+        manifest: [],
+        limits: [expect.stringContaining('timeout_prone')],
+      });
+      expect(fs.existsSync(new SchedStore(schedStateDir(PROJECT)).statePath)).toBe(false);
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+  it('honors the configured cap and counts broad tests as full review', async () => {
+    const store = new SchedStore(schedStateDir(PROJECT));
+    fs.mkdirSync(store.dir, { recursive: true });
+    fs.writeFileSync(
+      store.configPath,
+      JSON.stringify({ schema_version: '1.4.0', max_slots: 3, max_full_review_members: 1 })
+    );
+    const r = await group([
+      member(1, 'api', 'full'),
+      member(2, 'cli', 'light', 'low', { test_scope: 'broad' }),
+      member(3, 'db'),
+    ]);
+    expect(r.groups[0].limits).toContain('review-full-cap');
+    expect(r.groups[0].largest_split).toEqual([1, 3]);
+  });
+  it('holds a classifier-only dependency that is still open', async () => {
+    const r = await group([member(1, 'api', 'light', 'low', { deps: '2' }), member(2)]);
+    expect(r.groups[0].limits).toContain('open-dependency');
+    expect(r.groups[0].route).toBe('hold');
+  });
+
+  it('clears a proposed manifest if scheduler admission rejects it', async () => {
+    const admission = vi.spyOn(scheduler, 'enqueueEntries').mockImplementationOnce(() => {
+      throw new Error('test refusal');
+    });
+    try {
+      const r = await group([member(1), member(2)]);
+      expect(admission).toHaveBeenCalledOnce();
+      expect(r.groups[0]).toMatchObject({
+        batchable: false,
+        manifest: [],
+        limits: ['enqueue: test refusal'],
+      });
+    } finally {
+      admission.mockRestore();
+    }
+  });
+  it('reports an unreadable config even when the backlog is empty', async () => {
+    const store = new SchedStore(schedStateDir(PROJECT));
+    fs.mkdirSync(store.dir, { recursive: true });
+    fs.writeFileSync(store.configPath, '{');
+    expect(await group([])).toMatchObject({ issue_count: 0, degraded: true, groups: [] });
+  });
+
+  it('isolates an urgent report even when its existing priority label is lower', async () => {
+    const r = await group([
+      member(1),
+      { ...member(2), title: 'URGENT: Restore checkout', labels: ['P2-medium'] },
+    ]);
+    expect(r.groups).toContainEqual(
+      expect.objectContaining({
+        members: [2],
+        priority: 'P2',
+        batchable: false,
+        reason: expect.stringContaining('waiting'),
+      })
+    );
+  });
+  it('does not count the same area twice for one member', async () => {
+    const r = await group([member(1, 'api,api', 'full'), member(2)]);
+    expect(r.groups[0].batchable).toBe(true);
+  });
+  it('rejects a normalized self dependency', async () => {
+    const r = await group([member(1, 'api', 'light', 'low', { deps: '01' }), member(2)]);
+    expect(r.groups[0].limits).toContain('self-dependency');
+  });
+  it('refuses to certify a remote batch without a matching checkout', async () => {
+    fakeGh([], [member(1), member(2)]);
+    await runCommandTree(registerBatchCommand, [
+      'batch',
+      'group',
+      '--repo',
+      'example/remote',
+      '--project',
+      PROJECT,
+    ]);
+    expect(report()).toMatchObject({
+      degraded: true,
+      groups: [{ batchable: false, limits: ['batch-gate-unverified'] }],
+    });
+  });
+
+  it('does not certify incomplete dependency scans', async () => {
+    const issue = member(1);
+    issue.body += ` ${Array.from({ length: 33 }, (_, i) => `Depends on #${i + 10}`).join(' ')}`;
+    const r = await group([issue, member(2)]);
+    expect(r.groups.find((g: { members: number[] }) => g.members.includes(1)).limits).toContain(
+      'dependency-scan-limit'
+    );
+  });
+
+  it('respects GH_REPO even when the current checkout differs', async () => {
+    vi.stubEnv('GH_REPO', 'other/remote');
+    const r = await group([member(1), member(2)]);
+    expect(r.repo).toBe('other/remote');
+    expect(r.groups[0].limits).toContain('batch-gate-unverified');
+  });
+  it('recognizes a host-qualified Enterprise checkout', async () => {
+    fakeGh([], [member(1), member(2)], {
+      dirs: [],
+      files: {},
+      origin: 'git@git.example.org:team/repo.git',
+    });
+    await runCommandTree(registerBatchCommand, [
+      'batch',
+      'group',
+      '--repo',
+      'git.example.org/team/repo',
+      '--project',
+      PROJECT,
+    ]);
+    expect(report().groups[0].batchable).toBe(true);
+  });
+
+  it('uses the same canonical project as enqueue even if the repo argument has different casing', async () => {
+    fakeGh([], [member(1), member(2)]);
+    await runCommandTree(registerBatchCommand, ['batch', 'group', '--repo', 'acme/widgets']);
+    expect(report().project).toBe('Acme-Widgets');
+  });
+  it('holds a zero-padded self dependency in the body', async () => {
+    const issue = member(1);
+    issue.body += ' Depends on #01';
+    const r = await group([issue, member(2)]);
+    expect(r.groups[0].limits).toContain('self-dependency');
   });
 });

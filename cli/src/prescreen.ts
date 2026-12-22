@@ -537,17 +537,22 @@ const DEPENDS_ON_RE = /depends on\s+#(\d+)/gi;
  * body cannot force an unbounded `gh` fan-out downstream.
  */
 export function extractDependencyRefs(text: string): number[] {
+  return scanDependencyRefs(text).refs;
+}
+
+/** Whole-backlog admission must distinguish an exhausted scan from a complete one. */
+export function scanDependencyRefs(text: string) {
   const seen = new Set<number>();
   const refs: number[] = [];
   for (const match of text.matchAll(DEPENDS_ON_RE)) {
-    if (refs.length >= MAX_DEPENDENCY_REFS) break;
     const n = Number(match[1]);
     if (Number.isSafeInteger(n) && !seen.has(n)) {
       seen.add(n);
+      if (refs.length >= MAX_DEPENDENCY_REFS) return { refs, truncated: true };
       refs.push(n);
     }
   }
-  return refs;
+  return { refs, truncated: false };
 }
 
 /** One deterministic finding — always recorded, whether or not it decided the verdict. */
@@ -623,7 +628,7 @@ export interface PrescreenVerdict {
 }
 
 /** Predicted files count above which RFC-0001 E.2 rule 5 ("Predicted files > 8") fires. */
-const MAX_PREDICTED_FILES = 8;
+export const MAX_PREDICTED_FILES = 8;
 
 /**
  * Reasons emitted per check, capped — `predictedFiles` may come from a `plan:v1` artifact, which

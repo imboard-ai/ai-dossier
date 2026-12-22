@@ -40,8 +40,10 @@ import {
   DEFAULT_MAX_MEMBERS,
   DEFAULT_MIN_MEMBERS,
 } from '../batch-compose';
+import { groupBacklog } from '../batch-group';
 import {
   asString,
+  checkoutRepo,
   exec,
   fail,
   type GhComment,
@@ -61,13 +63,14 @@ import {
   toAuthoredComments,
   trustedCommentBodies,
 } from '../plan-artifact';
-import { extractDependencyRefs } from '../prescreen';
-import { parseMilestones } from '../runstate';
+import { scanDependencyRefs } from '../prescreen';
+import { KEY_VALUE_RULES, parseMilestones } from '../runstate';
 import {
   discoverWorkspaceLayout,
   type WorkspaceFileReader,
   type WorkspaceLayout,
 } from '../workspace-layout';
+import { previewBatchRefusal } from './sched';
 
 interface ComposeCliOptions {
   issues?: string;
@@ -136,6 +139,7 @@ function toInput(
   const { latest: plan, ignored } = findLatestTrustedPlan(comments);
   if (ignored.length > 0) warnings.push(`#${issue}: ${ignoredPlanWarning(ignored)}`);
   const milestones = parseMilestones(trustedCommentBodies(rawComments));
+  const latest = milestones.at(-1);
   return {
     issue,
     source,
@@ -145,7 +149,13 @@ function toInput(
     state: asString(raw.state),
     assignees: names(raw.assignees, 'login'),
     predictedFiles: plan?.artifact.predictedFiles,
-    latestPhase: milestones.length > 0 ? milestones[milestones.length - 1].phase : null,
+    latestPhase: latest?.phase ?? null,
+    unverifiedApp: !enriched.ok,
+    classification:
+      latest?.phase === 'classify' && latest.status === 'done' ? latest.keys : undefined,
+    browserReview:
+      milestones.some((m) => m.keys.visual_review === 'true') ||
+      /visual_review\s*[:=]\s*true/i.test(plan?.artifact.markdown ?? ''),
   };
 }
 
@@ -175,7 +185,7 @@ function fetchPick(issue: number, repo: string | undefined, warnings: string[]):
 }
 
 function fetchBacklog(
-  opts: { limit: number; labels: string[]; search?: string },
+  opts: { limit: number; labels: string[]; search?: string; complete?: boolean },
   repo: string | undefined,
   warnings: string[]
 ): ComposeIssueInput[] {
@@ -185,10 +195,19 @@ function fetchBacklog(
   args.push('--json', ISSUE_FIELDS, ...repoArgs(repo));
   const res = exec('gh', args, { maxBuffer: BACKLOG_MAX_BUFFER });
   if (!res.ok) {
+    if (opts.complete) fail([ghFailure('Could not read the open backlog', res.error, repo)]);
     warnings.push(ghFailure('Could not list the backlog — no backfill proposed', res.error, repo));
     return [];
   }
   const parsed = parseGhJson<RawIssue[]>(res.stdout);
+  if (
+    opts.complete &&
+    (!Array.isArray(parsed) ||
+      parsed.length >= opts.limit ||
+      parsed.some((r) => !Number.isSafeInteger(r?.number) || Number(r.number) <= 0) ||
+      new Set(parsed.map((r) => r.number)).size !== parsed.length)
+  )
+    fail(['Unable to read a complete open backlog.']);
   if (!Array.isArray(parsed)) {
     warnings.push(
       'Could not list the backlog: gh did not print a JSON array — no backfill proposed.'
@@ -281,7 +300,7 @@ function resolveWorkspaceLayout(
 }
 
 /** The sched project slug: explicit `--project`, else `--repo` as `owner-name`, else the cwd's repo. */
-function resolveProject(opts: ComposeCliOptions): string {
+function resolveProject(opts: GroupOptions): string {
   if (opts.project) return opts.project;
   if (opts.repo) return sanitizeSlug(opts.repo.replace('/', '-'));
   return resolveProjectSlug(schedExec);
@@ -290,20 +309,23 @@ function resolveProject(opts: ComposeCliOptions): string {
 /** Read-only sched queue + config. A missing state is an empty queue; an unreadable one is a warning. */
 function readSched(
   project: string,
-  warnings: string[]
+  warnings: string[],
+  grouping: boolean
 ): { state: SchedState | null; config: SchedConfig | null } {
   const store = new SchedStore(schedStateDir(project));
   let state: SchedState | null = null;
   let config: SchedConfig | null = null;
   try {
-    state = store.load();
+    state = grouping ? store.snapshot() : store.load();
   } catch (err) {
     warnings.push(
       `Could not read the sched queue for '${project}' — the sched-active check was skipped: ${(err as Error).message}`
     );
   }
   try {
-    config = store.loadConfig();
+    config = grouping
+      ? store.loadConfigStrict((message) => warnings.push(message))
+      : store.loadConfig();
   } catch (err) {
     warnings.push(
       `Could not read the sched config for '${project}' — using the default review=full cap: ${(err as Error).message}`
@@ -312,13 +334,17 @@ function readSched(
   return { state, config };
 }
 
-/** Status of the issue's live queue entry (not terminal, not already merged), or null. */
-function activeSchedStatus(state: SchedState | null, issue: number): string | null {
+/** Grouping checks every nonterminal entry. Compose ignores already merged entries. */
+function activeSchedStatus(
+  state: SchedState | null,
+  issue: number,
+  grouping: boolean
+): string | null {
   const entry = state?.entries.find(
     (e) =>
       e.issue === issue &&
       !TERMINAL_ISSUE_STATUSES.has(e.status) &&
-      !SATISFIED_ISSUE_STATUSES.has(e.status)
+      (grouping || !SATISFIED_ISSUE_STATUSES.has(e.status))
   );
   return entry ? entry.status : null;
 }
@@ -430,15 +456,23 @@ function renderText(r: ComposeReport): void {
   for (const w of r.warnings) console.error(`⚠ ${w.replace(TERMINAL_CONTROL_RE, '')}`);
 }
 
-function runCompose(opts: ComposeCliOptions): void {
+type GroupOptions = Pick<ComposeCliOptions, 'repo' | 'project' | 'base' | 'json'>;
+type PreviewOptions =
+  | ({ command: 'compose' } & ComposeCliOptions)
+  | ({ command: 'group' } & GroupOptions &
+      Partial<Record<Exclude<keyof ComposeCliOptions, keyof GroupOptions>, never>>);
+
+function runPreview(opts: PreviewOptions): void {
+  const grouping = opts.command === 'group';
+  if (grouping && !opts.repo && process.env.GH_REPO) opts.repo = process.env.GH_REPO;
   if (opts.repo) requireRepoSlug(opts.repo);
   if (!SAFE_REF_RE.test(opts.base))
     fail([`--base must be a valid git ref name, got '${opts.base}'.`]);
-  if (opts.rules !== 'v2' && opts.rules !== 'legacy') {
+  if (!grouping && opts.rules !== 'v2' && opts.rules !== 'legacy') {
     fail([`--rules must be 'v2' or 'legacy', got '${opts.rules}'.`]);
   }
-  const rules = opts.rules as ComposeRules;
-  if (!opts.issues && !opts.backlog) {
+  const rules = grouping ? 'v2' : (opts.rules as ComposeRules);
+  if (!grouping && !opts.issues && !opts.backlog) {
     fail([
       'Nothing to compose.',
       'Fix: pass --issues <selection> (e.g. 4,5,9..12) and/or --backlog.',
@@ -452,14 +486,18 @@ function runCompose(opts: ComposeCliOptions): void {
       fail([`--issues: ${(err as Error).message}`]);
     }
   }
-  const limit = positiveInt(opts.limit, '--limit', { max: MAX_BACKLOG_LIMIT });
-  const minMembers = positiveInt(opts.minMembers, '--min-members', { max: DEFAULT_MAX_MEMBERS });
-  const maxMembers = positiveInt(opts.maxMembers, '--max-members', { max: DEFAULT_MAX_MEMBERS });
+  const limit = grouping ? 100001 : positiveInt(opts.limit, '--limit', { max: MAX_BACKLOG_LIMIT });
+  const minMembers = grouping
+    ? DEFAULT_MIN_MEMBERS
+    : positiveInt(opts.minMembers, '--min-members', { max: DEFAULT_MAX_MEMBERS });
+  const maxMembers = grouping
+    ? DEFAULT_MAX_MEMBERS
+    : positiveInt(opts.maxMembers, '--max-members', { max: DEFAULT_MAX_MEMBERS });
   if (minMembers > maxMembers) fail(['--min-members may not exceed --max-members.']);
 
   const warnings: string[] = [];
-  const project = resolveProject(opts);
-  const sched = readSched(project, warnings);
+  const project = grouping ? (opts.project ?? resolveProjectSlug(schedExec)) : resolveProject(opts);
+  const sched = readSched(project, warnings, grouping);
   const maxFullReview =
     opts.maxFullReview !== undefined
       ? positiveInt(opts.maxFullReview, '--max-full-review', { min: 0, max: DEFAULT_MAX_MEMBERS })
@@ -480,6 +518,7 @@ function runCompose(opts: ComposeCliOptions): void {
   const depCache = new Map<number, ComposeIssueInput>();
   /** Pick → the other picks it depends on (checked after assessment, see applyPickDependencies). */
   const pickDeps = new Map<number, number[]>();
+  let remainingLookups = 100;
   function withDeps(input: ComposeIssueInput): ComposeIssueInput {
     const cached = depCache.get(input.issue);
     if (cached) return cached;
@@ -487,14 +526,38 @@ function runCompose(opts: ComposeCliOptions): void {
     const open: number[] = [];
     const unknown: number[] = [];
     const onPicks: number[] = [];
-    for (const dep of extractDependencyRefs(`${input.title}\n${input.body}`)) {
-      if (dep === input.issue) continue;
+    const scan = scanDependencyRefs(`${input.title}\n${input.body}`);
+    const refs = new Set(scan.refs);
+    if (grouping && scan.truncated) {
+      warnings.push(`#${input.issue}: too many dependency references to assess safely.`);
+      input.dependencyOverflow = true;
+    }
+    const deps = input.classification?.deps;
+    if (grouping && deps && deps !== 'none' && KEY_VALUE_RULES.deps.test(deps))
+      for (const id of deps.split(',')) {
+        const n = Number(id);
+
+        refs.add(n);
+      }
+    for (const dep of refs) {
+      if (dep === input.issue) {
+        if (grouping) input.selfDependency = true;
+        continue;
+      }
       if (pickSet.has(dep)) {
         onPicks.push(dep);
         continue;
       }
       let state = knownState.get(dep);
       if (state === undefined) {
+        if (
+          grouping &&
+          (unresolved.has(dep) || remainingLookups-- <= 0 || !Number.isSafeInteger(dep))
+        ) {
+          unresolved.add(dep);
+          unknown.push(dep);
+          continue;
+        }
         const res = tryFetchIssueState(String(dep), opts.repo);
         if (!res.ok) {
           unresolved.add(dep);
@@ -511,7 +574,7 @@ function runCompose(opts: ComposeCliOptions): void {
       ...input,
       openDependencies: open,
       unknownDependencies: unknown,
-      schedStatus: activeSchedStatus(sched.state, input.issue),
+      schedStatus: activeSchedStatus(sched.state, input.issue, grouping),
     };
     depCache.set(input.issue, full);
     return full;
@@ -536,7 +599,7 @@ function runCompose(opts: ComposeCliOptions): void {
   // target — min_members, raised so a pick held over the review=full cap gets its slot refilled
   // (#951). Counted after the caps: five admissible review=full picks compose only two.
   const wantBacklog = (): boolean => {
-    if (opts.backlog) return true;
+    if (grouping || opts.backlog) return true;
     if (opts.backfill === false) return false;
     const assessedPicks = assessAll(inputs);
     const admissiblePicks = assessedPicks.filter((a) => a.admissible && a.source === 'pick');
@@ -548,14 +611,18 @@ function runCompose(opts: ComposeCliOptions): void {
 
   if (wantBacklog()) {
     backlogQueried = true;
-    const backlog = fetchBacklog({ limit, labels, search: opts.search }, opts.repo, warnings);
+    const backlog = fetchBacklog(
+      { limit, labels, search: opts.search, complete: grouping },
+      opts.repo,
+      warnings
+    );
     for (const b of backlog) knownState.set(b.issue, b.state);
     for (const b of backlog) if (!pickSet.has(b.issue)) inputs.push(b);
   }
 
   const assessed = assessAll(inputs);
-  for (const a of assessed) {
-    const input = inputs.find((i) => i.issue === a.issue);
+  for (const [index, a] of assessed.entries()) {
+    const input = inputs[index];
     if (input?.error !== undefined) warnings.push(input.error);
     // An explicit pick is never dropped by the readiness screen, but the operator should know.
     if (a.source === 'pick' && input?.error === undefined && !a.readiness.ready) {
@@ -564,12 +631,41 @@ function runCompose(opts: ComposeCliOptions): void {
       );
     }
   }
+  if (remainingLookups < 0)
+    warnings.push(
+      'Reached the 100 dependency lookup limit. Verify outstanding dependencies separately.'
+    );
   if (unresolved.size > 0) {
     warnings.push(
       `Could not resolve open/closed state for dependency issue(s) ${[...unresolved].map((n) => `#${n}`).join(', ')} — those issues were excluded as open-dependency (fail closed).`
     );
   }
 
+  if (grouping) {
+    const refusal = sched.config
+      ? previewBatchRefusal(sched.config, opts.repo ?? checkoutRepo() ?? undefined, warnings)
+      : 'scheduler-config-unavailable';
+    const groups = groupBacklog(inputs, assessed, sched.state, maxFullReview, opts.base, refusal);
+    console.log(
+      JSON.stringify(
+        {
+          schema: 'batch-group:v1',
+          repo: opts.repo ?? null,
+          project,
+          base_branch: opts.base,
+          issue_count: inputs.length,
+          max_full_review: maxFullReview,
+          groups,
+          degraded: warnings.length > 0,
+          warnings,
+          notices,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
   const composition = composeBatch(assessed, composeOpts);
 
   const excluded = assessed
@@ -619,11 +715,20 @@ function runCompose(opts: ComposeCliOptions): void {
   }
 }
 
-/** Registers the `batch` command tree (currently just `compose`). */
+/** Registers the `batch` command tree. */
 export function registerBatchCommand(program: Command): void {
   const batch = program
     .command('batch')
     .description('Batch-cycle helpers — deterministic, zero-token batch composition');
+
+  batch
+    .command('group')
+    .description('Rank the whole open backlog in evidence-backed groups (JSON, read-only)')
+    .option('--repo <owner/name>', 'Target repository (defaults to the current one)')
+    .option('--project <slug>', 'Local scheduler project for queue and limits')
+    .option('--base <branch>', 'Default target branch', 'main')
+    .option('--json', 'JSON output (default)')
+    .action((opts) => runPreview({ ...opts, command: 'group' }));
 
   batch
     .command('compose')
@@ -675,5 +780,5 @@ export function registerBatchCommand(program: Command): void {
       'v2'
     )
     .option('--json', `Machine-readable output (schema ${COMPOSE_SCHEMA})`)
-    .action((opts: ComposeCliOptions) => runCompose(opts));
+    .action((opts: ComposeCliOptions) => runPreview({ ...opts, command: 'compose' }));
 }

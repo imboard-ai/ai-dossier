@@ -88,6 +88,12 @@ export interface ComposeIssueInput {
   predictedFiles?: readonly string[];
   /** Phase of the LATEST runstate milestone on the issue, or null when it has none. */
   latestPhase?: string | null;
+  /** Trusted latest classify/done fields for backlog grouping only. */
+  classification?: Record<string, string>;
+  dependencyOverflow?: boolean;
+  selfDependency?: boolean;
+  unverifiedApp?: boolean;
+  browserReview?: boolean;
   /** Status of the issue's non-terminal sched queue entry, or null when it has none. */
   schedStatus?: string | null;
   /** `Depends on #N` refs resolved OPEN and outside the operator's picks. */
@@ -257,6 +263,22 @@ export function workspaceOf(path: string, layout?: WorkspaceLayout | null): stri
   return segments.length >= 2 ? segments[0] : null;
 }
 
+/** Shared extraction for compose affinity and group evidence. */
+export function issuePaths(body: string, predictedFiles?: readonly string[]): string[] {
+  return predictedFiles !== undefined && predictedFiles.length > 0
+    ? [...predictedFiles]
+    : [...stripReferenceMaterial(body).matchAll(PATH_TOKEN_RE)]
+        // A sentence-ending period is punctuation, not part of the path.
+        .map((m) => {
+          // A trailing /\.+$/ scan backtracks quadratically on long interior runs.
+          const token = m[1];
+          let end = token.length;
+          while (end && token[end - 1] === '.') end--;
+          return token.slice(0, end);
+        })
+        .filter(isPathToken);
+}
+
 /**
  * Workspace packages an issue is predicted to touch. A plan:v1 artifact's predicted files win
  * (they are the plan's own claim); otherwise path tokens named in the change-surface body
@@ -268,13 +290,7 @@ export function inferPackages(
   predictedFiles?: readonly string[],
   layout?: WorkspaceLayout | null
 ): string[] {
-  const paths =
-    predictedFiles !== undefined && predictedFiles.length > 0
-      ? [...predictedFiles]
-      : [...stripReferenceMaterial(body).matchAll(PATH_TOKEN_RE)]
-          // A sentence-ending period is punctuation, not part of the path.
-          .map((m) => m[1].replace(/\.+$/, ''))
-          .filter(isPathToken);
+  const paths = issuePaths(body, predictedFiles);
   const out = new Set<string>();
   for (const p of paths) {
     const ws = workspaceOf(p, layout);

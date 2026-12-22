@@ -653,7 +653,16 @@ export class SchedStore {
     }
   }
 
+  /** Read an atomic state file without taking a write lock or repairing corrupt records. */
+  snapshot(): SchedState {
+    return this.readState(false);
+  }
+
   private loadLocked(): SchedState {
+    return this.readState(true);
+  }
+
+  private readState(repair: boolean): SchedState {
     const statePath = this.statePath;
     let raw: Buffer;
     try {
@@ -690,7 +699,7 @@ export class SchedStore {
       // itself so callers (`handleKnownError`) can give the specific
       // upgrade-the-engine message instead of "rename or remove it".
       if (err instanceof EngineTooOldError) throw err;
-      if (parsed === undefined) throw new CorruptStateError(statePath, err);
+      if (!repair || parsed === undefined) throw new CorruptStateError(statePath, err);
       const digest = createHash('sha256').update(raw).digest('hex');
       const evidence = path.join(this.dir, QUARANTINE_DIR, `${digest}.json`);
       try {

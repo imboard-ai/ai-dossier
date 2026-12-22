@@ -131,12 +131,13 @@ import {
   batchGateRefusal,
   batchGateVars,
   createBatchSuiteRunner,
+  tryLoadManifest,
   withoutBatchEnv,
 } from '../batch-suite-runner';
 import { envelopeFields, spawnCapRun } from '../cap-envelope';
 import { gateGapWarning, SKIP_GATE_CHECK_ENV } from '../cap-init';
 import { type GateJournal, withResumeHints } from '../cap-run-tracked';
-import { type CapabilityManifest, loadCapabilityManifest, timeoutReasonSpent } from '../capability';
+import { timeoutReasonSpent } from '../capability';
 import { formatCost, formatCount } from '../cost-format';
 import { detectDispatchProfile, type ProfileCandidate } from '../dispatch-detect';
 import { formatAge, formatDurationMs } from '../duration';
@@ -1167,12 +1168,8 @@ function screenBatchGate(store: SchedStore, opts: EnqueueOptions, inputs: Enqueu
     }
     return;
   }
-  let manifest: CapabilityManifest;
-  try {
-    manifest = loadCapabilityManifest(manifestDir);
-  } catch {
-    return;
-  }
+  const manifest = tryLoadManifest(manifestDir);
+  if (!manifest) return;
   const refusal = batchGateRefusal(manifest);
   if (refusal !== null) fail([`Cannot form batch ${born.join(', ')}: ${refusal}`]);
   // #645: a warning, never a block (#625) — the gate skip is legal, the silence is the bug.
@@ -1187,12 +1184,31 @@ function screenBatchGate(store: SchedStore, opts: EnqueueOptions, inputs: Enqueu
  * when given, else the cwd when its `origin` remote IS that repo; `null` when
  * neither holds (an unverifiable cwd is not assumed to be the target).
  */
-function resolveRepoCheckout(opts: EnqueueOptions): string | null {
+function resolveRepoCheckout(opts: EnqueueOptions, verifyHost = false): string | null {
   if (opts.repoDir !== undefined) return path.resolve(opts.repoDir);
   const cwd = process.cwd();
   const remote = defaultExec('git', ['remote', 'get-url', 'origin'], cwd);
-  const slug = remote?.trim().match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/)?.[1];
-  return slug !== undefined && slug.toLowerCase() === opts.repo?.toLowerCase() ? cwd : null;
+  // Keep the existing enqueue check for SSH aliases. A preview needs a positive host match.
+  if (!verifyHost) {
+    const slug = remote?.trim().match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/)?.[1];
+    return slug !== undefined && slug.toLowerCase() === opts.repo?.toLowerCase() ? cwd : null;
+  }
+  if (!remote || !opts.repo) return null;
+  // Normalize both scp-style SSH and URL remotes. Match the host too, since
+  // separate GitHub installations can have identical owner/repository names.
+  try {
+    const url = new URL(
+      remote.includes('://') ? remote : remote.replace(/^([^/:]+):/, 'ssh://$1/')
+    );
+    const origin = url.hostname + url.pathname.replace(/\/$/, '').replace(/\.git$/i, '');
+    const target =
+      opts.repo.split('/').length === 3
+        ? opts.repo
+        : `${process.env.GH_HOST || 'github.com'}/${opts.repo}`;
+    return origin.toLowerCase() === target.toLowerCase() ? cwd : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1338,16 +1354,7 @@ function resolveEnqueueDispatchProfile(
   );
   if (undecidedBornBatches.size === 0 && undecidedFullEntries.length === 0) return;
 
-  const candidates: ProfileCandidate[] = names.map((name) => {
-    const binaries = new Set<string>();
-    const resolved = resolveProfiledDispatch(config, name);
-    for (const tier of TIER_ORDER) {
-      const command = resolved.tiers[tier].commandTemplate[0];
-      if (command !== undefined) binaries.add(path.basename(command));
-    }
-    return { name, binaries: [...binaries] };
-  });
-  const detected = detectDispatchProfile({ env: process.env, candidates });
+  const detected = detectConfiguredProfile(config, names);
   if (detected === null) {
     fail([
       'Cannot determine which dispatch profile to inherit — detection was inconclusive and no --dispatch was given.',
@@ -3527,4 +3534,43 @@ export function registerSchedCommand(program: Command): void {
   registerStartSubcommand(schedCmd);
   registerStatsSubcommand(schedCmd);
   registerSchedServiceCommands(schedCmd);
+}
+
+function detectConfiguredProfile(config: SchedConfig, names: string[]) {
+  const candidates: ProfileCandidate[] = names.map((name) => {
+    const binaries = new Set<string>();
+    const resolved = resolveProfiledDispatch(config, name);
+    for (const tier of TIER_ORDER) {
+      const command = resolved.tiers[tier].commandTemplate[0];
+      if (command !== undefined) binaries.add(path.basename(command));
+    }
+    return { name, binaries: [...binaries] };
+  });
+  return detectDispatchProfile({ env: process.env, candidates });
+}
+
+/** Same local gates as a new slot batch without explicit profile overrides. */
+export function previewBatchRefusal(
+  config: SchedConfig,
+  repo: string | undefined,
+  warnings: string[]
+): string | null {
+  const names = Object.keys(config.dispatch?.dispatch_profiles ?? {}).sort();
+  if (names.length && !detectConfiguredProfile(config, names))
+    return 'dispatch-profile-undetermined';
+  const dir = repo ? resolveRepoCheckout({ repo }, true) : null;
+  if (!dir) {
+    warnings.push(
+      `No matching checkout for ${repo ?? 'the current repository'}. Cannot verify the repository batch gate.`
+    );
+    return 'batch-gate-unverified';
+  }
+  const manifest = tryLoadManifest(dir);
+  if (!manifest) {
+    warnings.push(
+      'Could not read the repository capability manifest. Check its syntax and permissions.'
+    );
+    return 'batch-gate-unverified';
+  }
+  return batchGateRefusal(manifest);
 }
