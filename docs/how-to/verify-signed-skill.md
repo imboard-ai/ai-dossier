@@ -88,7 +88,17 @@ key. It cannot tell you whether the instructions are safe or appropriate
 for your environment. Before running any skill, read its commands, requested
 permissions and data destinations. Avoid importing keys just to clear a block.
 
-## Optional feedback in a guided session
+## Optional feedback
+
+You can finish or stop at any point without answering. To see the choices,
+[preview an outcome](https://ai-dossier.dev/challenge-feedback/). Choose
+verification if the trusted file passed, or task success only if you ran and
+checked the daily summary below. You can also pick where you got stuck or
+skip. The preview sends and saves no answers. Opening the page can leave
+ordinary hosting logs, including your IP address and browser information.
+[How the preview handles data](measure-first-verification.md#challenge-feedback-preview).
+
+### In a guided session
 
 If a facilitator asks, you can report whether this was your first successful
 verification. Answer yes only if you saw the first three messages and exit codes
