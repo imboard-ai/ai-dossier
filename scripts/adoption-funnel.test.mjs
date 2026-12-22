@@ -151,16 +151,22 @@ describe('guided verification', () => {
   });
 });
 
-it('never posts raw input even when providers are offline', async () => {
-  let posted;
-  const fetchImpl = async (url, options) => {
+function offlineFetch(onPost) {
+  return async (url, options) => {
     if (options.method === 'POST') {
-      posted = JSON.parse(options.body).body;
+      onPost(JSON.parse(options.body).body);
       return { ok: true };
     }
     if (url.includes('/comments?')) return { ok: true, json: async () => [] };
     throw new Error('offline');
   };
+}
+
+it('never posts raw input even when providers are offline', async () => {
+  let posted;
+  const fetchImpl = offlineFetch((body) => {
+    posted = body;
+  });
   await run({ repo: 'org/project', issue: 985, fetchImpl, verificationInput: 'secret' });
   expect(posted).not.toContain('secret');
   expect(parseLedgerComment(posted).verification).toBeNull();
@@ -246,12 +252,15 @@ describe('optional self-service week', () => {
 });
 
 it('posts only validated self-service rows with the existing guided ledger offline', async () => {
-  const fetchImpl = async (url, options) => {
-    if (options.method === 'POST') return { ok: true };
-    if (url.includes('/comments?')) return { ok: true, json: async () => [] };
-    throw new Error('offline');
-  };
+  let posted;
+  const fetchImpl = offlineFetch((body) => {
+    posted = body;
+  });
   const week = '2026-09-21';
+  const guided = {
+    week,
+    rows: [{ entry: 'guide', agent: 'none', visits: 2, starts: 1, copies: null, confirmed: 1 }],
+  };
   const data = {
     week,
     rows: [
@@ -266,20 +275,34 @@ it('posts only validated self-service rows with the existing guided ledger offli
       },
     ],
   };
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.useFakeTimers();
   try {
     vi.setSystemTime(new Date(current.collected_at));
     const execute = (selfServiceInput) =>
-      run({ repo: 'org/project', issue: 985, fetchImpl, selfServiceInput });
+      run({
+        repo: 'org/project',
+        issue: 985,
+        fetchImpl,
+        verificationInput: JSON.stringify(guided),
+        selfServiceInput,
+      });
     const old = await execute();
     expect((await execute('')).body).toBe(old.body);
     expect(parseLedgerComment(old.body)).not.toHaveProperty('self_service');
     const invalid = await execute('private');
+    expect(warning.mock.calls).toEqual([['SELF_SERVICE_WEEK unavailable: invalid JSON']]);
     expect(invalid.body).not.toContain('private');
     expect(parseLedgerComment(invalid.body).self_service).toBeNull();
     const result = await execute(JSON.stringify(data));
-    expect(parseLedgerComment(result.body)).toEqual({ ...old.current, self_service: data });
+    expect(posted).toBe(result.body);
+    expect(parseLedgerComment(posted)).toEqual({
+      ...old.current,
+      verification: guided,
+      self_service: data,
+    });
   } finally {
+    warning.mockRestore();
     vi.useRealTimers();
   }
 });

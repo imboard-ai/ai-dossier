@@ -1,4 +1,4 @@
-// Optional facilitated sessions only. Never persist raw input in the public ledger.
+// Optional guided and self-service aggregates. Never persist raw input in the public ledger.
 const entries = ['readme', 'homepage', 'registry', 'guide', 'unknown'];
 const agents = ['codex', 'claude-code', 'none', 'unknown'];
 const stages = ['visits', 'starts', 'copies', 'confirmed'];
@@ -9,36 +9,48 @@ function previousMonday(timestamp) {
   return date.toISOString().slice(0, 10);
 }
 
-export function verificationWeek(input, collectedAt) {
-  const week = previousMonday(collectedAt);
+function parseWeek(input, collectedAt, rowKey, limit = Infinity, warn = () => {}) {
+  const reject = (reason) => {
+    warn(reason);
+    return null;
+  };
+  let data;
   try {
-    const data = JSON.parse(input);
+    data = JSON.parse(input);
+  } catch {
+    return reject('invalid JSON');
+  }
+  if (data?.week !== previousMonday(collectedAt)) return reject('expected previous UTC week');
+  if (
+    Object.keys(data).length !== 2 ||
+    !Array.isArray(data.rows) ||
+    !data.rows.length ||
+    data.rows.length > limit
+  )
+    return reject('invalid aggregate or row count');
+  const seen = new Set();
+  for (const [index, row] of data.rows.entries()) {
+    const key = row && rowKey(row);
+    if (!key) return reject(`invalid row ${index + 1}`);
+    if (seen.has(key)) return reject(`duplicate row ${index + 1}`);
+    seen.add(key);
+  }
+  return data;
+}
+
+export function verificationWeek(input, collectedAt) {
+  return parseWeek(input, collectedAt, (row) => {
     if (
-      data.week !== week ||
-      Object.keys(data).length !== 2 ||
-      !Array.isArray(data.rows) ||
-      !data.rows.length
+      !entries.includes(row.entry) ||
+      !agents.includes(row.agent) ||
+      Object.keys(row).length !== 2 + stages.length ||
+      stages.some(
+        (stage) => row[stage] !== null && (!Number.isSafeInteger(row[stage]) || row[stage] < 0)
+      )
     )
       return null;
-    const seen = new Set();
-    for (const row of data.rows) {
-      const key = `${row.entry}/${row.agent}`;
-      if (
-        seen.has(key) ||
-        !entries.includes(row.entry) ||
-        !agents.includes(row.agent) ||
-        Object.keys(row).length !== 2 + stages.length ||
-        stages.some(
-          (stage) => row[stage] !== null && (!Number.isSafeInteger(row[stage]) || row[stage] < 0)
-        )
-      )
-        return null;
-      seen.add(key);
-    }
-    return data;
-  } catch {
-    return null;
-  }
+    return `${row.entry}/${row.agent}`;
+  });
 }
 
 export function verificationTable(current, prior) {
@@ -70,20 +82,12 @@ export function verificationTable(current, prior) {
 }
 
 // A source is an assertion by the aggregate provider, never inferred from volume.
-export function selfServiceWeek(input, collectedAt) {
+export function selfServiceWeek(input, collectedAt, warn) {
   if (!input) return undefined;
-  try {
-    const data = JSON.parse(input);
-    if (
-      data.week !== previousMonday(collectedAt) ||
-      Object.keys(data).length !== 2 ||
-      !Array.isArray(data.rows) ||
-      !data.rows.length ||
-      data.rows.length > 100
-    )
-      return null;
-    const seen = new Set();
-    for (const row of data.rows) {
+  return parseWeek(
+    input,
+    collectedAt,
+    (row) => {
       const { route, cohort, source, unit, stage, count, coverage } = row;
       if (
         Object.keys(row).length !== 7 ||
@@ -98,14 +102,11 @@ export function selfServiceWeek(input, collectedAt) {
         )
       )
         return null;
-      const key = [route, cohort, source, stage].join('/');
-      if (seen.has(key)) return null;
-      seen.add(key);
-    }
-    return data;
-  } catch {
-    return null;
-  }
+      return [route, cohort, source, stage].join('/');
+    },
+    100,
+    warn
+  );
 }
 
 export function selfServiceTable(data) {

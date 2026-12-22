@@ -10,3 +10,6 @@ scripts/{verification-week,adoption-funnel,adoption-funnel.test}.mjs, .github/wo
 Pass an optional secret to run, validate the prior UTC week and closed aggregate fields before rendering independent rows. No cross-row sums. Trace from workflow to renderLedger offline.
 ## Test Scope
 Synthetic Vitest cases for missing, unknown, zero, duplicates, repeat reports, declined answers, downloads, invalid attestations and old output.
+
+## Risk Areas
+The adoption-funnel:v1 marker must preserve existing field types. Keep rank and guided fields unchanged, and preserve chronological bot comment pagination for week comparisons.

@@ -214,8 +214,10 @@ export async function run({
     latestLedger({ repo, issue, fetchImpl, token }),
   ]);
   current.verification = verificationWeek(verificationInput, current.collected_at);
-  if (selfServiceInput)
-    current.self_service = selfServiceWeek(selfServiceInput, current.collected_at);
+  const selfService = selfServiceWeek(selfServiceInput, current.collected_at, (reason) =>
+    console.warn(`SELF_SERVICE_WEEK unavailable: ${reason}`)
+  );
+  if (selfService !== undefined) current.self_service = selfService;
   const body = renderLedger(current, previous);
   const response = await fetchImpl(
     `https://api.github.com/repos/${repo}/issues/${issue}/comments`,
