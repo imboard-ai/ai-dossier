@@ -63,12 +63,13 @@ import {
   trustedCommentBodies,
 } from '../plan-artifact';
 import { extractDependencyRefs } from '../prescreen';
-import { parseMilestones } from '../runstate';
+import { KEY_VALUE_RULES, parseMilestones } from '../runstate';
 import {
   discoverWorkspaceLayout,
   type WorkspaceFileReader,
   type WorkspaceLayout,
 } from '../workspace-layout';
+import { previewBatchRefusal } from './sched';
 
 interface ComposeCliOptions {
   issues?: string;
@@ -182,7 +183,7 @@ function fetchPick(issue: number, repo: string | undefined, warnings: string[]):
 }
 
 function fetchBacklog(
-  opts: { limit: number; labels: string[]; search?: string },
+  opts: { limit: number; labels: string[]; search?: string; complete?: boolean },
   repo: string | undefined,
   warnings: string[]
 ): ComposeIssueInput[] {
@@ -192,10 +193,19 @@ function fetchBacklog(
   args.push('--json', ISSUE_FIELDS, ...repoArgs(repo));
   const res = exec('gh', args, { maxBuffer: BACKLOG_MAX_BUFFER });
   if (!res.ok) {
+    if (opts.complete) fail([ghFailure('Could not read the open backlog', res.error, repo)]);
     warnings.push(ghFailure('Could not list the backlog — no backfill proposed', res.error, repo));
     return [];
   }
   const parsed = parseGhJson<RawIssue[]>(res.stdout);
+  if (
+    opts.complete &&
+    (!Array.isArray(parsed) ||
+      parsed.length >= opts.limit ||
+      parsed.some((r) => !Number.isSafeInteger(r?.number) || Number(r.number) <= 0) ||
+      new Set(parsed.map((r) => r.number)).size !== parsed.length)
+  )
+    fail(['Unable to read a complete open backlog.']);
   if (!Array.isArray(parsed)) {
     warnings.push(
       'Could not list the backlog: gh did not print a JSON array — no backfill proposed.'
@@ -297,20 +307,23 @@ function resolveProject(opts: ComposeCliOptions): string {
 /** Read-only sched queue + config. A missing state is an empty queue; an unreadable one is a warning. */
 function readSched(
   project: string,
-  warnings: string[]
+  warnings: string[],
+  grouping: boolean
 ): { state: SchedState | null; config: SchedConfig | null } {
   const store = new SchedStore(schedStateDir(project));
   let state: SchedState | null = null;
   let config: SchedConfig | null = null;
   try {
-    state = store.load();
+    state = grouping ? store.snapshot() : store.load();
   } catch (err) {
     warnings.push(
       `Could not read the sched queue for '${project}' — the sched-active check was skipped: ${(err as Error).message}`
     );
   }
   try {
-    config = store.loadConfig();
+    config = grouping
+      ? store.loadConfigStrict((message) => warnings.push(message))
+      : store.loadConfig();
   } catch (err) {
     warnings.push(
       `Could not read the sched config for '${project}' — using the default review=full cap: ${(err as Error).message}`
@@ -320,12 +333,16 @@ function readSched(
 }
 
 /** Status of the issue's live queue entry (not terminal, not already merged), or null. */
-function activeSchedStatus(state: SchedState | null, issue: number): string | null {
+function activeSchedStatus(
+  state: SchedState | null,
+  issue: number,
+  grouping: boolean
+): string | null {
   const entry = state?.entries.find(
     (e) =>
       e.issue === issue &&
       !TERMINAL_ISSUE_STATUSES.has(e.status) &&
-      !SATISFIED_ISSUE_STATUSES.has(e.status)
+      (grouping || !SATISFIED_ISSUE_STATUSES.has(e.status))
   );
   return entry ? entry.status : null;
 }
@@ -441,11 +458,11 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
   if (opts.repo) requireRepoSlug(opts.repo);
   if (!SAFE_REF_RE.test(opts.base))
     fail([`--base must be a valid git ref name, got '${opts.base}'.`]);
-  if (opts.rules !== 'v2' && opts.rules !== 'legacy') {
+  if (!grouping && opts.rules !== 'v2' && opts.rules !== 'legacy') {
     fail([`--rules must be 'v2' or 'legacy', got '${opts.rules}'.`]);
   }
-  const rules = opts.rules as ComposeRules;
-  if (!opts.issues && !opts.backlog) {
+  const rules = grouping ? 'v2' : (opts.rules as ComposeRules);
+  if (!grouping && !opts.issues && !opts.backlog) {
     fail([
       'Nothing to compose.',
       'Fix: pass --issues <selection> (e.g. 4,5,9..12) and/or --backlog.',
@@ -460,13 +477,17 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
     }
   }
   const limit = grouping ? 100001 : positiveInt(opts.limit, '--limit', { max: MAX_BACKLOG_LIMIT });
-  const minMembers = positiveInt(opts.minMembers, '--min-members', { max: DEFAULT_MAX_MEMBERS });
-  const maxMembers = positiveInt(opts.maxMembers, '--max-members', { max: DEFAULT_MAX_MEMBERS });
+  const minMembers = grouping
+    ? DEFAULT_MIN_MEMBERS
+    : positiveInt(opts.minMembers, '--min-members', { max: DEFAULT_MAX_MEMBERS });
+  const maxMembers = grouping
+    ? DEFAULT_MAX_MEMBERS
+    : positiveInt(opts.maxMembers, '--max-members', { max: DEFAULT_MAX_MEMBERS });
   if (minMembers > maxMembers) fail(['--min-members may not exceed --max-members.']);
 
   const warnings: string[] = [];
   const project = resolveProject(opts);
-  const sched = readSched(project, warnings);
+  const sched = readSched(project, warnings, grouping);
   const maxFullReview =
     opts.maxFullReview !== undefined
       ? positiveInt(opts.maxFullReview, '--max-full-review', { min: 0, max: DEFAULT_MAX_MEMBERS })
@@ -487,6 +508,7 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
   const depCache = new Map<number, ComposeIssueInput>();
   /** Pick → the other picks it depends on (checked after assessment, see applyPickDependencies). */
   const pickDeps = new Map<number, number[]>();
+  let remainingLookups = 100;
   function withDeps(input: ComposeIssueInput): ComposeIssueInput {
     const cached = depCache.get(input.issue);
     if (cached) return cached;
@@ -494,7 +516,11 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
     const open: number[] = [];
     const unknown: number[] = [];
     const onPicks: number[] = [];
-    for (const dep of extractDependencyRefs(`${input.title}\n${input.body}`)) {
+    const refs = new Set(extractDependencyRefs(`${input.title}\n${input.body}`));
+    const deps = input.classification?.deps;
+    if (grouping && deps && deps !== 'none' && KEY_VALUE_RULES.deps.test(deps))
+      for (const id of deps.split(',')) refs.add(Number(id));
+    for (const dep of refs) {
       if (dep === input.issue) continue;
       if (pickSet.has(dep)) {
         onPicks.push(dep);
@@ -502,6 +528,14 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
       }
       let state = knownState.get(dep);
       if (state === undefined) {
+        if (
+          grouping &&
+          (unresolved.has(dep) || remainingLookups-- <= 0 || !Number.isSafeInteger(dep))
+        ) {
+          unresolved.add(dep);
+          unknown.push(dep);
+          continue;
+        }
         const res = tryFetchIssueState(String(dep), opts.repo);
         if (!res.ok) {
           unresolved.add(dep);
@@ -518,7 +552,7 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
       ...input,
       openDependencies: open,
       unknownDependencies: unknown,
-      schedStatus: activeSchedStatus(sched.state, input.issue),
+      schedStatus: activeSchedStatus(sched.state, input.issue, grouping),
     };
     depCache.set(input.issue, full);
     return full;
@@ -543,7 +577,7 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
   // target — min_members, raised so a pick held over the review=full cap gets its slot refilled
   // (#951). Counted after the caps: five admissible review=full picks compose only two.
   const wantBacklog = (): boolean => {
-    if (opts.backlog) return true;
+    if (grouping || opts.backlog) return true;
     if (opts.backfill === false) return false;
     const assessedPicks = assessAll(inputs);
     const admissiblePicks = assessedPicks.filter((a) => a.admissible && a.source === 'pick');
@@ -555,21 +589,18 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
 
   if (wantBacklog()) {
     backlogQueried = true;
-    const backlog = fetchBacklog({ limit, labels, search: opts.search }, opts.repo, warnings);
-    if (
-      grouping &&
-      (backlog.length >= limit ||
-        new Set(backlog.map((b) => b.issue)).size !== backlog.length ||
-        (!backlog.length && warnings.length))
-    )
-      fail([...warnings, 'Unable to read a complete open backlog.']);
+    const backlog = fetchBacklog(
+      { limit, labels, search: opts.search, complete: grouping },
+      opts.repo,
+      warnings
+    );
     for (const b of backlog) knownState.set(b.issue, b.state);
     for (const b of backlog) if (!pickSet.has(b.issue)) inputs.push(b);
   }
 
   const assessed = assessAll(inputs);
-  for (const a of assessed) {
-    const input = inputs.find((i) => i.issue === a.issue);
+  for (const [index, a] of assessed.entries()) {
+    const input = inputs[index];
     if (input?.error !== undefined) warnings.push(input.error);
     // An explicit pick is never dropped by the readiness screen, but the operator should know.
     if (a.source === 'pick' && input?.error === undefined && !a.readiness.ready) {
@@ -585,7 +616,10 @@ function runPreview(opts: ComposeCliOptions, grouping = false): void {
   }
 
   if (grouping) {
-    const groups = groupBacklog(inputs, assessed, sched.state, maxFullReview, opts.base);
+    const refusal = sched.config
+      ? previewBatchRefusal(sched.config, opts.repo)
+      : 'scheduler-config-unavailable';
+    const groups = groupBacklog(inputs, assessed, sched.state, maxFullReview, opts.base, refusal);
     console.log(
       JSON.stringify(
         {
@@ -668,18 +702,7 @@ export function registerBatchCommand(program: Command): void {
     .option('--project <slug>', 'Local scheduler project for queue and limits')
     .option('--base <branch>', 'Default target branch', 'main')
     .option('--json', 'JSON output (default)')
-    .action((opts) =>
-      runPreview(
-        {
-          ...opts,
-          backlog: true,
-          rules: 'v2',
-          minMembers: String(DEFAULT_MIN_MEMBERS),
-          maxMembers: String(DEFAULT_MAX_MEMBERS),
-        },
-        true
-      )
-    );
+    .action((opts) => runPreview(opts, true));
 
   batch
     .command('compose')

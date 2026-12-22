@@ -1290,7 +1290,11 @@ ai-dossier batch group --repo owner/name --project my-project --base main
 
 This read-only preview returns `batch-group:v1` JSON. Each open issue appears once.
 Groups share a file (including a test), module, workspace or classified area.
-Urgent issues stand alone so group preparation cannot delay them. Groups rank by
+Urgent issues stand alone so group preparation cannot delay them.
+P0, urgent, critical, security-incident and data-loss labels trigger isolation.
+Without a priority label, P0 or urgent titles and explicit active exploit,
+live security incident or ongoing data loss titles also qualify. Check for
+other urgent reports during triage. Groups rank by
 highest member priority (P0–P3, default P2), then size and issue number.
 
 Inspect `groups[].evidence`, `details`, `limits` and `route`. Hold claimed or
@@ -1298,7 +1302,9 @@ blocked work. Consider one full cycle for shared code or browser review.
 A batch needs trusted plans and slot classifications, 2–6 members, at most
 the project's full-review cap (default 2), and at most one medium-or-higher
 risk or full-review member per area. The CLI checks a proposed manifest
-against the local scheduler in memory. For a rejected group, `largest_split`
+against the local queue, dispatch profile detection and repository gate.
+The gate check needs a matching checkout. External dependency lookups stop
+at 100 per report and unresolved dependencies block eligibility. For a rejected group, `largest_split`
 lists the largest verified subset, or [] if none was verified. Null means
 the group fits or the search budget ran out (`split-search-limit`).
 The manifest covers only the verified members. Refresh degraded or stale

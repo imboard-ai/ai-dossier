@@ -1167,12 +1167,8 @@ function screenBatchGate(store: SchedStore, opts: EnqueueOptions, inputs: Enqueu
     }
     return;
   }
-  let manifest: CapabilityManifest;
-  try {
-    manifest = loadCapabilityManifest(manifestDir);
-  } catch {
-    return;
-  }
+  const manifest = readGateManifest(manifestDir);
+  if (!manifest) return;
   const refusal = batchGateRefusal(manifest);
   if (refusal !== null) fail([`Cannot form batch ${born.join(', ')}: ${refusal}`]);
   // #645: a warning, never a block (#625) — the gate skip is legal, the silence is the bug.
@@ -1338,16 +1334,7 @@ function resolveEnqueueDispatchProfile(
   );
   if (undecidedBornBatches.size === 0 && undecidedFullEntries.length === 0) return;
 
-  const candidates: ProfileCandidate[] = names.map((name) => {
-    const binaries = new Set<string>();
-    const resolved = resolveProfiledDispatch(config, name);
-    for (const tier of TIER_ORDER) {
-      const command = resolved.tiers[tier].commandTemplate[0];
-      if (command !== undefined) binaries.add(path.basename(command));
-    }
-    return { name, binaries: [...binaries] };
-  });
-  const detected = detectDispatchProfile({ env: process.env, candidates });
+  const detected = detectConfiguredProfile(config, names);
   if (detected === null) {
     fail([
       'Cannot determine which dispatch profile to inherit — detection was inconclusive and no --dispatch was given.',
@@ -3527,4 +3514,35 @@ export function registerSchedCommand(program: Command): void {
   registerStartSubcommand(schedCmd);
   registerStatsSubcommand(schedCmd);
   registerSchedServiceCommands(schedCmd);
+}
+
+function readGateManifest(dir: string): CapabilityManifest | null {
+  try {
+    return loadCapabilityManifest(dir);
+  } catch {
+    return null;
+  }
+}
+
+function detectConfiguredProfile(config: SchedConfig, names: string[]) {
+  const candidates: ProfileCandidate[] = names.map((name) => {
+    const binaries = new Set<string>();
+    const resolved = resolveProfiledDispatch(config, name);
+    for (const tier of TIER_ORDER) {
+      const command = resolved.tiers[tier].commandTemplate[0];
+      if (command !== undefined) binaries.add(path.basename(command));
+    }
+    return { name, binaries: [...binaries] };
+  });
+  return detectDispatchProfile({ env: process.env, candidates });
+}
+
+/** Same local gates as a new slot batch without explicit profile overrides. */
+export function previewBatchRefusal(config: SchedConfig, repo?: string): string | null {
+  const names = Object.keys(config.dispatch?.dispatch_profiles ?? {}).sort();
+  if (names.length && !detectConfiguredProfile(config, names))
+    return 'dispatch-profile-undetermined';
+  const dir = repo === undefined ? process.cwd() : resolveRepoCheckout({ repo });
+  const manifest = dir && readGateManifest(dir);
+  return manifest ? batchGateRefusal(manifest) : null;
 }

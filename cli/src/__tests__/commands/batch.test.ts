@@ -2,6 +2,7 @@ import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as scheduler from '@ai-dossier/sched';
 import {
   createEmptyState,
   enqueueEntries,
@@ -11,6 +12,7 @@ import {
 } from '@ai-dossier/sched';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerBatchCommand } from '../../commands/batch';
+import { buildMilestone, validateMilestone } from '../../runstate';
 import { errored, execHandles, logged, runCommandTree } from '../helpers/test-utils';
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -79,7 +81,9 @@ function fakeGh(picks: FakeIssue[], backlog: FakeIssue[] = [], remote?: FakeRepo
       return JSON.stringify(ghIssue(issue));
     }
     if (args[0] === 'issue' && args[1] === 'list') {
-      return JSON.stringify(backlog.map(ghIssue));
+      return JSON.stringify(
+        backlog.slice(0, Number(args[args.indexOf('--limit') + 1])).map(ghIssue)
+      );
     }
     if (args[0] === 'api') {
       const target = (args.find((a) => a.startsWith('repos/')) ?? '').replace(
@@ -584,7 +588,31 @@ describe('batch group', () => {
     await runCommandTree(registerBatchCommand, ['batch', 'group', '--project', PROJECT, '--json']);
     return report();
   };
-  function member(n: number, area = 'api', review = 'light', risk = 'low'): FakeIssue {
+  function member(
+    n: number,
+    area = 'api',
+    review = 'light',
+    risk = 'low',
+    extra: Record<string, string> = {}
+  ): FakeIssue {
+    const record = {
+      phase: 'classify',
+      status: 'done',
+      run: `r-${n}-aaaa`,
+      keys: Object.entries({
+        mode: 'slot',
+        review,
+        areas: area,
+        risk,
+        est_diff: '45',
+        est_files: '1',
+        deps: 'none',
+        confidence: '0.9',
+        test_scope: 'focused',
+        ...extra,
+      }),
+    };
+    expect(validateMilestone(record)).toEqual([]);
     const file = `packages/api/src/f${n}.ts`;
     return {
       number: n,
@@ -596,15 +624,7 @@ describe('batch group', () => {
         },
         {
           authorAssociation: 'MEMBER',
-          body: [
-            '<!-- runstate:v1 -->',
-            `phase=classify status=done run=r-${n}-aaaa at=2026-09-29T10:00:00Z`,
-            'mode=slot',
-            `review=${review}`,
-            `areas=${area}`,
-            `risk=${risk}`,
-            'est_diff=45',
-          ].join('\n'),
+          body: buildMilestone(record),
         },
       ],
     };
@@ -652,5 +672,81 @@ describe('batch group', () => {
     expect(r.groups[0].limits).toEqual(expect.arrayContaining(['shared-code', 'browser-review']));
     expect(r.groups[0].route).toBe('full-cycle');
     expect(r.groups[0].manifest).toEqual([]);
+  });
+
+  it('reports an urgent title even without a priority label', async () => {
+    const r = await group([
+      member(1),
+      { ...member(2), title: 'URGENT: Restore checkout during production outage' },
+    ]);
+    expect(r.groups[0]).toMatchObject({
+      members: [2],
+      priority: 'P0',
+      batchable: false,
+      reason: expect.stringContaining('waiting'),
+    });
+  });
+  it('refuses a timeout-prone sole gate without creating scheduler state', async () => {
+    const dir = path.join(checkout, '.dossier', 'automation');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.yaml'),
+      'version: 1\ncapabilities:\n  test.full:\n    command: make test\n    timeout_prone: true\n'
+    );
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(checkout);
+    try {
+      const r = await group([member(1), member(2)]);
+      expect(r.groups[0]).toMatchObject({
+        batchable: false,
+        manifest: [],
+        limits: [expect.stringContaining('timeout_prone')],
+      });
+      expect(fs.existsSync(new SchedStore(schedStateDir(PROJECT)).statePath)).toBe(false);
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+  it('honors the configured cap and counts broad tests as full review', async () => {
+    const store = new SchedStore(schedStateDir(PROJECT));
+    fs.mkdirSync(store.dir, { recursive: true });
+    fs.writeFileSync(
+      store.configPath,
+      JSON.stringify({ schema_version: '1.4.0', max_slots: 3, max_full_review_members: 1 })
+    );
+    const r = await group([
+      member(1, 'api', 'full'),
+      member(2, 'cli', 'light', 'low', { test_scope: 'broad' }),
+      member(3, 'db'),
+    ]);
+    expect(r.groups[0].limits).toContain('review-full-cap');
+    expect(r.groups[0].largest_split).toEqual([1, 3]);
+  });
+  it('holds a classifier-only dependency that is still open', async () => {
+    const r = await group([member(1, 'api', 'light', 'low', { deps: '2' }), member(2)]);
+    expect(r.groups[0].limits).toContain('open-dependency');
+    expect(r.groups[0].route).toBe('hold');
+  });
+
+  it('clears a proposed manifest if scheduler admission rejects it', async () => {
+    const admission = vi.spyOn(scheduler, 'enqueueEntries').mockImplementationOnce(() => {
+      throw new Error('test refusal');
+    });
+    try {
+      const r = await group([member(1), member(2)]);
+      expect(admission).toHaveBeenCalledOnce();
+      expect(r.groups[0]).toMatchObject({
+        batchable: false,
+        manifest: [],
+        limits: ['enqueue: test refusal'],
+      });
+    } finally {
+      admission.mockRestore();
+    }
+  });
+  it('reports an unreadable config even when the backlog is empty', async () => {
+    const store = new SchedStore(schedStateDir(PROJECT));
+    fs.mkdirSync(store.dir, { recursive: true });
+    fs.writeFileSync(store.configPath, '{');
+    expect(await group([])).toMatchObject({ issue_count: 0, degraded: true, groups: [] });
   });
 });

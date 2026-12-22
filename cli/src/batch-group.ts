@@ -1,4 +1,9 @@
-import { type EnqueueInput, enqueueEntries, type SchedState } from '@ai-dossier/sched';
+import {
+  type EnqueueInput,
+  enqueueEntries,
+  parseManifest,
+  type SchedState,
+} from '@ai-dossier/sched';
 import {
   type AssessedIssue,
   type ComposeIssueInput,
@@ -6,13 +11,13 @@ import {
   issuePaths,
   MIN_FORMABLE_MEMBERS,
 } from './batch-compose';
+import { KEY_VALUE_RULES, requiredKeys } from './runstate';
 
 function priority(input: ComposeIssueInput) {
   const labels = input.labels.join(' ');
-  if (
-    /\b(?:urgent|critical|security-incident|data-loss)\b/i.test(labels) ||
-    /\b(?:active exploit|live security incident|ongoing data loss)\b/i.test(input.title)
-  )
+  if (/\b(?:urgent|critical|security-incident|data-loss)\b/i.test(labels)) return 0;
+  for (const n of [0, 1, 2, 3]) if (new RegExp(`\\bp${n}\\b`, 'i').test(labels)) return n;
+  if (/\b(?:urgent|active exploit|live security incident|ongoing data loss)\b/i.test(input.title))
     return 0;
   for (const n of [0, 1, 2, 3])
     if (new RegExp(`\\bp${n}\\b`, 'i').test(`${labels} ${input.title}`)) return n;
@@ -42,7 +47,14 @@ function candidate(input: ComposeIssueInput, a: AssessedIssue, base: string) {
     .filter((s) => s && s !== 'none' && s !== 'unknown');
   for (const area of areas) signals.add(`area:${area}`);
   const diff = Number(c?.est_diff);
-  const review = a.review === 'full' || c?.review === 'full' || diff > 400 ? 'full' : 'light';
+  const review =
+    a.review === 'full' ||
+    c?.review === 'full' ||
+    diff > 400 ||
+    Number(c?.est_files) > 8 ||
+    ['broad', 'unknown'].includes(c?.test_scope ?? '')
+      ? 'full'
+      : 'light';
   const risky = review === 'full' || c?.risk !== 'low';
   const limits: string[] = a.excluded.map((e) => e.code);
   if (tier === 0) limits.push('urgent');
@@ -50,9 +62,15 @@ function candidate(input: ComposeIssueInput, a: AssessedIssue, base: string) {
   if (!c) limits.push('missing-classification');
   else {
     if (c.mode !== 'slot') limits.push('requires-full-cycle');
-    if (!['low', 'med', 'medium', 'high'].includes(c.risk) || (risky && !areas.length))
-      limits.push('unknown-risk');
-    if (!Number.isSafeInteger(diff) || diff < 0 || !c.est_diff) limits.push('unknown-diff');
+    if (
+      requiredKeys('classify', 'done').some(
+        (key) => !c[key] || !KEY_VALUE_RULES[key]?.test(c[key])
+      ) ||
+      !Number.isSafeInteger(diff) ||
+      (risky && !areas.length) ||
+      c.deps?.split(',').includes(String(a.issue))
+    )
+      limits.push('invalid-classification');
   }
   if (
     input.browserReview ||
@@ -73,6 +91,7 @@ function candidate(input: ComposeIssueInput, a: AssessedIssue, base: string) {
     paths,
     signals,
     limits,
+    exclusions: a.excluded,
     score: a.readiness.score,
     admissible: a.admissible,
   };
@@ -156,13 +175,15 @@ export function groupBacklog(
   assessed: AssessedIssue[],
   state: SchedState | null,
   cap: number,
-  base: string
+  base: string,
+  refusal: string | null
 ) {
   const rows = inputs
     .map((input, i) => candidate(input, assessed[i], base))
     .sort((a, b) => a.issue - b.issue);
 
   for (const row of rows) {
+    if (refusal) row.limits.push(refusal);
     if (!state) row.limits.push('scheduler-unavailable');
   }
   const groups = partition(rows).map((members) => {
@@ -186,7 +207,7 @@ export function groupBacklog(
           base_branch: base,
         });
       try {
-        enqueueEntries(state, manifest, new Date(0), { maxFullReviewMembers: cap });
+        enqueueEntries(state, parseManifest(manifest), new Date(0), { maxFullReviewMembers: cap });
       } catch (err) {
         limits.push(`enqueue: ${(err as Error).message}`);
         manifest.length = 0;
@@ -218,12 +239,13 @@ export function groupBacklog(
       route,
       largest_split: batchable || !split ? null : manifest.map((m) => m.issue),
       manifest,
-      details: members.map(({ issue, title, tier, review, areas, limits }) => ({
+      details: members.map(({ issue, title, tier, review, areas, limits, exclusions }) => ({
         issue,
         title,
         priority: `P${tier}`,
         review,
         areas,
+        exclusions,
         limits,
       })),
     };
