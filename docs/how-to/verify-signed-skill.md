@@ -1,8 +1,20 @@
 # Verify a signed agent skill before running it
 
-In two minutes, check a signer, verify a signed skill and see an edited copy rejected without running the skill. You need Linux or macOS with Bash, curl and
-`ai-dossier` on your PATH (tested with the global CLI 0.110.0 on Node 24).
-No GitHub login, model subscription or workflow execution is involved.
+Can you spot a changed instruction? Verify a signed Hello World skill, then
+watch the same check reject an edited copy. No sign-in, tracking, model
+subscription or agent run is part of this exercise.
+
+## Before you start
+
+Use Linux or macOS with Bash, curl, GitHub and registry network access,
+Node.js 22.23.4 or newer and the Dossier CLI on your PATH. Check with
+`node --version` and `ai-dossier --version`. If needed, install the CLI with
+`npm install -g @ai-dossier/cli` in a disposable environment. Installation
+persists outside the exercise.
+
+If timing yourself, record setup separately, ending when both commands work.
+Start the challenge clock at the key check and stop after comparing the results.
+**Five minutes is a target.** We haven't measured newcomer completion time.
 
 ## Check the key first
 
@@ -26,7 +38,7 @@ keep trust confined to this disposable exercise.
 
 The subshell downloads a pinned [Hello World](../../examples/test/hello-world.ds.md)
 into a fresh temporary home. It discards the test trust store on exit.
-The first and last failures are intentional.
+Only the second check should pass. To stop early, press Ctrl+C in Bash.
 
 ```bash
 (
@@ -54,17 +66,22 @@ The first and last failures are intentional.
   cp hello.ds.md edited.ds.md
   printf '\nExtra instruction\n' >> edited.ds.md
   check edited.ds.md 1
+  check missing.ds.md 1
 )
 ```
 
-| Check | Expected output | Verify exit |
-| --- | --- | --- |
-| Unknown signer | `Valid signature but key is not in trusted list`, `Recommendation: BLOCK` | 1 |
-| Same file after adding the confirmed key | `Signature VERIFIED`, `Recommendation: ALLOW` | 0 |
-| Edited copy | `Checksum INVALID` | 1 |
+## Compare your results
 
-The whole block exits zero if the three exit codes match. Check the messages
-too. A missing file can also produce a nonzero exit.
+1. **Unknown signer (exit 1).** Look for `Valid signature but key is not in trusted list` and `Recommendation: BLOCK`.
+2. **Same file after adding the confirmed key (exit 0).** Expect `Signature VERIFIED` and `Recommendation: ALLOW`.
+3. **Edited copy (exit 1).** Expect `Checksum INVALID`.
+4. **Missing file (exit 1).** Expect `ENOENT: no such file or directory`.
+
+**Finish here** if all four messages and exit codes match. The block exits
+zero when the codes match, even if a different error caused a failure.
+Look for `Checksum INVALID` to distinguish an edit from a missing file. If any message
+differs or the block stops early, stop and check the download and key before
+retrying. Leave your regular trust settings alone.
 
 A verified signature ties the signed content to the holder of a private
 key. It cannot tell you whether the instructions are safe or appropriate
@@ -74,6 +91,15 @@ permissions and data destinations. Avoid importing keys just to clear a block.
 ## Optional feedback in a guided session
 
 If a facilitator asks, you can report whether this was your first successful
-verification. Answer yes only if you saw all three messages and exit codes
+verification. Answer yes only if you saw the first three messages and exit codes
 above for the first time. You can also say no or skip the question.
 Share no terminal output or personal details. There is no automatic reporting.
+
+## Optional next step
+
+Try the **daily summary** in [Starter tasks](starter-tasks.md). This is
+a separate exercise with its own setup and signer checks. An agent acts
+only when you give it the reviewed task and prompt in an isolated session.
+Allow only read-only Git log, diff and file reads in the synthetic repository.
+Expect a text summary of two commits and the files they changed. Stop if the
+agent requests writes, network access or permission to run sample code.

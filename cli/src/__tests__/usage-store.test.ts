@@ -176,13 +176,18 @@ describe('bundle export / import', () => {
     expect(readHostFile(hostFile(dir, 'host-c')).rows.size).toBe(1);
   });
 
-  it('a stale relay never overwrites the owner-fresher record', () => {
+  it('a stale relay never overwrites the owner-fresher record', ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const owner = tmpDir();
     const relay = tmpDir();
     persistLocal(owner, 'host-c', [row({ host: 'host-c' })], []);
     const stale = buildBundle(owner, 'host-c', null, 0).text;
     importBundle(relay, stale, 'host-a');
-    // hostC refines its attribution later...
+    // The store only replaces an attribution with a strictly newer timestamp.
+    vi.setSystemTime(NOW + 1);
     persistLocal(owner, 'host-c', [row({ host: 'host-c', issue: 9, unit: 'issue:9' })], []);
     const fresh = buildBundle(owner, 'host-c', null, 0).text;
     const consumer = tmpDir();
