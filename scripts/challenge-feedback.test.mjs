@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest';
-import { previewOutcome, syntheticFeedback } from '../website/src/lib/challenge-feedback.mjs';
+import { previewOutcome } from '../website/src/lib/challenge-feedback.mjs';
+import { syntheticFeedback } from './fixtures/challenge-feedback.mjs';
 import { selfServiceTable, selfServiceWeek } from './verification-week.mjs';
 
 test('skip, missing and unrecognized choices never call the adapter', async () => {
