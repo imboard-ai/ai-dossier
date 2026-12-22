@@ -32,13 +32,22 @@ import {
 
 import { colors } from './color';
 import { convertGitHubBlobToRaw } from './github-url';
-import { checksumFailureGuidance, signatureFailureGuidance } from './verify-guidance';
+import {
+  checksumFailureGuidance,
+  signatureFailureGuidance,
+  type VerifySource,
+} from './verify-guidance';
 
 type Reporter = (...args: unknown[]) => void;
 
 export interface VerifyOptions {
   verbose: boolean;
   report?: Reporter;
+  /**
+   * What the user asked for, when `input` is a private copy of it. `run` deletes
+   * its copy on exit, so messages and suggested commands must never name it.
+   */
+  source?: VerifySource;
 }
 
 // ============================================================================
@@ -163,6 +172,9 @@ export async function checkSignature(
   };
 }
 
+/** Where imboard-ai publishes its signing keys, separately from the registry. */
+const OFFICIAL_KEYS_URL = 'https://github.com/imboard-ai/ai-dossier/blob/main/KEYS.txt';
+
 /** Cap on the identifier suggested below, so a padded `signed_by` cannot fill the terminal. */
 const MAX_SUGGESTED_IDENTIFIER_LENGTH = 64;
 
@@ -205,7 +217,12 @@ function printTrustHint(signature: DossierFrontmatter['signature'], report: Repo
       .replace(/[^a-z0-9._-]/g, '')
       .slice(0, MAX_SUGGESTED_IDENTIFIER_LENGTH) || 'unknown-signer';
 
-  report(`\n   ${colors.cyan}To trust this signer, run:${colors.reset}`);
+  report(
+    `\n   ${colors.cyan}This key comes from the dossier itself, so it does not prove who signed it.${colors.reset}`
+  );
+  report('   Compare it with a key the publisher lists somewhere else.');
+  report(`   imboard-ai lists its keys at ${OFFICIAL_KEYS_URL}`);
+  report(`\n   ${colors.cyan}Only if it matches, trust this signer with:${colors.reset}`);
   report(`   ${colors.bright}ai-dossier keys add "${publicKey}" "${identifier}"${colors.reset}\n`);
 }
 
@@ -215,6 +232,8 @@ function printTrustHint(signature: DossierFrontmatter['signature'], report: Repo
 
 export async function verifyDossier(input: string, options: VerifyOptions): Promise<boolean> {
   const report = options.report ?? console.log;
+  const shown = options.source?.name ?? input;
+  const registry = options.source?.registry ?? false;
   const log = (message: string, color: keyof typeof colors = 'reset') =>
     report(`${colors[color]}${message}${colors.reset}`);
   const error = (message: string) => log(`❌ ${message}`, 'red');
@@ -237,7 +256,7 @@ export async function verifyDossier(input: string, options: VerifyOptions): Prom
       content = await downloadFile(input);
       success('Downloaded successfully');
     } else {
-      info(`Reading: ${input}`);
+      info(`Reading: ${shown}`);
       content = fs.readFileSync(input, 'utf8');
       success('File read successfully');
     }
@@ -273,7 +292,8 @@ export async function verifyDossier(input: string, options: VerifyOptions): Prom
       );
       printGuidance(
         checksumFailureGuidance({
-          input,
+          input: shown,
+          registry,
           expected: integrityResult.expectedHash,
           actual: integrityResult.actualHash,
         })
@@ -300,7 +320,8 @@ export async function verifyDossier(input: string, options: VerifyOptions): Prom
         }
         printGuidance(
           signatureFailureGuidance({
-            input,
+            input: shown,
+            registry,
             error: signatureResult.message.startsWith('Verification error: ')
               ? signatureResult.message.slice('Verification error: '.length)
               : undefined,

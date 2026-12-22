@@ -133,6 +133,23 @@ describe('run command', () => {
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Verification failed'));
   });
 
+  it('names what the user asked for in verification, never the deleted private copy', async () => {
+    mockedFs.existsSync.mockReturnValue(true);
+    mockedFs.readFileSync.mockReturnValue('---dossier\n{"title":"Test"}\n---\nBody');
+    vi.mocked(helpers.runVerification).mockResolvedValue({ passed: false, checks: [] });
+
+    const program = createTestProgram();
+    registerRunCommand(program);
+    await expect(program.parseAsync(['node', 'dossier', 'run', 'test.ds.md'])).rejects.toThrow();
+
+    expect(helpers.runVerification).toHaveBeenLastCalledWith(
+      expect.stringContaining('/tmp/dossier-run-test'),
+      expect.anything(),
+      expect.any(Function),
+      { name: 'test.ds.md', registry: false }
+    );
+  });
+
   it('should show dry run info without executing', async () => {
     mockedFs.existsSync.mockReturnValue(true);
     mockedFs.readFileSync.mockReturnValue('---dossier\n{"title":"Test"}\n---\nBody');

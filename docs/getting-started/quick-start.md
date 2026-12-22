@@ -38,12 +38,13 @@ If the terminal says `Valid signature but key is not in trusted list` and
 that the file matches the signing key. You still need to confirm who owns
 that key and review what the skill asks Codex to do.
 
-1. Confirm the **full public key** against a source you already trust, such as
-   the maintainer you got the skill from or a previously verified key record.
-   The key printed by the CLI comes from the skill. If you cannot confirm the
-   match, stop here or try the [disposable verification exercise](../how-to/verify-signed-skill.md).
+1. Compare the **full public key** the CLI printed with the imboard-ai key in
+   [KEYS.txt](https://github.com/imboard-ai/ai-dossier/blob/main/KEYS.txt).
+   The printed key comes from the skill, so it cannot vouch for itself. KEYS.txt
+   lives in this GitHub repository, separately from the registry that served the
+   skill. If the two keys differ, stop.
 2. If the key matches and you want to trust the signer for future dossiers,
-   replace `CONFIRMED_PUBLIC_KEY` with the value you confirmed and run:
+   replace `CONFIRMED_PUBLIC_KEY` with the value from KEYS.txt and run:
 
    ```bash
    npx @ai-dossier/cli@0.110.0 keys add "CONFIRMED_PUBLIC_KEY" imboard-ai
@@ -52,9 +53,8 @@ that key and review what the skill asks Codex to do.
    This adds the signer to your user trust store (`~/.dossier/trusted-keys.txt`).
 3. Rerun the preview. Look for `All verifications passed` and `Would run: codex`.
    `DRY RUN MODE - No execution` means the preview stopped before launching Codex.
-   If the CLI suggests verifying a `/tmp/dossier-run-...` file and you see
-   `ENOENT`, use the original preview command with the pinned registry reference.
-   The temporary file from the earlier invocation may already be gone.
+   CLI 0.111.0 and older may suggest verifying a `/tmp/dossier-run-...` file that
+   no longer exists (`ENOENT`). Ignore that and rerun the preview command above.
 
 ### 3. Get your first summary
 
@@ -137,7 +137,7 @@ ai-dossier run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code --dry-
 ai-dossier run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
 ```
 
-If verification blocks an unknown signer, stop and [check the key independently](../how-to/verify-signed-skill.md). The demo uses temporary trust. If you independently confirmed this skill's full public key and want to trust that signer for future dossiers, run `ai-dossier keys add "CONFIRMED_PUBLIC_KEY" imboard-ai` in your normal terminal with the confirmed value. Repeat the preview and check the executor in `Would run`. Installation alone can succeed with an unknown signer.
+If verification blocks an unknown signer, stop and compare its key with [KEYS.txt](https://github.com/imboard-ai/ai-dossier/blob/main/KEYS.txt). To practice with temporary trust, use the [verification exercise](../how-to/verify-signed-skill.md). If you confirmed this skill's full public key and want to trust that signer for future dossiers, run `ai-dossier keys add "CONFIRMED_PUBLIC_KEY" imboard-ai` in your normal terminal with the confirmed value. Repeat the preview and check the executor in `Would run`. Installation alone can succeed with an unknown signer.
 
 Only remove `--dry-run` to launch a trusted workflow from a regular terminal. A direct run needs no skill installation.
 
