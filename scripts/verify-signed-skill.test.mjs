@@ -5,7 +5,7 @@ import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'vitest';
 
-test('signed skill walkthrough blocks, allows, then rejects the edit', () => {
+test('signed skill walkthrough blocks, allows, rejects the edit and identifies a missing file', () => {
   const guide = readFileSync(
     new URL('../docs/how-to/verify-signed-skill.md', import.meta.url),
     'utf8'
@@ -17,6 +17,12 @@ test('signed skill walkthrough blocks, allows, then rejects the edit', () => {
     [
       '-c',
       `
+    set -eu
+    outer=$(mktemp -d)
+    trap 'rm -rf -- "$outer"' EXIT
+    export HOME="$outer" TMPDIR="$outer"
+    mkdir "$HOME/.dossier"
+    echo untouched > "$HOME/.dossier/settings"
     curl() {
       case "$2" in
         https://raw.githubusercontent.com/imboard-ai/ai-dossier/7cb945e846d2003182b642841515ac6fa461c08e/examples/test/hello-world.ds.md)
@@ -27,6 +33,9 @@ test('signed skill walkthrough blocks, allows, then rejects the edit', () => {
       esac
     }
     ${script}
+    test "$HOME" = "$outer"
+    test "$(find "$outer" -type f)" = "$outer/.dossier/settings"
+    test "$(cat "$outer/.dossier/settings")" = untouched
   `,
     ],
     {
@@ -44,4 +53,6 @@ test('signed skill walkthrough blocks, allows, then rejects the edit', () => {
   );
   assert.match(result.stdout, /Signature VERIFIED.*Recommendation: ALLOW.*hello.ds.md exit 0/s);
   assert.match(result.stdout, /Checksum INVALID.*edited.ds.md exit 1/s);
+  assert.match(result.stdout + result.stderr, /ENOENT: no such file or directory.*missing.ds.md/s);
+  assert.match(result.stdout, /missing.ds.md exit 1/);
 }, 30000);
