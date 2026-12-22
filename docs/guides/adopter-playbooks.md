@@ -2,6 +2,8 @@
 
 ## Solo Developer (5 minutes)
 
+Prefer a read-only trial first? [Try a Git summary and a documentation review](../how-to/starter-tasks.md) on a disposable repository.
+
 ### Goal
 Get started with dossiers in your personal projects with minimal setup.
 
