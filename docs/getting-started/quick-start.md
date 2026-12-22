@@ -21,15 +21,15 @@ to check against `git log`. Use a regular terminal in that repository.
 Review the [pinned skill source](https://dossier-registry.vercel.app/api/v1/dossiers/imboard-ai/git/today-summary-skill/content?version=1.0.3). It instructs Codex to read Git history and summarize the changes. For the npm path, check that `node --version` reports 22.23.4 or newer. Run this without a global Dossier install.
 
 ```bash
-npx @ai-dossier/cli@0.110.0 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
+npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
 ```
 
 The first `npx` call may ask to download the pinned CLI and can take several
 minutes on a slow connection. If it stalls, press Ctrl+C and retry with
-`npx --loglevel=http @ai-dossier/cli@0.110.0` followed by the same arguments
+`npx --loglevel=http @ai-dossier/cli@0.111.1` followed by the same arguments
 to see npm requests. If npm is unavailable, see the
 [standalone binary](installation.md#standalone-binary-no-nodejs) and use
-`ai-dossier` in place of `npx @ai-dossier/cli@0.110.0`.
+`ai-dossier` in place of `npx @ai-dossier/cli@0.111.1`.
 
 ### 2. Handle the first-time signer prompt
 
@@ -47,14 +47,12 @@ that key and review what the skill asks Codex to do.
    replace `CONFIRMED_PUBLIC_KEY` with the value from KEYS.txt and run:
 
    ```bash
-   npx @ai-dossier/cli@0.110.0 keys add "CONFIRMED_PUBLIC_KEY" imboard-ai
+   npx @ai-dossier/cli@0.111.1 keys add "CONFIRMED_PUBLIC_KEY" imboard-ai
    ```
 
    This adds the signer to your user trust store (`~/.dossier/trusted-keys.txt`).
 3. Rerun the preview. Look for `All verifications passed` and `Would run: codex`.
    `DRY RUN MODE - No execution` means the preview stopped before launching Codex.
-   CLI 0.111.0 and older may suggest verifying a `/tmp/dossier-run-...` file that
-   no longer exists (`ENOENT`). Ignore that and rerun the preview command above.
 
 ### 3. Get your first summary
 
@@ -63,7 +61,7 @@ if needed. Check `codex --version` in the same terminal. After a successful
 preview, launch Codex with the skill:
 
 ```bash
-npx @ai-dossier/cli@0.110.0 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex
+npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex
 ```
 
 Expect a **Today's Work Summary** with the commits it found and a summary of
@@ -126,7 +124,7 @@ npx @ai-dossier/cli verify https://raw.githubusercontent.com/imboard-ai/ai-dossi
 
 ### Agent skills
 
-Try Today's Work Summary in a Git repository. The commands below work with stable `@ai-dossier/cli@0.110.0`. No `@next` install is needed. Install and authenticate your chosen agent separately.
+Try Today's Work Summary in a Git repository. The commands below work with stable `@ai-dossier/cli@0.111.1`. No `@next` install is needed. Install and authenticate your chosen agent separately.
 
 **Preview first.** Review the [skill source](https://dossier-registry.vercel.app/api/v1/dossiers/imboard-ai/git/today-summary-skill/content?version=1.0.3) before installing it. A skill can read your repository. Use the line for your agent to verify the file and preview an explicit executor without launching it.
 
@@ -143,7 +141,7 @@ Only remove `--dry-run` to launch a trusted workflow from a regular terminal. A 
 
 **Install for reuse.** Continue only after a successful preview. Pick one column. Installation writes a user skill. Open a fresh session in your repository and look for the name in the agent's menu before invoking it.
 
-**Before removing**, check for existing skills and local edits. In CLI 0.110.0 the Claude removal command also deletes `~/.config/opencode/skills/today-summary-skill` if present. Skip that command if the directory exists or you need either copy.
+**Before removing**, check for existing skills and local edits. In CLI 0.111.1 the Claude removal command also deletes `~/.config/opencode/skills/today-summary-skill` if present. Skip that command if the directory exists or you need either copy.
 
 | Step | Claude Code | Codex |
 | --- | --- | --- |
