@@ -287,6 +287,7 @@ describe('optional self-service week', () => {
       { ...answer, stage: 'teammate-use' },
       { ...answer, stage: 'skip' },
       { ...answer, count: 0, coverage: 'unknown' },
+      { ...answer, count: null },
       { ...answer, source: 'eligible-deduplicated', unit: 'person' },
     ])
       expect(parse(invalid)).toBeNull();
