@@ -70,12 +70,12 @@ Only the second check should pass. To stop early, press Ctrl+C in Bash.
 )
 ```
 
-| Check | Expected output | Verify exit |
-| --- | --- | --- |
-| Unknown signer | `Valid signature but key is not in trusted list`, `Recommendation: BLOCK` | 1 |
-| Same file after adding the confirmed key | `Signature VERIFIED`, `Recommendation: ALLOW` | 0 |
-| Edited copy | `Checksum INVALID` | 1 |
-| Missing file | `ENOENT: no such file or directory` | 1 |
+## Compare your results
+
+1. **Unknown signer (exit 1).** Look for `Valid signature but key is not in trusted list` and `Recommendation: BLOCK`.
+2. **Same file after adding the confirmed key (exit 0).** Expect `Signature VERIFIED` and `Recommendation: ALLOW`.
+3. **Edited copy (exit 1).** Expect `Checksum INVALID`.
+4. **Missing file (exit 1).** Expect `ENOENT: no such file or directory`.
 
 **Finish here** if all four messages and exit codes match. The block exits
 zero when the codes match, even if a different error caused a failure.
