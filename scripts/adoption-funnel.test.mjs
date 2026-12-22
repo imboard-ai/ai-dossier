@@ -237,6 +237,8 @@ describe('optional self-service week', () => {
   });
 
   it('rejects unsupported signals and leaked fields across the entire week', () => {
+    const start = { ...row, stage: 'start' };
+    expect(parse(start, row).rows).toEqual([start, row]);
     for (const patch of [
       { stage: 'download' },
       { source: 'automation' },
@@ -247,7 +249,7 @@ describe('optional self-service week', () => {
       { coverage: 'bad' },
       { email: 'private' },
     ])
-      expect(parse({ ...row, stage: 'start' }, { ...row, ...patch })).toBeNull();
+      expect(parse(start, { ...row, ...patch })).toBeNull();
   });
 });
 

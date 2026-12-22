@@ -9,6 +9,8 @@ function previousMonday(timestamp) {
   return date.toISOString().slice(0, 10);
 }
 
+const isCount = (value) => value === null || (Number.isSafeInteger(value) && value >= 0);
+
 function parseWeek(input, collectedAt, rowKey, limit = Infinity, warn = () => {}) {
   const reject = (reason) => {
     warn(reason);
@@ -44,9 +46,7 @@ export function verificationWeek(input, collectedAt) {
       !entries.includes(row.entry) ||
       !agents.includes(row.agent) ||
       Object.keys(row).length !== 2 + stages.length ||
-      stages.some(
-        (stage) => row[stage] !== null && (!Number.isSafeInteger(row[stage]) || row[stage] < 0)
-      )
+      stages.some((stage) => !isCount(row[stage]))
     )
       return null;
     return `${row.entry}/${row.agent}`;
@@ -95,7 +95,7 @@ export function selfServiceWeek(input, collectedAt, warn) {
         !['organic', 'facilitated', 'paid'].includes(cohort) ||
         !['exposure', 'start', 'verification', 'useful-task'].includes(stage) ||
         !['complete', 'partial', 'unknown'].includes(coverage) ||
-        !(count === null || (Number.isSafeInteger(count) && count >= 0)) ||
+        !isCount(count) ||
         !(
           (source === 'anonymous' && unit === 'submission') ||
           (source === 'eligible-deduplicated' && unit === 'person')
