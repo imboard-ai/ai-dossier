@@ -427,7 +427,17 @@ export function registerRunCommand(program: Command): void {
           process.exit(0);
         }
 
-        const result = await runVerification(resolvedFile, options, report);
+        // `resolvedFile` is the private copy, which is deleted on exit. Name what the
+        // user asked for instead, pinned to the version that was checked.
+        const fromRegistry = runContext.source === 'registry' || runContext.source === 'cache';
+        const source =
+          fromRegistry && runContext.resolvedVersion
+            ? {
+                name: `${parseNameVersion(file)[0]}@${runContext.resolvedVersion}`,
+                registry: true,
+              }
+            : { name: file, registry: fromRegistry };
+        const result = await runVerification(resolvedFile, options, report, source);
 
         if (!result.passed) {
           report('❌ Verification failed - cannot execute\n');
@@ -512,7 +522,7 @@ export function registerRunCommand(program: Command): void {
 
         if (options.dryRun) {
           console.log('🧪 DRY RUN MODE - No execution\n');
-          console.log(`File: ${resolvedFile}`);
+          console.log(`File: ${source.name}`);
           console.log(`LLM:  ${llmOption}\n`);
 
           let llmCommand: string | null =

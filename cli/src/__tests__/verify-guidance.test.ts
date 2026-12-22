@@ -1,13 +1,15 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { colorEnabled, colors, paint } from '../color';
+import { runVerification } from '../helpers';
 import { verifyDossier } from '../verify-dossier';
 import {
   checksumFailureGuidance,
   needsRiskConfirmation,
+  recheckCommand,
   riskSummaryLines,
   signatureFailureGuidance,
 } from '../verify-guidance';
@@ -27,6 +29,26 @@ describe('checksumFailureGuidance', () => {
   it('suggests re-downloading for URLs', () => {
     const text = checksumFailureGuidance({ input: 'https://x.test/a.ds.md' }).join('\n');
     expect(text).toContain('Download it again');
+  });
+});
+
+describe('registry references', () => {
+  const ref = 'org/skill@1.0.3';
+
+  it('are re-checked with a dry run, because verify takes only files and URLs', () => {
+    expect(recheckCommand({ name: ref, registry: true })).toBe(`ai-dossier run ${ref} --dry-run`);
+    expect(recheckCommand({ name: 'a.ds.md', registry: false })).toBe('ai-dossier verify a.ds.md');
+  });
+
+  it("get a refresh command and no advice to re-sign someone else's dossier", () => {
+    for (const lines of [
+      checksumFailureGuidance({ input: ref, registry: true }),
+      signatureFailureGuidance({ input: ref, registry: true }),
+    ]) {
+      const text = lines.join('\n');
+      expect(text).toContain(`ai-dossier pull --force ${ref}`);
+      expect(text).not.toContain('ai-dossier sign');
+    }
   });
 });
 
@@ -114,5 +136,46 @@ describe('verifyDossier failure output', () => {
     expect(text).toContain('Actual:');
     expect(text).toContain('Possible causes:');
     expect(text).toContain(`ai-dossier checksum ${file} --update`);
+  });
+
+  it('never names the private copy when given the source the user asked for', async () => {
+    const file = join(dir, 'copy.ds.md');
+    const fm = { title: 'T', version: '1.0.0', checksum: { algorithm: 'sha256', hash: 'bad' } };
+    writeFileSync(file, `---dossier\n${JSON.stringify(fm)}\n---\n# T`);
+
+    const source = { name: 'org/skill@1.0.0', registry: true };
+    const result = await runVerification(file, {}, console.log, source);
+
+    expect(result.passed).toBe(false);
+    const text = out.join('\n');
+    expect(text).not.toContain(file);
+    expect(text).toContain('To check it again: ai-dossier run org/skill@1.0.0 --dry-run');
+  });
+
+  it('tells the user to confirm an unknown key before showing how to trust it', async () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const body = '# T\n';
+    const file = join(dir, 'signed.ds.md');
+    const fm = {
+      title: 'T',
+      version: '1.0.0',
+      checksum: { algorithm: 'sha256', hash: createHash('sha256').update(body).digest('hex') },
+      signature: {
+        algorithm: 'ed25519',
+        public_key: publicKey
+          .export({ type: 'spki', format: 'der' })
+          .subarray(-32)
+          .toString('base64'),
+        signature: sign(null, Buffer.from(body), privateKey).toString('base64'),
+        signed_by: 'Someone',
+      },
+    };
+    writeFileSync(file, `---dossier\n${JSON.stringify(fm)}\n---\n${body}`);
+
+    expect(await verifyDossier(file, { verbose: false })).toBe(false);
+    const text = out.join('\n');
+    expect(text).toContain('not in trusted list');
+    expect(text.indexOf('KEYS.txt')).toBeGreaterThan(-1);
+    expect(text.indexOf('KEYS.txt')).toBeLessThan(text.indexOf('ai-dossier keys add'));
   });
 });

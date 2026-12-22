@@ -15,7 +15,7 @@ Dossiers can be cryptographically signed to verify their authenticity. The proje
 
 ## Official Imboard AI Keys
 
-### AWS KMS Key (Primary)
+### AWS KMS Key (Planned)
 
 **Status**: To be generated
 **Algorithm**: ECDSA-SHA256 (P-256 curve)
@@ -25,22 +25,20 @@ Dossiers can be cryptographically signed to verify their authenticity. The proje
 
 The official AWS KMS key will be generated and published here in a future release. This key provides the highest security level with hardware-backed private keys.
 
-### minisign Key (Community Transparency)
+### Ed25519 Key (Current)
 
-**Status**: To be generated
+**Status**: Active. Signs imboard-ai dossiers and skills in the public registry
+**Key ID**: imboard-ai
 **Algorithm**: Ed25519
-**Key Type**: minisign
-**Purpose**: Community-verifiable signatures (dual-signing with KMS)
-**Trust Level**: OFFICIAL
+**Public Key**: `m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=`
 
-This key enables verification without AWS credentials, providing transparency for the community.
-
-**How to use** (when available):
+**How to use**: compare this value, character for character, with the key the CLI
+prints for an imboard-ai dossier. Only if they match and you trust this repository:
 ```bash
-# Add to your trusted keys file
-mkdir -p ~/.dossier
-echo "RWT... imboard-ai-2024" >> ~/.dossier/trusted-keys.txt
+ai-dossier keys add "m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=" imboard-ai
 ```
+
+If they differ, do not add the key and do not run the dossier.
 
 ## Community Keys
 
@@ -149,5 +147,5 @@ When a key is compromised or rotated, it will be listed here:
 
 ---
 
-**Last Updated**: 2025-11-07
+**Last Updated**: 2026-12-22
 **Format Version**: 1.1

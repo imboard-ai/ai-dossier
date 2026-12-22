@@ -4,11 +4,81 @@
 Then [share a skill with Codex](../how-to/share-claude-code-skill-with-codex.md) or explore how teams supervise parallel work.
 [See the 14-issue case study](https://ai-dossier.dev/ai-dlc-case-study/) and [walk through a fleet cycle](https://ai-dossier.dev/ai-dlc/).
 
-Run your first dossier in **under 5 minutes**.
-
 A dossier is an agent skill with a version and a signature (a `.ds.md` file), so everyone installs the same thing and can verify who wrote it and that it wasn't changed. You don't have to teach your AI "what a dossier is"; modern agents already understand skills. You just point them at one.
 
 > Need to install the CLI or MCP server, or configure a registry first? See [Installation & Configuration](installation.md).
+
+---
+
+## Start with Codex
+
+Use Today's Work Summary to turn today's Git commits into a short report in
+Codex. Pick a Git repository with a commit from today so you have something
+to check against `git log`. Use a regular terminal in that repository.
+
+### 1. Preview the skill
+
+Review the [pinned skill source](https://dossier-registry.vercel.app/api/v1/dossiers/imboard-ai/git/today-summary-skill/content?version=1.0.3). It instructs Codex to read Git history and summarize the changes. For the npm path, check that `node --version` reports 22.23.4 or newer. Run this without a global Dossier install.
+
+```bash
+npx @ai-dossier/cli@0.110.0 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
+```
+
+The first `npx` call may ask to download the pinned CLI and can take several
+minutes on a slow connection. If it stalls, press Ctrl+C and retry with
+`npx --loglevel=http @ai-dossier/cli@0.110.0` followed by the same arguments
+to see npm requests. If npm is unavailable, see the
+[standalone binary](installation.md#standalone-binary-no-nodejs) and use
+`ai-dossier` in place of `npx @ai-dossier/cli@0.110.0`.
+
+### 2. Handle the first-time signer prompt
+
+If the terminal says `Valid signature but key is not in trusted list` and
+`Recommendation: BLOCK`, stop at the preview. A valid signature confirms
+that the file matches the signing key. You still need to confirm who owns
+that key and review what the skill asks Codex to do.
+
+1. Compare the **full public key** the CLI printed with the imboard-ai key in
+   [KEYS.txt](https://github.com/imboard-ai/ai-dossier/blob/main/KEYS.txt).
+   The printed key comes from the skill, so it cannot vouch for itself. KEYS.txt
+   lives in this GitHub repository, separately from the registry that served the
+   skill. If the two keys differ, stop.
+2. If the key matches and you want to trust the signer for future dossiers,
+   replace `CONFIRMED_PUBLIC_KEY` with the value from KEYS.txt and run:
+
+   ```bash
+   npx @ai-dossier/cli@0.110.0 keys add "CONFIRMED_PUBLIC_KEY" imboard-ai
+   ```
+
+   This adds the signer to your user trust store (`~/.dossier/trusted-keys.txt`).
+3. Rerun the preview. Look for `All verifications passed` and `Would run: codex`.
+   `DRY RUN MODE - No execution` means the preview stopped before launching Codex.
+   CLI 0.111.0 and older may suggest verifying a `/tmp/dossier-run-...` file that
+   no longer exists (`ENOENT`). Ignore that and rerun the preview command above.
+
+### 3. Get your first summary
+
+Install and sign in to the [Codex CLI](https://developers.openai.com/codex/cli/)
+if needed. Check `codex --version` in the same terminal. After a successful
+preview, launch Codex with the skill:
+
+```bash
+npx @ai-dossier/cli@0.110.0 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex
+```
+
+Expect a **Today's Work Summary** with the commits it found and a summary of
+the changes. Compare the result with `git log --since=midnight --oneline --all`.
+
+To reuse the skill from inside Codex, [install the Dossier CLI](installation.md#install-the-cli) so
+`ai-dossier` is on your PATH, then run the following in your terminal:
+
+```bash
+ai-dossier install-skill imboard-ai/git/today-summary-skill@1.0.3 --for codex
+```
+
+Open a fresh Codex session in the repository, type `$today-summary-skill`,
+select the matching skill, and submit it. See [Codex skill management](../how-to/codex-skills.md)
+for removal and updates.
 
 ---
 
@@ -67,7 +137,7 @@ ai-dossier run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code --dry-
 ai-dossier run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
 ```
 
-If verification blocks an unknown signer, stop and [check the key independently](../how-to/verify-signed-skill.md). The demo uses temporary trust. If you independently confirmed this skill's full public key and want to trust that signer for future dossiers, run `ai-dossier keys add "CONFIRMED_PUBLIC_KEY" imboard-ai` in your normal terminal with the confirmed value. Repeat the preview and check the executor in `Would run`. Installation alone can succeed with an unknown signer.
+If verification blocks an unknown signer, stop and compare its key with [KEYS.txt](https://github.com/imboard-ai/ai-dossier/blob/main/KEYS.txt). To practice with temporary trust, use the [verification exercise](../how-to/verify-signed-skill.md). If you confirmed this skill's full public key and want to trust that signer for future dossiers, run `ai-dossier keys add "CONFIRMED_PUBLIC_KEY" imboard-ai` in your normal terminal with the confirmed value. Repeat the preview and check the executor in `Would run`. Installation alone can succeed with an unknown signer.
 
 Only remove `--dry-run` to launch a trusted workflow from a regular terminal. A direct run needs no skill installation.
 

@@ -7,9 +7,29 @@
  * `keys add`).
  */
 
+/** The dossier a user named, as opposed to the file on disk that was checked. */
+export interface VerifySource {
+  /** Registry reference (`name@version`), file path or URL. */
+  name: string;
+  /** True when `name` is a registry reference. */
+  registry: boolean;
+}
+
+/**
+ * A command that repeats a failed check. `verify` takes only files and URLs, so
+ * a registry reference is checked through a dry run.
+ */
+export function recheckCommand(source: VerifySource): string {
+  return source.registry
+    ? `ai-dossier run ${source.name} --dry-run`
+    : `ai-dossier verify ${source.name}`;
+}
+
 export interface ChecksumFailure {
-  /** File path or URL that was verified. */
+  /** Registry reference, file path or URL that was verified. */
   input: string;
+  /** True when `input` is a registry reference. */
+  registry?: boolean;
   /** Hash declared in frontmatter (undefined when the dossier declares none). */
   expected?: string;
   /** Hash computed from the body. */
@@ -33,6 +53,11 @@ export function checksumFailureGuidance(f: ChecksumFailure): string[] {
   lines.push('  - The content was tampered with in transit or at the source');
   lines.push('');
   lines.push('Fix:');
+  if (f.registry) {
+    lines.push(`  - Refresh the copy: ai-dossier pull --force ${f.input}`);
+    lines.push('  - If it still fails, do not run it. Tell the publisher.');
+    return lines;
+  }
   if (isUrl(f.input)) {
     lines.push(`  - Download it again: ai-dossier verify ${f.input}`);
   } else {
@@ -49,6 +74,8 @@ export function checksumFailureGuidance(f: ChecksumFailure): string[] {
 
 export interface SignatureFailure {
   input: string;
+  /** True when `input` is a registry reference. */
+  registry?: boolean;
   /** Underlying error from verification, when there is one. */
   error?: string;
 }
@@ -65,6 +92,11 @@ export function signatureFailureGuidance(f: SignatureFailure): string[] {
   lines.push('  - The content was tampered with in transit or at the source');
   lines.push('');
   lines.push('Fix:');
+  if (f.registry) {
+    lines.push(`  - Refresh the copy: ai-dossier pull --force ${f.input}`);
+    lines.push('  - If it still fails, do not run it. Tell the publisher.');
+    return lines;
+  }
   if (isUrl(f.input)) {
     lines.push(`  - Download it again: ai-dossier verify ${f.input}`);
   } else {

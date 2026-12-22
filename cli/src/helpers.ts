@@ -24,6 +24,7 @@ import {
 
 import { convertGitHubBlobToRaw } from './github-url';
 import { verifyDossier as verifyDossierModule } from './verify-dossier';
+import { recheckCommand, type VerifySource } from './verify-guidance';
 
 // ============================================================================
 // Path constants
@@ -562,7 +563,8 @@ export interface AgentExitError {
 export async function runVerification(
   file: string,
   options: VerificationOptions,
-  report = console.log
+  report = console.log,
+  source: VerifySource = { name: file, registry: false }
 ): Promise<VerificationResult> {
   const results: VerificationResult = { passed: true, stages: [] };
 
@@ -571,13 +573,13 @@ export async function runVerification(
   // Stage 1: Integrity Check (checksum + signature)
   if (!options.skipChecksum && !options.skipAllChecks) {
     report('📊 Stage 1: Integrity Check (checksum + signature)');
-    const passed = await verifyDossierModule(file, { verbose: false, report });
+    const passed = await verifyDossierModule(file, { verbose: false, report, source });
     if (passed) {
       report('   ✅ PASSED: Checksum and signature valid\n');
       results.stages.push({ stage: 1, name: 'Integrity', passed: true });
     } else {
       report('   ❌ FAILED: Verification failed');
-      report(`   Run "ai-dossier verify ${file}" for details\n`);
+      report(`   To check it again: ${recheckCommand(source)}\n`);
       results.passed = false;
       results.stages.push({ stage: 1, name: 'Integrity', passed: false });
       return results;
