@@ -52,3 +52,40 @@ entry even after a redirect. The ai-dossier.dev walkthrough has no demo copy but
 record copies as null there. On other renderers, count observed demo copy clicks. Installer and registry command clicks do not count.
 The start is still the participant beginning the demo block. Recheck these
 paths on the built site and production after navigation changes.
+
+## Optional self-service evidence
+
+For the same reporting window, the workflow accepts a separate
+`SELF_SERVICE_WEEK` Actions secret. Leave it unset to preserve the original
+ledger. This synthetic input shows five anonymous successes and an unmeasured
+outcome.
+
+```json
+{"week":"2026-12-14","rows":[
+  {"route":"guide","cohort":"organic","source":"anonymous","unit":"submission","stage":"verification","count":5,"coverage":"partial"},
+  {"route":"guide","cohort":"organic","source":"anonymous","unit":"submission","stage":"useful-task","count":null,"coverage":"unknown"}
+]}
+```
+
+- Use the route names above. Separate organic, facilitated and paid cohorts.
+  Assign each observation once. Exclude sessions already in the guided tally.
+- Use `exposure` for seeing the entry, `start` for beginning the demo,
+  `verification` for reporting successful verification and `useful-task` for
+  reporting completion of a real task. Downloads, including automated ones,
+  establish none of these. Never infer one stage from another.
+- Anonymous submissions can repeat. Five successes could come from one
+  person and cannot meet a five-person goal. Use source
+  `eligible-deduplicated` with unit `person` only when the evidence provider
+  explicitly attests both eligibility and deduplication for the reported
+  scope. The ledger cannot verify that assertion. Never sum across rows or
+  weeks to establish distinct people. Require one attestation covering the
+  goal's entire scope and qualifying outcome.
+- Coverage describes observation of that stage in the stated group. Use
+  `complete` for all, `partial` for a subset and `unknown` when unclear.
+  Omit declined responses. Use null when unmeasured, including when everyone
+  declines, and zero only for an observed zero. Counts are nonnegative safe
+  integers. Do not compute conversion rates from opt-in data.
+
+Supply 1–100 rows with one row per route, cohort, source and stage. Stale
+weeks, duplicate keys across rows, unexpected fields or invalid values make
+the entire section unavailable. Only validated aggregates become public.

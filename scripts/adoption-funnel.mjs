@@ -1,5 +1,10 @@
 #!/usr/bin/env node
-import { verificationTable, verificationWeek } from './verification-week.mjs';
+import {
+  selfServiceTable,
+  selfServiceWeek,
+  verificationTable,
+  verificationWeek,
+} from './verification-week.mjs';
 // Public adoption signals are intentionally kept in issue comments (#985), not a repo ledger.
 
 import { pathToFileURL } from 'node:url';
@@ -176,7 +181,7 @@ export function renderLedger(current, previous) {
     }).join('<br>');
     return `| ${keyword} | ${values} |`;
   }).join('\n');
-  return `## Weekly adoption funnel ledger\n\nCollected: ${current.collected_at}\n\n### Npm\n| Package | Weekly downloads (WoW) | Daily downloads | Published versions |\n| --- | ---: | ---: | ---: |\n${rows}\n\n### Npm search ranks\n| Keyword | Rank (1 is highest) |\n| --- | --- |\n${ranks}\n\n### GitHub\n| Signal | Value |\n| --- | ---: |\n| Stars | ${current.github.stars ?? 'unavailable'} |\n| Unique clones (rolling 14 days) | ${current.github.unique_clones_14d ?? 'unavailable'} |\n| Unique views (rolling 14 days) | ${current.github.unique_views_14d ?? 'unavailable'} |\n| Release asset downloads (all releases) | ${current.github.release_asset_downloads ?? 'unavailable'} |\n\n### Divergence\n${signal.flagged ? '**FLAGGED:**' : 'Not flagged:'} ${signal.reason}\n\n${verificationTable(current.verification, previous?.verification)}\n\nOut of scope: registry accounts/pulls (#986) and website traffic (#987).\n\n<!-- ${MARKER} ${JSON.stringify(current)} -->`;
+  return `## Weekly adoption funnel ledger\n\nCollected: ${current.collected_at}\n\n### Npm\n| Package | Weekly downloads (WoW) | Daily downloads | Published versions |\n| --- | ---: | ---: | ---: |\n${rows}\n\n### Npm search ranks\n| Keyword | Rank (1 is highest) |\n| --- | --- |\n${ranks}\n\n### GitHub\n| Signal | Value |\n| --- | ---: |\n| Stars | ${current.github.stars ?? 'unavailable'} |\n| Unique clones (rolling 14 days) | ${current.github.unique_clones_14d ?? 'unavailable'} |\n| Unique views (rolling 14 days) | ${current.github.unique_views_14d ?? 'unavailable'} |\n| Release asset downloads (all releases) | ${current.github.release_asset_downloads ?? 'unavailable'} |\n\n### Divergence\n${signal.flagged ? '**FLAGGED:**' : 'Not flagged:'} ${signal.reason}\n\n${verificationTable(current.verification, previous?.verification)}${selfServiceTable(current.self_service)}\n\nOut of scope: registry accounts/pulls (#986) and website traffic (#987).\n\n<!-- ${MARKER} ${JSON.stringify(current)} -->`;
 }
 
 export async function latestLedger({ repo, issue, fetchImpl = fetch, token }) {
@@ -196,12 +201,23 @@ export async function latestLedger({ repo, issue, fetchImpl = fetch, token }) {
   }
 }
 
-export async function run({ repo, issue, verificationInput, fetchImpl = fetch, token }) {
+export async function run({
+  repo,
+  issue,
+  verificationInput,
+  selfServiceInput,
+  fetchImpl = fetch,
+  token,
+}) {
   const [current, previous] = await Promise.all([
     collectMetrics({ repo, fetchImpl, token }),
     latestLedger({ repo, issue, fetchImpl, token }),
   ]);
   current.verification = verificationWeek(verificationInput, current.collected_at);
+  const selfService = selfServiceWeek(selfServiceInput, current.collected_at, (reason) =>
+    console.warn(`SELF_SERVICE_WEEK unavailable: ${reason}`)
+  );
+  if (selfService !== undefined) current.self_service = selfService;
   const body = renderLedger(current, previous);
   const response = await fetchImpl(
     `https://api.github.com/repos/${repo}/issues/${issue}/comments`,
@@ -226,7 +242,11 @@ if (invokedDirectly) {
   const token = process.env.GITHUB_TOKEN;
   const issue = Number(process.env.ADOPTION_FUNNEL_ISSUE ?? '985');
   if (!repo || !token) throw new Error('GITHUB_REPOSITORY and GITHUB_TOKEN are required');
-  run({ repo, issue, token, verificationInput: process.env.VERIFICATION_WEEK }).then(
-    ({ current }) => console.log(`Posted adoption ledger at ${current.collected_at}`)
-  );
+  run({
+    repo,
+    issue,
+    token,
+    selfServiceInput: process.env.SELF_SERVICE_WEEK,
+    verificationInput: process.env.VERIFICATION_WEEK,
+  }).then(({ current }) => console.log(`Posted adoption ledger at ${current.collected_at}`));
 }

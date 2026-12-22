@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   collectMetrics,
@@ -10,7 +10,7 @@ import {
   renderLedger,
   run,
 } from './adoption-funnel.mjs';
-import { verificationTable, verificationWeek } from './verification-week.mjs';
+import { selfServiceWeek, verificationTable, verificationWeek } from './verification-week.mjs';
 
 const current = {
   collected_at: '2026-10-01T00:00:00.000Z',
@@ -151,16 +151,22 @@ describe('guided verification', () => {
   });
 });
 
-it('never posts raw input even when providers are offline', async () => {
-  let posted;
-  const fetchImpl = async (url, options) => {
+function offlineFetch(onPost) {
+  return async (url, options) => {
     if (options.method === 'POST') {
-      posted = JSON.parse(options.body).body;
+      onPost(JSON.parse(options.body).body);
       return { ok: true };
     }
     if (url.includes('/comments?')) return { ok: true, json: async () => [] };
     throw new Error('offline');
   };
+}
+
+it('never posts raw input even when providers are offline', async () => {
+  let posted;
+  const fetchImpl = offlineFetch((body) => {
+    posted = body;
+  });
   await run({ repo: 'org/project', issue: 985, fetchImpl, verificationInput: 'secret' });
   expect(posted).not.toContain('secret');
   expect(parseLedgerComment(posted).verification).toBeNull();
@@ -179,4 +185,126 @@ it('takes the newest Actions ledger across chronological pages despite forged ma
   });
   const result = await latestLedger({ repo: 'org/project', issue: 985, fetchImpl });
   expect(result.github.stars).toBe(3);
+});
+
+describe('optional self-service week', () => {
+  const row = {
+    route: 'guide',
+    cohort: 'organic',
+    source: 'anonymous',
+    unit: 'submission',
+    stage: 'verification',
+    count: 5,
+    coverage: 'partial',
+  };
+  const parse = (...rows) =>
+    selfServiceWeek(JSON.stringify({ week: '2026-09-21', rows }), current.collected_at);
+
+  it('keeps absent input out of historical ledgers and rejects stale or malformed input', () => {
+    const absent = selfServiceWeek('', current.collected_at);
+    expect(renderLedger({ ...current, self_service: absent }, null)).toBe(
+      renderLedger(current, null)
+    );
+    for (const input of [
+      'bad',
+      JSON.stringify({ rows: [row] }),
+      JSON.stringify({ week: '2026-09-14', rows: [row] }),
+    ])
+      expect(selfServiceWeek(input, current.collected_at)).toBeNull();
+    expect(parse()).toBeNull();
+    expect(parse(row, { ...row, coverage: 'complete' })).toBeNull();
+  });
+
+  it('keeps five anonymous successes including repeats separate from eligible people', () => {
+    const data = parse(row);
+    const body = renderLedger({ ...current, self_service: data }, null);
+    expect(parseLedgerComment(body).self_service.rows).toEqual([row]);
+    expect(body).toContain('anonymous | submission | verification | 5');
+    expect(body).not.toContain('| person |');
+  });
+
+  it('separates cohorts, declined responses and measured zero', () => {
+    const data = parse(
+      row,
+      { ...row, cohort: 'facilitated', count: null },
+      { ...row, cohort: 'paid', count: 0 },
+      { ...row, source: 'eligible-deduplicated', unit: 'person', stage: 'useful-task', count: 1 }
+    );
+    const body = renderLedger({ ...current, self_service: data }, null);
+    expect(body).toContain('facilitated | anonymous | submission | verification | unknown');
+    expect(body).toContain('paid | anonymous | submission | verification | 0');
+    expect(body).toContain('eligible-deduplicated | person | useful-task | 1');
+  });
+
+  it('rejects unsupported signals and leaked fields across the entire week', () => {
+    const start = { ...row, stage: 'start' };
+    expect(parse(start, row).rows).toEqual([start, row]);
+    for (const patch of [
+      { stage: 'download' },
+      { source: 'automation' },
+      { unit: 'person' },
+      { source: 'eligible-deduplicated' },
+      { count: -1 },
+      { count: 1.2 },
+      { coverage: 'bad' },
+      { email: 'private' },
+    ])
+      expect(parse(start, { ...row, ...patch })).toBeNull();
+  });
+});
+
+it('posts only validated self-service rows with the existing guided ledger offline', async () => {
+  let posted;
+  const fetchImpl = offlineFetch((body) => {
+    posted = body;
+  });
+  const week = '2026-09-21';
+  const guided = {
+    week,
+    rows: [{ entry: 'guide', agent: 'none', visits: 2, starts: 1, copies: null, confirmed: 1 }],
+  };
+  const data = {
+    week,
+    rows: [
+      {
+        route: 'registry',
+        cohort: 'organic',
+        source: 'anonymous',
+        unit: 'submission',
+        stage: 'exposure',
+        count: 3,
+        coverage: 'partial',
+      },
+    ],
+  };
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date(current.collected_at));
+    const execute = (selfServiceInput) =>
+      run({
+        repo: 'org/project',
+        issue: 985,
+        fetchImpl,
+        verificationInput: JSON.stringify(guided),
+        selfServiceInput,
+      });
+    const old = await execute();
+    expect((await execute('')).body).toBe(old.body);
+    expect(parseLedgerComment(old.body)).not.toHaveProperty('self_service');
+    const invalid = await execute('private');
+    expect(warning.mock.calls).toEqual([['SELF_SERVICE_WEEK unavailable: invalid JSON']]);
+    expect(invalid.body).not.toContain('private');
+    expect(parseLedgerComment(invalid.body).self_service).toBeNull();
+    const result = await execute(JSON.stringify(data));
+    expect(posted).toBe(result.body);
+    expect(parseLedgerComment(posted)).toEqual({
+      ...old.current,
+      verification: guided,
+      self_service: data,
+    });
+  } finally {
+    warning.mockRestore();
+    vi.useRealTimers();
+  }
 });

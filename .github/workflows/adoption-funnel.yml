@@ -22,4 +22,5 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           ADOPTION_FUNNEL_ISSUE: '985'
           VERIFICATION_WEEK: ${{ secrets.VERIFICATION_WEEK }}
+          SELF_SERVICE_WEEK: ${{ secrets.SELF_SERVICE_WEEK }}
         run: node scripts/adoption-funnel.mjs
