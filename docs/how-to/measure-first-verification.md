@@ -89,3 +89,54 @@ outcome.
 Supply 1–100 rows with one row per route, cohort, source and stage. Stale
 weeks, duplicate keys across rows, unexpected fields or invalid values make
 the entire section unavailable. Only validated aggregates become public.
+
+### Optional follow-up after first success
+
+Use this question only in an authorized follow-up. For example, compare the
+first-task window **14–20 December 2026 UTC** with the following Monday
+through Sunday, **21–27 December 2026 UTC**.
+
+> After your first successful task, what did you do during 21–27 December?
+> Choose either or both of the first two answers, or choose neither or skip.
+>
+> - I completed a different task.
+> - I tried to share a skill pinned to an exact version with a teammate.
+> - Neither.
+> - Skip.
+
+Use the same self-service rows with week `2026-12-21`. Keep follow-up
+separate from first success. Count each selected answer once per submission
+as `anonymous` / `submission` with stage `different-task`, `share-attempt`
+or `neither`. Skip contributes nothing. A repeated submission can count again.
+Even a [shared pin](share-claude-code-skill-with-codex.md) says nothing
+about whether the teammate used it.
+
+Use `observed` / `session` only with independent evidence. For
+`different-task`, require evidence of a first task and a distinct successful
+second task in the trial, such as a passing summary followed by a passing
+documentation review under the [starter rubric](starter-tasks.md). A rerun
+doesn't qualify. For `teammate-use`, require an observed teammate completing
+the task with the shared pin. Score each stage once per session. Never
+promote a sender's answer to an observation.
+
+Synthetic follow-up for the run on 28 December:
+
+```json
+{"week":"2026-12-21","rows":[
+  {"route":"guide","cohort":"organic","source":"anonymous","unit":"submission","stage":"share-attempt","count":5,"coverage":"partial"},
+  {"route":"guide","cohort":"organic","source":"observed","unit":"session","stage":"teammate-use","count":null,"coverage":"unknown"},
+  {"route":"guide","cohort":"paid","source":"observed","unit":"session","stage":"different-task","count":0,"coverage":"complete"}
+]}
+```
+
+Compare like routes and cohorts, stating coverage for each stage and week.
+Use complete or partial coverage for measured counts, including observed zero.
+For follow-up, pair unknown coverage with null. Missing rows, missed weeks
+and all-skipped responses also mean unknown. Keep paid and organic results
+apart. Do not join sessions by device or any identifier, or compute retention
+from weekly totals. Five answers could be one developer repeating a submission.
+Returning developers remain unknown.
+
+In this example, inspect the paid second-task instructions for friction.
+The organic sharing answers warrant checking teammate outcomes before
+claiming adoption. Neither signal establishes a return rate.

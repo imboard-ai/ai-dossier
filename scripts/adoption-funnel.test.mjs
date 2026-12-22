@@ -236,6 +236,64 @@ describe('optional self-service week', () => {
     expect(body).toContain('eligible-deduplicated | person | useful-task | 1');
   });
 
+  it('keeps repeated follow-up answers in each week as submissions, never returning people', () => {
+    const answer = { ...row, stage: 'different-task' };
+    const priorCollectedAt = '2026-09-24T00:00:00.000Z';
+    const prior = selfServiceWeek(
+      JSON.stringify({ week: '2026-09-14', rows: [answer] }),
+      priorCollectedAt
+    );
+    expect(prior.rows).toEqual([answer]);
+    const data = parse(
+      row,
+      answer,
+      { ...row, stage: 'share-attempt', count: 1 },
+      { ...row, stage: 'neither', count: 2 }
+    );
+    const body = renderLedger(
+      { ...current, self_service: data },
+      { ...current, collected_at: priorCollectedAt, self_service: prior }
+    );
+    expect(parseLedgerComment(body).self_service.rows).toEqual(data.rows);
+    expect(body).toContain('anonymous | submission | different-task | 5 | partial');
+    expect(body).toContain('anonymous | submission | share-attempt | 1');
+    expect(body).toContain('Returning developers: unknown');
+    expect(body).not.toContain('| person |');
+    expect(body).not.toContain('teammate-use');
+  });
+
+  it('keeps missing follow-up unknown and observed zero separate by cohort', () => {
+    const task = { ...row, source: 'observed', unit: 'session', stage: 'different-task' };
+    const data = parse(
+      { ...task, count: null, coverage: 'unknown' },
+      { ...task, cohort: 'paid', count: 0, coverage: 'complete' },
+      { ...task, stage: 'teammate-use', count: 1 },
+      { ...row, stage: 'different-task' }
+    );
+    const body = renderLedger({ ...current, self_service: data }, null);
+    expect(body).toContain('organic | observed | session | different-task | unknown | unknown');
+    expect(body).toContain('paid | observed | session | different-task | 0 | complete');
+    expect(body).toContain('organic | observed | session | teammate-use | 1');
+    expect(body).toContain('organic | anonymous | submission | different-task | 5');
+    expect(parse(row).rows).toEqual([row]);
+  });
+
+  it('rejects invalid follow-up evidence and unmeasured zero', () => {
+    const answer = { ...row, stage: 'share-attempt' };
+    const observed = { ...answer, source: 'observed', unit: 'session' };
+    for (const invalid of [
+      observed,
+      { ...observed, stage: 'verification' },
+      { ...answer, stage: 'teammate-use' },
+      { ...answer, stage: 'skip' },
+      { ...answer, count: 0, coverage: 'unknown' },
+      { ...answer, count: null },
+      { ...answer, source: 'eligible-deduplicated', unit: 'person' },
+    ])
+      expect(parse(invalid)).toBeNull();
+    expect(parse(answer, answer)).toBeNull();
+  });
+
   it('rejects unsupported signals and leaked fields across the entire week', () => {
     const start = { ...row, stage: 'start' };
     expect(parse(start, row).rows).toEqual([start, row]);
