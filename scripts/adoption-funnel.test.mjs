@@ -238,9 +238,10 @@ describe('optional self-service week', () => {
 
   it('keeps repeated follow-up answers in each week as submissions, never returning people', () => {
     const answer = { ...row, stage: 'different-task' };
+    const priorCollectedAt = '2026-09-24T00:00:00.000Z';
     const prior = selfServiceWeek(
       JSON.stringify({ week: '2026-09-14', rows: [answer] }),
-      '2026-09-21'
+      priorCollectedAt
     );
     expect(prior.rows).toEqual([answer]);
     const data = parse(
@@ -251,7 +252,7 @@ describe('optional self-service week', () => {
     );
     const body = renderLedger(
       { ...current, self_service: data },
-      { ...current, self_service: prior }
+      { ...current, collected_at: priorCollectedAt, self_service: prior }
     );
     expect(parseLedgerComment(body).self_service.rows).toEqual(data.rows);
     expect(body).toContain('anonymous | submission | different-task | 5 | partial');
