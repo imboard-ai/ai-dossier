@@ -52,6 +52,9 @@ that key and review what the skill asks Codex to do.
    This adds the signer to your user trust store (`~/.dossier/trusted-keys.txt`).
 3. Rerun the preview. Look for `All verifications passed` and `Would run: codex`.
    `DRY RUN MODE - No execution` means the preview stopped before launching Codex.
+   If the CLI suggests verifying a `/tmp/dossier-run-...` file and you see
+   `ENOENT`, use the original preview command with the pinned registry reference.
+   The temporary file from the earlier invocation may already be gone.
 
 ### 3. Get your first summary
 
