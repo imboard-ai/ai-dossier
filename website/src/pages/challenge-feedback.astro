@@ -1,0 +1,44 @@
+---
+import Base from '../layouts/Base.astro';
+import { choices } from '../lib/challenge-feedback.mjs';
+---
+<Base title="Challenge feedback preview" noindex>
+  <h1>How far did you get?</h1>
+  <p>Optional preview. Choose one result from the signed skill challenge or the daily summary.
+    Your choice stays on this page. Collection is off.</p>
+  <fieldset id="outcomes">
+    <legend>Challenge outcome</legend>
+    {Array.from(choices, ([value, label]) => (
+      <label><input type="radio" name="outcome" value={value}
+        checked={value === 'skip'} autocomplete="off" />{label}</label>
+    ))}
+  </fieldset>
+  <button id="preview" type="button" class="btn" disabled>Preview choice</button>
+  <p role="status" id="result"></p>
+  <noscript>Preview needs JavaScript. You can skip it.</noscript>
+  <p><a href="/docs/how-to/verify-signed-skill/">Return to the challenge</a>
+    or <a href="/docs/how-to/starter-tasks/">try a starter task</a> without feedback.</p>
+</Base>
+
+<script>
+  import { previewOutcome } from '../lib/challenge-feedback.mjs';
+  const button = document.querySelector<HTMLButtonElement>('#preview')!;
+  const result = document.querySelector('#result')!;
+  document.querySelector('#outcomes')!.addEventListener('change', () => {
+    result.textContent = '';
+  });
+  button.disabled = false;
+  button.addEventListener('click', async () => {
+    const choice = document.querySelector<HTMLInputElement>('input[name="outcome"]:checked');
+    result.textContent = await previewOutcome(choice?.value);
+  });
+</script>
+
+<style>
+  fieldset { margin: 1.5rem 0; border: 1px solid var(--line-strong); border-radius: .75rem; }
+  legend { font-weight: 600; padding: 0 .4rem; }
+  label { display: flex; align-items: baseline; gap: .6rem; padding: .5rem; cursor: pointer; }
+  input { accent-color: var(--accent); }
+  #preview:disabled { display: none; }
+  #result { color: var(--accent); }
+</style>

@@ -17,9 +17,12 @@ export default defineConfig({
   // Alias: /brand is where people look for logos; the page lives at /logo-showcase.
   redirects: { '/brand': '/logo-showcase/' },
   integrations: [
-    // Internal working notes stay reachable but out of the sitemap.
+    // Keep internal notes and the noindex feedback preview out of search.
     sitemap({
-      filter: (page) => !isInternalDocUrl(new URL(page).pathname),
+      filter: (page) => {
+        const { pathname } = new URL(page);
+        return pathname !== '/challenge-feedback/' && !isInternalDocUrl(pathname);
+      },
       // lastmod from the git history of the markdown behind each docs page; other pages omit it
       // rather than claim every deploy changed them.
       serialize(item) {

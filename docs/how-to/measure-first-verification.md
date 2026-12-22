@@ -140,3 +140,23 @@ Returning developers remain unknown.
 In this example, inspect the paid second-task instructions for friction.
 The organic sharing answers warrant checking teammate outcomes before
 claiming adoption. Neither signal establishes a return rate.
+
+## Challenge feedback preview
+
+Collection is off. The page shows one fixed choice in memory. It writes no
+cookies, identifiers or browser storage and makes no feedback request.
+Close the page to discard the preview. The host may log page and asset
+requests, including IP address, user agent, referrer and time. Log access
+and retention are unverified, so we make no anonymity claim.
+
+Only offline tests connect the adapter to synthetic counters. They keep
+stuck stages in memory to show where a guide might need work. Only separate
+verification and useful-task counts enter the synthetic guide aggregate.
+The ledger's anonymous submission category permits repeats. No identities,
+text, repository names or logs enter the report. Nothing uploads to Actions.
+
+Before connecting any receiver, get owner approval and review its request
+logs, access, retention and deletion policy, including the host's. Publish
+these details, the destination, exact fields and public aggregate lifetime
+before asking for explicit consent to send. Keep skip as the default. Do
+not reuse preview choices or count guided answers again.
