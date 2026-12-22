@@ -43,6 +43,7 @@ import {
 import { groupBacklog } from '../batch-group';
 import {
   asString,
+  checkoutRepo,
   exec,
   fail,
   type GhComment,
@@ -463,6 +464,7 @@ type PreviewOptions =
 
 function runPreview(opts: PreviewOptions): void {
   const grouping = opts.command === 'group';
+  if (grouping && !opts.repo && process.env.GH_REPO) opts.repo = process.env.GH_REPO;
   if (opts.repo) requireRepoSlug(opts.repo);
   if (!SAFE_REF_RE.test(opts.base))
     fail([`--base must be a valid git ref name, got '${opts.base}'.`]);
@@ -494,7 +496,7 @@ function runPreview(opts: PreviewOptions): void {
   if (minMembers > maxMembers) fail(['--min-members may not exceed --max-members.']);
 
   const warnings: string[] = [];
-  const project = resolveProject(opts);
+  const project = grouping ? (opts.project ?? resolveProjectSlug(schedExec)) : resolveProject(opts);
   const sched = readSched(project, warnings, grouping);
   const maxFullReview =
     opts.maxFullReview !== undefined
@@ -534,11 +536,14 @@ function runPreview(opts: PreviewOptions): void {
     if (grouping && deps && deps !== 'none' && KEY_VALUE_RULES.deps.test(deps))
       for (const id of deps.split(',')) {
         const n = Number(id);
-        if (n === input.issue) input.classifierSelfDependency = true;
+
         refs.add(n);
       }
     for (const dep of refs) {
-      if (dep === input.issue) continue;
+      if (dep === input.issue) {
+        if (grouping) input.selfDependency = true;
+        continue;
+      }
       if (pickSet.has(dep)) {
         onPicks.push(dep);
         continue;
@@ -638,7 +643,7 @@ function runPreview(opts: PreviewOptions): void {
 
   if (grouping) {
     const refusal = sched.config
-      ? previewBatchRefusal(sched.config, opts.repo, warnings)
+      ? previewBatchRefusal(sched.config, opts.repo ?? checkoutRepo() ?? undefined, warnings)
       : 'scheduler-config-unavailable';
     const groups = groupBacklog(inputs, assessed, sched.state, maxFullReview, opts.base, refusal);
     console.log(

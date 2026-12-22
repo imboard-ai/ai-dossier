@@ -403,10 +403,16 @@ function apiRepo(repo?: string): ApiTarget | null {
       : { host: [], path: repo };
   }
   if (cwdTarget !== undefined) return cwdTarget;
+  const slug = checkoutRepo();
+  cwdTarget = slug ? apiRepo(slug) : null;
+  return cwdTarget;
+}
+
+/** Host-qualified repository selected by gh, including any environment override. */
+export function checkoutRepo(): string | null {
   const res = exec('gh', ['repo', 'view', '--json', 'url', '--jq', '.url']);
   const m = res.ok ? /^https:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+?)\/?$/.exec(res.stdout) : null;
-  cwdTarget = m === null ? null : { host: hostArgs(m[1]), path: `${m[2]}/${m[3]}` };
-  return cwdTarget;
+  return m ? `${m[1]}/${m[2]}/${m[3]}` : null;
 }
 
 /**

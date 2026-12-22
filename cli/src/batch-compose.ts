@@ -91,7 +91,7 @@ export interface ComposeIssueInput {
   /** Trusted latest classify/done fields for backlog grouping only. */
   classification?: Record<string, string>;
   dependencyOverflow?: boolean;
-  classifierSelfDependency?: boolean;
+  selfDependency?: boolean;
   unverifiedApp?: boolean;
   browserReview?: boolean;
   /** Status of the issue's non-terminal sched queue entry, or null when it has none. */

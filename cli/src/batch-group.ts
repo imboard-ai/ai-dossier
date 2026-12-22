@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import {
   type EnqueueInput,
   enqueueEntries,
@@ -31,7 +32,7 @@ function candidate(input: ComposeIssueInput, a: AssessedIssue, base: string) {
   // Isolate urgent reports without letting an author overwrite a maintainer's explicit tier.
   const urgent = tier === 0 || URGENT_TITLE.test(input.title);
   const paths = [
-    ...new Set(issuePaths(input.body, input.predictedFiles).map((p) => p.replace(/^\.\//, ''))),
+    ...new Set(issuePaths(input.body, input.predictedFiles).map((p) => posix.normalize(p))),
   ];
   const signals = new Set<string>();
   for (const path of paths) {
@@ -65,6 +66,7 @@ function candidate(input: ComposeIssueInput, a: AssessedIssue, base: string) {
   const risky = review === 'full' || c?.risk !== 'low';
   const limits: string[] = a.excluded.map((e) => e.code);
   if (urgent) limits.push('urgent');
+  if (input.selfDependency) limits.push('self-dependency');
   if (input.unverifiedApp) limits.push('unverified-app');
   if (input.dependencyOverflow) limits.push('dependency-scan-limit');
   if (!input.predictedFiles?.length) limits.push('missing-plan');
@@ -76,8 +78,7 @@ function candidate(input: ComposeIssueInput, a: AssessedIssue, base: string) {
         (key) => !c[key] || !KEY_VALUE_RULES[key]?.test(c[key])
       ) ||
       !Number.isSafeInteger(diff) ||
-      (risky && !areas.length) ||
-      input.classifierSelfDependency
+      (risky && !areas.length)
     )
       limits.push('invalid-classification');
   }

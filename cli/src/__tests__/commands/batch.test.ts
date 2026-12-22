@@ -63,6 +63,7 @@ function ghIssue(i: FakeIssue): Record<string, unknown> {
 interface FakeRepoFiles {
   files: Record<string, string>;
   dirs: string[];
+  origin?: string;
 }
 
 /**
@@ -73,6 +74,12 @@ function fakeGh(picks: FakeIssue[], backlog: FakeIssue[] = [], remote?: FakeRepo
   const all = new Map([...picks, ...backlog].map((i) => [i.number, i]));
   execHandles((file, args) => {
     if (file === 'git' && args[0] === 'rev-parse') return `${checkout}\n`;
+    if (file === 'git' && args[0] === 'remote')
+      return remote?.origin ?? 'https://github.com/Acme/Widgets.git';
+    if (file === 'gh' && args[0] === 'repo')
+      return args[3] === 'url'
+        ? 'https://github.com/Acme/Widgets'
+        : JSON.stringify({ owner: { login: 'Acme' }, name: 'Widgets' });
     if (file !== 'gh') throw new Error(`unexpected exec: ${file} ${args.join(' ')}`);
     if (args[0] === 'issue' && args[1] === 'view') {
       const issue = all.get(Number(args[2]));
@@ -770,7 +777,7 @@ describe('batch group', () => {
   });
   it('rejects a normalized self dependency', async () => {
     const r = await group([member(1, 'api', 'light', 'low', { deps: '01' }), member(2)]);
-    expect(r.groups[0].limits).toContain('invalid-classification');
+    expect(r.groups[0].limits).toContain('self-dependency');
   });
   it('refuses to certify a remote batch without a matching checkout', async () => {
     fakeGh([], [member(1), member(2)]);
@@ -795,5 +802,40 @@ describe('batch group', () => {
     expect(r.groups.find((g: { members: number[] }) => g.members.includes(1)).limits).toContain(
       'dependency-scan-limit'
     );
+  });
+
+  it('respects GH_REPO even when the current checkout differs', async () => {
+    vi.stubEnv('GH_REPO', 'other/remote');
+    const r = await group([member(1), member(2)]);
+    expect(r.repo).toBe('other/remote');
+    expect(r.groups[0].limits).toContain('batch-gate-unverified');
+  });
+  it('recognizes a host-qualified Enterprise checkout', async () => {
+    fakeGh([], [member(1), member(2)], {
+      dirs: [],
+      files: {},
+      origin: 'git@git.example.org:team/repo.git',
+    });
+    await runCommandTree(registerBatchCommand, [
+      'batch',
+      'group',
+      '--repo',
+      'git.example.org/team/repo',
+      '--project',
+      PROJECT,
+    ]);
+    expect(report().groups[0].batchable).toBe(true);
+  });
+
+  it('uses the same canonical project as enqueue even if the repo argument has different casing', async () => {
+    fakeGh([], [member(1), member(2)]);
+    await runCommandTree(registerBatchCommand, ['batch', 'group', '--repo', 'acme/widgets']);
+    expect(report().project).toBe('Acme-Widgets');
+  });
+  it('holds a zero-padded self dependency in the body', async () => {
+    const issue = member(1);
+    issue.body += ' Depends on #01';
+    const r = await group([issue, member(2)]);
+    expect(r.groups[0].limits).toContain('self-dependency');
   });
 });

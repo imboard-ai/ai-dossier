@@ -1184,12 +1184,31 @@ function screenBatchGate(store: SchedStore, opts: EnqueueOptions, inputs: Enqueu
  * when given, else the cwd when its `origin` remote IS that repo; `null` when
  * neither holds (an unverifiable cwd is not assumed to be the target).
  */
-function resolveRepoCheckout(opts: EnqueueOptions): string | null {
+function resolveRepoCheckout(opts: EnqueueOptions, verifyHost = false): string | null {
   if (opts.repoDir !== undefined) return path.resolve(opts.repoDir);
   const cwd = process.cwd();
   const remote = defaultExec('git', ['remote', 'get-url', 'origin'], cwd);
-  const slug = remote?.trim().match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/)?.[1];
-  return slug !== undefined && slug.toLowerCase() === opts.repo?.toLowerCase() ? cwd : null;
+  // Keep the existing enqueue check for SSH aliases. A preview needs a positive host match.
+  if (!verifyHost) {
+    const slug = remote?.trim().match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/)?.[1];
+    return slug !== undefined && slug.toLowerCase() === opts.repo?.toLowerCase() ? cwd : null;
+  }
+  if (!remote || !opts.repo) return null;
+  // Normalize both scp-style SSH and URL remotes. Match the host too, since
+  // separate GitHub installations can have identical owner/repository names.
+  try {
+    const url = new URL(
+      remote.includes('://') ? remote : remote.replace(/^([^/:]+):/, 'ssh://$1/')
+    );
+    const origin = url.hostname + url.pathname.replace(/\/$/, '').replace(/\.git$/i, '');
+    const target =
+      opts.repo.split('/').length === 3
+        ? opts.repo
+        : `${process.env.GH_HOST || 'github.com'}/${opts.repo}`;
+    return origin.toLowerCase() === target.toLowerCase() ? cwd : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -3539,9 +3558,11 @@ export function previewBatchRefusal(
   const names = Object.keys(config.dispatch?.dispatch_profiles ?? {}).sort();
   if (names.length && !detectConfiguredProfile(config, names))
     return 'dispatch-profile-undetermined';
-  const dir = repo === undefined ? process.cwd() : resolveRepoCheckout({ repo });
+  const dir = repo ? resolveRepoCheckout({ repo }, true) : null;
   if (!dir) {
-    warnings.push(`No matching checkout for ${repo}. Cannot verify the repository batch gate.`);
+    warnings.push(
+      `No matching checkout for ${repo ?? 'the current repository'}. Cannot verify the repository batch gate.`
+    );
     return 'batch-gate-unverified';
   }
   const manifest = tryLoadManifest(dir);
