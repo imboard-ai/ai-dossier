@@ -11,6 +11,7 @@ import { prepareDispatchLog } from '../dispatch';
 import {
   BASE_WAIT_CHECK_INTERVAL_MS,
   BASE_WAIT_GIVE_UP_MS,
+  BASE_WAIT_TELL_MS,
   type BaseWaitCheck,
   buildStatusReport,
   createExecGroundTruth,
@@ -59,6 +60,8 @@ function harness(maxSlots = 1) {
   const history = new Map<number, GroundTruthMilestone[]>();
   let down = false;
   let stopping = false;
+  const told: string[] = [];
+  let canTell = true;
   let onCheck: (() => void) | undefined;
   let pr: PrTruth = openPr();
   let answer: BaseWaitCheck | undefined = { verdict: 'waiting', reason: 'still red' };
@@ -77,6 +80,10 @@ function harness(maxSlots = 1) {
         checks.push(i);
         onCheck?.();
         return answer;
+      },
+      handToPerson: (_i, comment) => {
+        told.push(comment);
+        return canTell;
       },
     }),
     stopRequested: () => stopping,
@@ -105,6 +112,10 @@ function harness(maxSlots = 1) {
     checks,
     milestones,
     history,
+    told,
+    setTold: (value: boolean) => {
+      canTell = value;
+    },
     setDown: (value: boolean) => {
       down = value;
     },
@@ -280,9 +291,40 @@ describe('#1418 AC3/AC4: waiting for the base branch', () => {
     expect(h.checks).toHaveLength(asked);
     expect(h.events('ground-truth-unreachable')).toHaveLength(2);
     expect(h.entry().status).toBe('parked');
+    expect(h.told).toEqual([]);
     h.minutes(BASE_WAIT_GIVE_UP_MS / 60_000);
+    h.setTold(false); // GitHub refuses the comment: try again before giving up
+    nextCheck(h);
+    expect(h.entry().status).toBe('parked');
+    h.setTold(true);
     nextCheck(h);
     expect(h.entry()).toMatchObject({ status: 'failed', reason: 'base-wait-expired' });
+    expect(h.told).toHaveLength(2);
+    expect(h.told[1]).toContain(`PR #${PR}`);
+    nextCheck(h);
+    expect(h.told).toHaveLength(2);
+  });
+
+  it('ends an unanswered wait even when the issue can never be told', () => {
+    const h = harness();
+    h.exitWaiting();
+    h.tick();
+    h.answer(undefined);
+    h.setTold(false);
+    h.minutes((BASE_WAIT_GIVE_UP_MS + BASE_WAIT_TELL_MS) / 60_000);
+    nextCheck(h);
+    expect(h.entry()).toMatchObject({ status: 'failed', reason: 'base-wait-expired' });
+  });
+
+  it('does not comment again when the check itself told the issue', () => {
+    const h = harness();
+    h.exitWaiting();
+    h.tick();
+    h.answer('expired');
+    h.minutes(BASE_WAIT_GIVE_UP_MS / 60_000);
+    nextCheck(h);
+    expect(h.entry().status).toBe('failed');
+    expect(h.told).toEqual([]);
   });
 
   it('spends no retry when the exit could only be read behind the release fence', () => {
@@ -405,6 +447,25 @@ describe('#1418: plumbing', () => {
     for (const bad of [null, '', '[]', 'null', '{"verdict":"go"}']) {
       expect(parseBaseWaitJson(bad)).toBeUndefined();
     }
+  });
+
+  it('labels the issue, then comments, and reports a refused comment', () => {
+    const calls: string[][] = [];
+    let ok = true;
+    const truth = createExecGroundTruth(
+      (_file, args) => {
+        calls.push(args);
+        return ok || args[1] !== 'comment' ? '' : null;
+      },
+      { repo: 'o/r' }
+    );
+    expect(truth.handToPerson?.(7, 'text')).toBe(true);
+    expect(calls).toEqual([
+      ['issue', 'edit', '7', '-R', 'o/r', '--add-label', 'decision-pending'],
+      ['issue', 'comment', '7', '-R', 'o/r', '--body', 'text'],
+    ]);
+    ok = false;
+    expect(truth.handToPerson?.(7, 'text')).toBe(false);
   });
 
   it('shows the wait in sched status and survives a reload', () => {

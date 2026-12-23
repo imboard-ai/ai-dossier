@@ -123,7 +123,12 @@ import {
 } from './groundtruth';
 import { inFlightDir, waitingOnLiveGate } from './in-flight';
 import { issueOfUnit, type Journal, unitEvent } from './journal';
-import { labelBlockReason, labelOfBlockReason, pickHardBlockLabel } from './labels';
+import {
+  DECISION_PENDING_LABEL,
+  labelBlockReason,
+  labelOfBlockReason,
+  pickHardBlockLabel,
+} from './labels';
 import {
   advanceNoMergeMechanism,
   type MergeMechanism,
@@ -169,6 +174,7 @@ import { runTeardown, type TeardownResult } from './teardown';
 import {
   BASE_WAIT_CHECK_INTERVAL_MS,
   BASE_WAIT_GIVE_UP_MS,
+  BASE_WAIT_TELL_MS,
   DISPATCH_UNHEALTHY_THRESHOLD,
   ESCALATION_CAP,
   JOURNAL_DEDUP_REANNOUNCE_TICKS,
@@ -694,6 +700,8 @@ function isBaseWaiting(e: QueueEntry): e is QueueEntry & { base_wait_checked_at:
 interface BaseWaitPoll {
   issue: number;
   check: BaseWaitCheck | undefined;
+  /** The wait is past the engine's own limit, and whether the issue was told. */
+  overdue: false | 'told' | 'not-told';
 }
 
 /**
@@ -712,7 +720,19 @@ function pollBaseWait(deps: EngineDeps, state: SchedState): BaseWaitPoll | null 
   if (!entry || deps.now().getTime() - Date.parse(entry.base_wait_checked_at) < interval) {
     return null;
   }
-  return { issue: entry.issue, check: deps.groundTruth.baseWait(entry.issue) };
+  const { issue } = entry;
+  const check = deps.groundTruth.baseWait(issue);
+  // `updated_at` is when the unit parked: re-checking and the PR watch do not touch it.
+  const waited = deps.now().getTime() - Date.parse(entry.updated_at);
+  const decided =
+    check !== undefined && ['ready', 'expired', 'merged', 'closed'].includes(check.verdict);
+  if (decided || waited <= BASE_WAIT_GIVE_UP_MS) return { issue, check, overdue: false };
+  const hours = Math.floor(waited / 3_600_000);
+  const told = deps.groundTruth.handToPerson?.(
+    issue,
+    `**The scheduler stopped waiting for this run's base branch.** PR #${entry.pr} was blocked by a failure on its base (\`${entry.reason}\`), and after ${hours} hours the scheduler's check has still not decided that the run can resume (last answer: ${check?.verdict ?? 'none, the check itself failed'}). Its dependents are now blocked.\n\nTo continue: see whether the base branch is fixed, remove the \`${DECISION_PENDING_LABEL}\` label, and run the issue again. It resumes at ship.`
+  );
+  return { issue, check, overdue: told ? 'told' : 'not-told' };
 }
 
 /**
@@ -3406,10 +3426,18 @@ function reconcileBaseWait(ctx: TickCtx, state: SchedState, poll: BaseWaitPoll |
   }
   const answered = check !== undefined && check.verdict !== 'unknown';
   const why = check?.reason ?? 'the check failed or timed out; see the engine log';
-  // `updated_at` is when the unit parked: re-checking and the PR watch do not touch it.
-  const overdue = now.getTime() - Date.parse(entry.updated_at) > BASE_WAIT_GIVE_UP_MS;
-  if (check?.verdict === 'expired' || overdue) {
-    journal(ctx, 'pr-watch-failed', unit, { reason: BASE_WAIT_EXPIRED_REASON, detail: why, pr });
+  const giveUp = BASE_WAIT_GIVE_UP_MS + BASE_WAIT_TELL_MS;
+  const over =
+    check?.verdict === 'expired' ||
+    poll.overdue === 'told' ||
+    (poll.overdue === 'not-told' && now.getTime() - Date.parse(entry.updated_at) > giveUp);
+  if (over) {
+    const untold = poll.overdue === 'not-told' ? '; the issue could not be told' : '';
+    journal(ctx, 'pr-watch-failed', unit, {
+      reason: BASE_WAIT_EXPIRED_REASON,
+      detail: `${why}${untold}`,
+      pr,
+    });
     return failUnit(ctx, state, unit, BASE_WAIT_EXPIRED_REASON);
   }
   const unanswered = answered ? 0 : (entry.base_wait_unanswered ?? 0) + 1;

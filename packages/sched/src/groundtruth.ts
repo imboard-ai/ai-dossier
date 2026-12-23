@@ -17,9 +17,11 @@ import {
   isTrustedAuthorAssociation,
   LOCAL_PATH_TOKEN,
   parseWorktreePorcelain,
+  redactHomePaths,
   resolvePortablePath,
 } from '@ai-dossier/core';
 import { unwrapList } from './json';
+import { DECISION_PENDING_LABEL } from './labels';
 import {
   classifyWorkflowText,
   type MergeMechanism,
@@ -268,6 +270,11 @@ export interface GroundTruth {
    * `undefined` = the check failed; keep waiting.
    */
   baseWait?(issue: number): BaseWaitCheck | undefined;
+  /**
+   * #1418: hand an issue to a person: the `decision-pending` label, then a comment. For a base
+   * wait whose check never answered, so nothing else will tell anyone. False = not posted.
+   */
+  handToPerson?(issue: number, comment: string): boolean;
   /**
    * The number of an OPEN pull request the fleet opened from `branch`, or
    * `null` when none exists (#596): the terminal recovery branch's
@@ -583,6 +590,14 @@ export function createExecGroundTruth(
           opts.repoDir
         )
       );
+    },
+    handToPerson(issue: number, comment: string): boolean {
+      const target = [String(issue), ...(repo ? ['-R', `${repo.owner}/${repo.name}`] : [])];
+      const label = ['--add-label', DECISION_PENDING_LABEL];
+      // Not required: the comment is what a person reads, and it goes last.
+      exec('gh', ['issue', 'edit', ...target, ...label], opts.repoDir);
+      const body = redactHomePaths(comment);
+      return exec('gh', ['issue', 'comment', ...target, '--body', body], opts.repoDir) !== null;
     },
     issueClosed(issue: number): boolean {
       return (

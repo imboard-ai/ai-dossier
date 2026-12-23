@@ -1490,9 +1490,11 @@ export const BASE_WAIT_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 
 /**
  * When the engine ends a base wait itself (#1418): 78 h. The CLI's check ends it at 72 h and
- * tells the issue; this is for a check that never gives an answer.
+ * tells the issue; this is for a check that never gives an answer. The engine then tells the
+ * issue, and keeps trying to for 6 h before it ends the wait without.
  */
 export const BASE_WAIT_GIVE_UP_MS = 78 * 60 * 60 * 1000;
+export const BASE_WAIT_TELL_MS = 6 * 60 * 60 * 1000;
 
 /**
  * Default idle-tick hard-block label re-read interval (#544): 10 min. Only a

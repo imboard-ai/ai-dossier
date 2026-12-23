@@ -437,7 +437,9 @@ Every 10 minutes (`BASE_WAIT_CHECK_INTERVAL_MS`), and for one unit per tick, the
   journaled as `ground-truth-unreachable` with `condition: base-wait-unanswered`.
 
 The check needs an `ai-dossier` of at least 0.112.0 on the engine's PATH. A wait that never gets
-an answer still ends: the engine fails the unit 78 hours after it parked. With more than three
+an answer still ends 78 hours after the unit parked: the engine adds the `decision-pending` label,
+comments on the issue, and fails the unit. If GitHub refuses the comment, it tries again for
+6 hours, then fails the unit without it and says so in the journal. With more than three
 waiting units the interval grows, because each check makes dozens of GitHub reads.
 
 The PR watch still accepts a merge and fails on a closed PR. It ignores conflicts,
@@ -1718,6 +1720,7 @@ import {
   BASE_WAIT_EXPIRED_REASON, // 'base-wait-expired'
   BASE_WAIT_CHECK_INTERVAL_MS, // time between two checks of one unit (10 min)
   BASE_WAIT_GIVE_UP_MS,  // the engine's own limit for a check that never answers (78 h)
+  BASE_WAIT_TELL_MS,     // how long it then tries to tell the issue (6 h)
   prOfMilestone,         // a milestone's pr= key as a positive integer
   parsePrViewJson,       // gh pr view --json → PR truth (mergedAt/mergeable/blocked label)
   parseOpenPrListJson,   // gh pr list --head <b> --state open → the open PR we opened (#596)

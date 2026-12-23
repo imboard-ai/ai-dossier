@@ -111,53 +111,55 @@ const ADVISORY_RE = /\b(GHSA(?:-[0-9a-z]{4}){3}|CVE-\d{4}-\d{4,}|RUSTSEC-\d{4}-\
 const EXIT_LINE_RE = /^##\[error\]Process completed with exit code \d+\.?$/;
 
 /**
- * The only lines left out of the comparison: things that differ between two runs without
- * saying anything about a failure. Every other line counts, because a line nobody recognised
- * may be the one that tells the PR's failure from the base's.
+ * The only lines left out of the comparison: what the runner, a test runner or the scanner
+ * prints about its own timing, and findings it was told to ignore. Every other line counts.
  */
 const NOISE = [
-  /^##\[(?:start|end)-action [^\]]*\]$/, // the runner timing a composite action's steps
-  // One test or test file that passed.
-  /^(?:[✓✔√](?!.*\b[1-9]\d* (?:failed|errors?)\b)|PASS \S+\.\w+$|ok \d+\b|ok\s+\S+\s+[\d.]+s$)/,
-  /^(?:Duration|Time:|Start at)\s+[\d:]/,
-  // A scanner explaining a finding it was told to ignore.
+  /^##\[(?:start|end)-action [^\]]*\]$/, // around each step of a composite action
+  /^\s*Duration +[\d.]+m?s(?: \(.*\))?$/,
+  /^\s*Time: +[\d.]+ m?s(?:, estimated [\d.]+ m?s)?$/,
+  /^\s*Start at +\d{2}:\d{2}:\d{2}$/,
   /^(?:GHSA|CVE|RUSTSEC)-\S+ (?:and \d+ alias(?:es)? )?ha(?:s|ve) been filtered out because\b/,
-  /^Scanned \S+ file and found \d+ packages?$/,
   /^End status: \d+ dirs visited\b/,
 ];
 
-/** Says that something failed, not what: a package manager or make reporting an exit code. */
-const WRAPPER_RE =
-  /ELIFECYCLE|Command failed|command finished with error|exited with (?:code )?\d+|^npm (?:error|ERR!)|^make(?:\[\d+\])?: \*\*\*/i;
-/** Totals ("Found 3 errors"). */
-const SUMMARY_RE = /^\W*(?:total|filtered|found|tests?|test files|test suites|snapshots|\d+)\b/i;
-/** A failure word or mark, or a source position. */
-const CAUSE_RE =
-  /error|fail|fatal|panic|exception|^\[warn\]|not ok|cannot|denied|[●✕✗✘✖×❌]|\.\w+[:(]\d+/i;
-/** A file, or a code such as TS2322. "Unit tests failed" has neither and could be any failure. */
-const NAMED_RE = /[\w\])-]\.[A-Za-z]\w{0,5}\b|\b[A-Z]{1,6}\d{3,}\b/;
+/** Result lines whose last word is how long a test or test file ran. */
+const TIMED_RE = /^\s*(?:[✓✔√] |--- (?:PASS|FAIL): |PASS |FAIL |ok\s)/;
 
-export interface Evidence {
-  /** Every normalised line that is not noise, with how often it occurs. */
-  lines: Map<string, number>;
-  /** Advisory ids reported, sorted: those in a results table when there is one. */
-  advisories: string[];
-  /** Lines that name a cause: an advisory, or a failure in a file or with a code. */
-  specific: string[];
+/** Any other duration may be the value a test failed on, so it stays. */
+function withoutRunTime(line: string): string {
+  if (!TIMED_RE.test(line)) return line;
+  return line.replace(/\s(?:\(\d+(?:\.\d+)? ?m?s\)|\d+(?:\.\d+)?m?s)$/, ' *');
 }
 
-/** The result line of one failed test or test file, which ends in how long it ran. */
-const FAILED_TEST_RE = /^(?:[●✕✗✘✖×❯]|--- FAIL|FAIL\b)/;
+/** Rows of a results table, and links to an advisory. A list of ignored ids is neither. */
+const FINDING_RE = /^\s*[|│┃]|github\.com\/advisories\//;
 
-function normaliseLine(line: string): string {
-  let text = line;
-  // Any other duration may be the value a test failed on, so it stays.
-  if (FAILED_TEST_RE.test(text)) text = text.replace(/\s\(?\d+(?:\.\d+)?\s?(?:ms|s)\)?$/, ' *');
-  // How many tests passed changes with every PR that adds one.
-  if (/^(?:Tests|Test Files|Test Suites|Snapshots)\b/.test(text)) {
-    text = text.replace(/\b\d+ (?:passed|skipped|todo|total)\b(?: \(\d+\)|[\s,|]*)/g, '');
-  }
-  return text.replace(/\s+/g, ' ').trim();
+/** `src/a.ts(3,5): error TS2322: …`, `a.c:3:5: error: …`, `src/a.ts:3:5 lint/style/useConst`. */
+const POSITION_RE =
+  /^(?:##\[error\])?\s*[^\s:(]*\w\.[A-Za-z]\w*(?::\d+(?::\d+)?|\(\d+(?:,\d+)?\)):?\s+(?:.*\berror\b|lint\/\w+\/\w+)/i;
+const NOT_THE_FAILURE_RE = /warn|deprecat|\bfailed\b|\bexit/i;
+
+/**
+ * The line shapes that name the failure itself. Anything else, such as "Unit tests failed" or
+ * "see report.html", could be printed for any failure, so on its own it proves nothing.
+ */
+const NAMES_FAILURE: Array<(line: string) => boolean> = [
+  (l) => FINDING_RE.test(l) && l.search(ADVISORY_RE) !== -1,
+  (l) => POSITION_RE.test(l) && !NOT_THE_FAILURE_RE.test(l),
+  (l) => /^\s*\d+:\d+\s+error\s+\S/.test(l), // ESLint, below the file it is about
+  (l) => /^\s*FAIL(?:ED)?\s+\S*[\w\])]\.[A-Za-z]\w*(?:::\S+)?(?:\s+[>(*-].*)?$/.test(l), // a test file
+  (l) => /^\s*--- FAIL: \S/.test(l), // a Go test
+  (l) => /^\[warn\] \S+\.\w+$/.test(l), // a file Prettier would change
+];
+
+export interface Evidence {
+  /** What the step printed, in order, without noise. */
+  lines: string[];
+  /** Advisory ids reported as findings, sorted. */
+  advisories: string[];
+  /** The lines that name the failure itself. */
+  specific: string[];
 }
 
 interface LogLine {
@@ -185,7 +187,8 @@ function headerEnd(lines: LogLine[], start: number): number | null {
     const { body, text } = lines[i];
     if (text === GROUP_END) return settings ? i : null;
     settings ||= SETTING_RE.test(body);
-    const known = body.startsWith(ECHOED) || (settings && /^(?:\S+:| {2}\S+:)/.test(body));
+    const known =
+      text === '' || body.startsWith(ECHOED) || (settings && /^(?:\S+:| {2}\S+:)/.test(body));
     if (!known) return null;
   }
   return null;
@@ -222,7 +225,7 @@ function stepOutput(log: string[], step: FailedStep): string[] {
     const text = body.replace(ANSI_RE, '').trim();
     if (text.startsWith('##[start-action ')) inner = true;
     if (text.startsWith('##[end-action ')) inner = false;
-    if (!inside || text === '') continue;
+    if (!inside) continue;
     if (at === end) lastSecond ??= lines.length;
     lines.push({ body, text, inner });
   }
@@ -241,35 +244,25 @@ function stepOutput(log: string[], step: FailedStep): string[] {
     if (ended && (NEXT_STEP.has(text) || opensStep(lines, i))) break;
     exited ||= EXIT_LINE_RE.test(text);
     const last = headerEnd(lines, i);
-    if (last === null) out.push(text);
+    if (last === null) out.push(lines[i].body.replace(ANSI_RE, '').trimEnd());
     else i = last;
   }
+  // The end of the file, or a blank line before whatever came next.
+  while (out[out.length - 1] === '') out.pop();
   return out;
 }
 
-/** What a job said while its failed steps ran, in a form two runs can be compared by. */
+/** What a job said while its failed step ran, in a form two runs can be compared by. */
 export function extractEvidence(log: string, step: FailedStep): Evidence {
-  const lines = new Map<string, number>();
-  /** Ids in a results table, and ids anywhere else (a list of unused ignores looks like one). */
-  const tabled = new Set<string>();
-  const mentioned = new Set<string>();
-  const specific = new Set<string>();
-  for (const text of stepOutput(log.split('\n'), step)) {
-    if (NOISE.some((re) => re.test(text))) continue;
-    const line = normaliseLine(text);
-    lines.set(line, (lines.get(line) ?? 0) + 1);
-    const ids = text.match(ADVISORY_RE) ?? [];
-    const into = /^[|│]/.test(text) ? tabled : mentioned;
-    for (const id of ids) into.add(id.toUpperCase().replace(/^GHSA.*/, ghsaCase));
-    const names =
-      CAUSE_RE.test(text) &&
-      NAMED_RE.test(text) &&
-      !SUMMARY_RE.test(line) &&
-      !WRAPPER_RE.test(text);
-    if (ids.length > 0 || names) specific.add(line);
-  }
-  const advisories = tabled.size > 0 ? tabled : mentioned;
-  return { lines, advisories: [...advisories].sort(), specific: [...specific].sort() };
+  const lines = stepOutput(log.split('\n'), step)
+    .filter((line) => !NOISE.some((re) => re.test(line)))
+    .map(withoutRunTime);
+  const specific = lines.filter((line) => NAMES_FAILURE.some((names) => names(line)));
+  const ids = specific
+    .filter((line) => FINDING_RE.test(line))
+    .flatMap((line) => line.match(ADVISORY_RE) ?? [])
+    .map((id) => id.toUpperCase().replace(/^GHSA.*/, ghsaCase));
+  return { lines, advisories: [...new Set(ids)].sort(), specific };
 }
 
 /** GHSA ids are written `GHSA-` plus lower case. */
@@ -277,10 +270,14 @@ function ghsaCase(id: string): string {
   return `GHSA${id.slice(4).toLowerCase()}`;
 }
 
-/** The first line `a` has that `b` lacks (or has fewer of), or null when there is none. */
-function extraLine(a: Evidence, b: Evidence): string | null {
-  for (const [line, count] of a.lines) {
-    if ((b.lines.get(line) ?? 0) < count) return line;
+/**
+ * The first line that is not the same in both, or null when the step printed the same twice.
+ * Order counts: an error below another package's or file's name is another error.
+ */
+function firstDifference(a: Evidence, b: Evidence): string | null {
+  const length = Math.max(a.lines.length, b.lines.length);
+  for (let i = 0; i < length; i++) {
+    if (a.lines[i] !== b.lines[i]) return a.lines[i] ?? b.lines[i];
   }
   return null;
 }
@@ -418,7 +415,7 @@ export type ProofVerdict =
   | {
       verdict: 'pending' | 'passing' | 'unproven' | 'unknown';
       reason: string;
-      /** The line only one of the two logs has. Written by the code under test: data, never advice. */
+      /** The first line that differs between the two logs. Written by the code under test: data, never advice. */
       log_line?: string;
     };
 
@@ -480,22 +477,12 @@ function proveCheck(
   if (theirs.evidence === null || theirs.step !== mine.step) {
     return unproven(`'${name}' fails at step '${mine.step}' here, but not only there on the base`);
   }
-  // Both ways: a line only the base has may be the failure this PR does not share, and then the
-  // PR's own failure was silent.
-  const line = extraLine(mine.evidence, theirs.evidence);
+  const line = firstDifference(mine.evidence, theirs.evidence);
   if (line !== null) {
     return {
       verdict: 'unproven',
-      reason: `'${name}' prints something its base run does not`,
-      log_line: line,
-    };
-  }
-  const missing = extraLine(theirs.evidence, mine.evidence);
-  if (missing !== null) {
-    return {
-      verdict: 'unproven',
-      reason: `'${name}' lacks something its base run prints`,
-      log_line: missing,
+      reason: `'${name}' does not print the same here as on the base`,
+      log_line: line.trim(),
     };
   }
   return { base, evidence: mine.evidence };

@@ -487,6 +487,7 @@ export {
   type AttributionMethod,
   BASE_WAIT_CHECK_INTERVAL_MS,
   BASE_WAIT_GIVE_UP_MS,
+  BASE_WAIT_TELL_MS,
   BATCH_PHASES,
   type BatchAgentExits,
   type BatchAgentPhase,

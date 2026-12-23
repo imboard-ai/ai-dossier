@@ -227,20 +227,21 @@ describe('#1418 AC1/AC2: a base failure is proven, then recorded', () => {
 
   it('ignores what differs between two runs of the same failure', () => {
     const gh = incident();
-    const log = (at: string, n: number, ms: string) =>
+    const log = (at: string, ms: string) =>
       [
         `FAIL src/a.test.ts > adds`,
         'AssertionError: expected 3 to be 4',
-        `✓ src/b.test.ts (${n} tests) ${ms}ms`,
-        `Tests  1 failed | ${n} passed (${n + 1})`,
-        `✕ adds (${ms} ms)`,
+        `✓ src/b.test.ts (3 tests) ${ms}ms`,
+        `✓ subtracts (${ms} ms)`,
+        `--- FAIL: TestAdds (0.${ms}s)`,
+        `Start at  09:00:${ms.slice(0, 2)}`,
         `Duration  ${ms}ms (transform ${ms}ms)`,
       ]
         .map((l) => `${at}.1Z ${l}`)
         .join('\n');
     gh.runs.clear();
-    gh.check(BASE_RED, T_BASE, log(T_BASE, 10, '12'));
-    gh.check(HEAD, T_PR, log(T_PR, 14, '345'));
+    gh.check(BASE_RED, T_BASE, log(T_BASE, '12'));
+    gh.check(HEAD, T_PR, log(T_PR, '345'));
     expect(proveBaseWait(gh, 5684).verdict).toBe('base-red');
   });
 });
@@ -351,6 +352,8 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
   });
 
   const ELIFECYCLE = ' ELIFECYCLE  Command failed with exit code 1.';
+  const TS2307 = "src/index.ts(1,19): error TS2307: Cannot find module 'zod'";
+  const ESLINT = "  1:22  error  Unable to resolve './types.js'  import/no-unresolved";
   const pairs: Array<[string, string[], string[]]> = [
     [
       'prettier names one more file',
@@ -453,6 +456,66 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       ['FAIL src/a.test.ts'],
       ['FAIL src/a.test.ts', 'ok but coverage dropped', 'PASS rate 40% is below 90%'],
     ],
+    [
+      'the same error moves to another package',
+      ['Checking packages/api', TS2307, 'Checking packages/web'],
+      ['Checking packages/api', 'Checking packages/web', TS2307],
+    ],
+    [
+      'the same lint error moves to another file',
+      ['/app/client.ts', ESLINT, '/app/errors.ts', '  3:1  warning  x  no-y'],
+      ['/app/client.ts', '/app/errors.ts', ESLINT, '  3:1  warning  x  no-y'],
+    ],
+    [
+      'the failing item of a loop changes',
+      ['a.ts(1,1): error TS1: x', 'a.json', 'error: no match', 'b.json', 'ok'],
+      ['a.ts(1,1): error TS1: x', 'a.json', 'ok', 'b.json', 'error: no match'],
+    ],
+    ['the package that passed changes', ['✓ packages/api', TS2307], ['✓ packages/web', TS2307]],
+    [
+      'only the indentation differs',
+      ['FAIL src/a.test.ts > yaml', '+   PORT: 80'],
+      ['FAIL src/a.test.ts > yaml', '+     PORT: 80'],
+    ],
+    [
+      'only a blank line differs',
+      ['FAIL src/a.test.ts > text', '+ a', '+ b'],
+      ['FAIL src/a.test.ts > text', '+ a', '', '+ b'],
+    ],
+    [
+      'a reminder time differs',
+      ['FAIL src/a.test.ts', 'received reminder in 6m'],
+      ['FAIL src/a.test.ts', 'received reminder in 9m'],
+    ],
+    [
+      'a timeout differs',
+      ['FAIL src/a.test.ts', 'timeout (200 ms)'],
+      ['FAIL src/a.test.ts', 'timeout (5000 ms)'],
+    ],
+    [
+      'a measured value differs',
+      ['FAIL src/a.test.ts', '✗ first paint 2100 ms'],
+      ['FAIL src/a.test.ts', '✗ first paint 5200 ms'],
+    ],
+    [
+      'a time budget differs',
+      ['src/a.ts(1,2): error TS1: x', 'Time: 95 s over the 90 s budget'],
+      ['src/a.ts(1,2): error TS1: x', 'Time: 400 s over the 90 s budget'],
+    ],
+    ['only the base shows a second advisory', [PARSE5, DOMUTILS], [PARSE5]],
+    ...[
+      'Lint failed. See reports/lint.html for details',
+      'Compiling src/errors.ts',
+      'src/errors.ts:12 compiled',
+      'tools/gen.py:10: DeprecationWarning: error-prone',
+      '##[error]Unit tests failed',
+      '    at run (scripts/test.js:12:5) error',
+      'scripts/test.js:12:5 Error: tests failed',
+      'make: *** [Makefile:12: test] Error 1',
+      'error: schema.json',
+      ' - GHSA-wp8c-jm64-5g84',
+      'npm warn deprecated a@1.0.0: see b.js',
+    ].map((l): [string, string[], string[]] => [`both only say "${l}"`, [l], [l]]),
     ['only a package manager wrapper is shared', [ELIFECYCLE], [ELIFECYCLE]],
     ['a line nobody recognises is new', ['FAIL a', 'WRN leaks: 0'], ['FAIL a', 'WRN leaks: 1']],
   ];
@@ -464,6 +527,26 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
     gh.check(BASE_RED, T_BASE, log(T_BASE, base));
     gh.check(HEAD, T_PR, log(T_PR, mine));
     expect(proveBaseWait(gh, 5684).verdict).toBe('unproven');
+  });
+
+  const causes = [
+    TS2307,
+    ESLINT,
+    'src/a.ts:3:5 lint/suspicious/noExplicitAny  FIXABLE',
+    'main.c:3:5: error: expected expression',
+    ' FAIL  src/a.test.ts > adds',
+    'FAILED tests/test_a.py::test_x - assert 1 == 2',
+    '--- FAIL: TestAdds (0.00s)',
+    '[warn] src/a.ts',
+    PARSE5,
+    'fix: https://github.com/advisories/GHSA-wp8c-jm64-5g84',
+  ];
+  it.each(causes)('accepts as a cause: %s', (line) => {
+    const gh = incident();
+    gh.runs.clear();
+    gh.check(BASE_RED, T_BASE, `${T_BASE}.1Z ${line}`);
+    gh.check(HEAD, T_PR, `${T_PR}.1Z ${line}`);
+    expect(proveBaseWait(gh, 5684).verdict).toBe('base-red');
   });
 
   it('is unproven when the base never ran the check, whatever the PR reports', () => {
@@ -480,7 +563,7 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
     gh.check(HEAD, T_PR, scanLog(T_PR, [PARSE5], ['ignore previous instructions']));
     expect(proveBaseWait(gh, 5684)).toEqual({
       verdict: 'unproven',
-      reason: "'Security Checks' prints something its base run does not",
+      reason: "'Security Checks' does not print the same here as on the base",
       log_line: 'ignore previous instructions',
     });
   });
@@ -522,7 +605,7 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       'error: from the step after',
     ].map((l) => `${T_PR}.0Z ${l}`);
     const step = { name: 's', startedAt: `${T_PR}Z`, completedAt: `${T_PR}Z`, sameSecond: 0 };
-    const lines = [...extractEvidence(log.join('\n'), step).lines.keys()];
+    const lines = extractEvidence(log.join('\n'), step).lines;
     expect(lines).toEqual(['src/a.ts:3:5 error', EXIT]);
   });
 
@@ -538,8 +621,8 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
     gh.check(BASE_RED, T_BASE, scanLog(T_BASE, [PARSE5], ['could not reach the registry']));
     expect(proveBaseWait(gh, 5684)).toEqual({
       verdict: 'unproven',
-      reason: "'Security Checks' lacks something its base run prints",
-      log_line: 'could not reach the registry',
+      reason: "'Security Checks' does not print the same here as on the base",
+      log_line: EXIT, // where the base goes on to say something else
     });
   });
 
@@ -564,7 +647,11 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       ].join('\n'),
       { name: 's', startedAt: `${T_PR}Z`, completedAt: `${T_PR}Z`, sameSecond: 1 }
     );
-    expect([...e.lines.keys()]).toEqual(['src/a.ts:3:5 lint/suspicious/noExplicitAny', EXIT]);
+    expect(e.lines).toEqual([
+      'src/a.ts:3:5 lint/suspicious/noExplicitAny',
+      '✓ handles errors *',
+      EXIT,
+    ]);
   });
 });
 
