@@ -202,6 +202,22 @@ describe('mode pr', () => {
     expect((await run()).status).toBe(1);
   });
 
+  it('passes a fixed copy added next to one the base already has', async () => {
+    pullRequest(
+      () => lock({ old: '1.0.0' }),
+      () => lock({ old: '1.0.0', 'x/node_modules/old': '2.0.0' })
+    );
+    expect((await run()).status).toBe(0);
+  });
+
+  it('fails when the pull request drops the fixed copy and keeps the affected one', async () => {
+    pullRequest(
+      () => lock({ old: '1.0.0', 'x/node_modules/old': '2.0.0' }),
+      () => lock({ old: '1.0.0' })
+    );
+    expect((await run()).status).toBe(1);
+  });
+
   it('passes when the pull request removes the advisory', async () => {
     pullRequest(
       () => lock({ old: '1.0.0' }),
@@ -234,8 +250,8 @@ describe('mode pr', () => {
   it('ignores dev dependencies, until one becomes a production dependency', async () => {
     const dev = (version) => ({ version, dev: true });
     pullRequest(
-      () => lock({ old: '1.0.0' }),
-      () => lock({ old: '1.0.0', new: dev('1.0.0'), 'x/node_modules/old': dev('1.1.0') })
+      () => lock({ old: '1.0.0', 'x/node_modules/old': dev('2.0.0') }),
+      () => lock({ old: '1.0.0', 'x/node_modules/old': dev('1.1.0'), new: dev('1.0.0') })
     );
     expect((await run()).status).toBe(0);
     pullRequest(

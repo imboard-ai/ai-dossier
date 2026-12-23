@@ -199,7 +199,7 @@ function audit(project) {
   return new Map([...found].sort((a, b) => rank(b) - rank(a)));
 }
 
-/** Package name -> its locked production versions, as one comparable string. */
+/** Package name -> the set of its locked production versions. */
 function lockedVersions(lock) {
   const versions = new Map();
   for (const [path, entry] of Object.entries(lock)) {
@@ -207,7 +207,7 @@ function lockedVersions(lock) {
     const name = entry.name ?? path.split('node_modules/').at(-1);
     versions.set(name, (versions.get(name) ?? new Set()).add(entry.version));
   }
-  return new Map([...versions].map(([name, set]) => [name, [...set].sort().join(' ')]));
+  return versions;
 }
 
 const describe = (f) =>
@@ -223,14 +223,18 @@ function judgePullRequest() {
     const base = baseSide(work);
     const now = audit(head);
     const before = audit(base);
-    const versions = lockedVersions(head.lock);
-    const oldVersions = lockedVersions(base.lock);
-    const changed = ({ name }) => versions.get(name) !== oldVersions.get(name);
+    const locked = lockedVersions(head.lock);
+    const oldLocked = lockedVersions(base.lock);
+    // A package is changed when a version it had is gone, or an affected version is new. Adding a
+    // fixed copy next to an affected one that stays as it was is not a change to that one.
+    const changed = ([key, { name, versions }]) =>
+      versions.some((version) => !before.get(key).versions.includes(version)) ||
+      [...(oldLocked.get(name) ?? [])].some((version) => !locked.get(name)?.has(version));
 
     const added = [...now].filter(([key]) => !before.has(key)).map(([, f]) => f);
-    const shared = [...now].filter(([key]) => before.has(key)).map(([, f]) => f);
-    const left = shared.filter(changed);
-    const known = shared.filter((f) => !changed(f));
+    const shared = [...now].filter(([key]) => before.has(key));
+    const left = shared.filter(changed).map(([, f]) => f);
+    const known = shared.filter((entry) => !changed(entry)).map(([, f]) => f);
     console.log(`Advisories (${scope}): base ${before.size}, this pull request ${now.size}.`);
     if (known.length > 0) {
       const query = encodeURIComponent(`is:issue in:title "${title}"`);
