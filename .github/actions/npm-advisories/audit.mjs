@@ -17,7 +17,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 
 const LEVELS = ['info', 'low', 'moderate', 'high', 'critical'];
-const MAX_ROWS = 100; // a GitHub issue body holds 65,536 characters
+// A GitHub issue body holds 65,536 characters. The rows cut are the least severe, and unannounced.
+const MAX_ROWS = 100;
 const {
   MODE: mode,
   FOLDER: folder = '.',
@@ -28,7 +29,7 @@ const {
   GITHUB_API_URL: api = 'https://api.github.com',
 } = process.env;
 const dir = resolve(folder);
-const title = `npm audit: advisories in production dependencies (${posix.normalize(folder)})`;
+const title = `npm audit: advisories in production dependencies (${posix.join(folder, '.')})`;
 const scope = `production dependencies, ${severity} and above`;
 
 class BrokenScan extends Error {}
@@ -37,7 +38,8 @@ const broken = (message) => {
 };
 
 // Package names, advisory titles and npm's own errors are untrusted: keep them on one line, and
-// unable to end a code span or to form a workflow command.
+// unable to end a code span. Callers never print them at the start of a line, where the runner
+// would read a workflow command.
 const clean = (text) =>
   String(text)
     .replace(/[^\x20-\x7e]+|`/g, ' ')
@@ -110,8 +112,8 @@ function baseSide(work) {
   return { side: 'base', dir: join(work, prefix), lock };
 }
 
-/** Audits one side; returns its advisories at the threshold, keyed by advisory id and package. */
-function audit({ side, dir: cwd, lock }) {
+/** Runs npm on one side; returns [package, entry] for each vulnerable package in a complete report. */
+function npmReport({ side, dir: cwd, lock }) {
   for (const path of manifests(lock)) {
     if (!existsSync(join(cwd, path))) {
       broken(`the ${side} lockfile names ${path}, which is missing`);
@@ -137,7 +139,7 @@ function audit({ side, dir: cwd, lock }) {
   try {
     report = JSON.parse(run.stdout);
   } catch {
-    fail(`returned output that is not JSON (exit ${run.status})`);
+    fail(`returned output that is not JSON (exit ${run.status ?? run.signal})`);
   }
   const vulnerable = report?.vulnerabilities;
   if (report?.auditReportVersion !== 2 || !vulnerable || typeof vulnerable !== 'object') {
@@ -150,31 +152,51 @@ function audit({ side, dir: cwd, lock }) {
     fail(`exited ${run.status} without an advisory to explain it`);
   }
 
-  const threshold = LEVELS.indexOf(severity);
-  const found = new Map();
-  let expected = false;
   for (const [name, entry] of entries) {
     const { via: causes, nodes } = entry ?? {};
     if (!LEVELS.includes(entry?.severity) || !Array.isArray(causes) || !Array.isArray(nodes)) {
       fail(`has an entry that cannot be read: ${name}`);
     }
-    expected ||= LEVELS.indexOf(entry.severity) >= threshold;
     for (const via of causes) {
+      const readable =
+        typeof via === 'string'
+          ? Object.hasOwn(vulnerable, via)
+          : advisoryId(via) && LEVELS.includes(via.severity);
+      if (!readable) fail(`has an advisory that cannot be read: ${name}`);
+    }
+  }
+  return entries;
+}
+
+const advisoryId = (via) => /GHSA(-[a-z0-9]{4}){3}/i.exec(via?.url)?.[0] ?? via?.source;
+
+/** One side's advisories at the threshold, most severe first, keyed by advisory id and package. */
+function audit(project) {
+  const threshold = LEVELS.indexOf(severity);
+  const found = new Map();
+  let ratedAtThreshold = false;
+  for (const [name, entry] of npmReport(project)) {
+    ratedAtThreshold ||= LEVELS.indexOf(entry.severity) >= threshold;
+    for (const via of entry.via) {
       // A string names another vulnerable package, whose own entry carries the advisory.
-      if (typeof via === 'string' && Object.hasOwn(vulnerable, via)) continue;
-      const id = /GHSA(-[a-z0-9]{4}){3}/i.exec(via?.url)?.[0] ?? via?.source;
-      const level = LEVELS.indexOf(via?.severity);
-      if (!id || level < 0) fail(`has an advisory that cannot be read: ${name}`);
+      if (typeof via === 'string') continue;
+      const id = advisoryId(via);
+      const level = LEVELS.indexOf(via.severity);
       const key = `${id} ${name}`;
       if (level < threshold || level <= LEVELS.indexOf(found.get(key)?.severity)) continue;
-      const versions = [...new Set(nodes.map((node) => lock[node]?.version ?? 'unknown'))];
+      const versions = [
+        ...new Set(entry.nodes.map((node) => project.lock[node]?.version ?? 'unknown')),
+      ];
       found.set(key, { id, name, severity: via.severity, title: via.title, versions });
     }
   }
-  if (expected && found.size === 0) {
-    fail(`rates a package ${severity} or above but names no such advisory`);
+  if (ratedAtThreshold && found.size === 0) {
+    broken(
+      `npm audit of the ${project.side} lockfile rates a package ${severity} or above but names no such advisory`
+    );
   }
-  return found;
+  const rank = ([, advisory]) => LEVELS.indexOf(advisory.severity);
+  return new Map([...found].sort((a, b) => rank(b) - rank(a)));
 }
 
 /** Package name -> its locked production versions, as one comparable string. */
@@ -240,8 +262,13 @@ async function github(method, path, body) {
     headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${token}` },
     body: body && JSON.stringify(body),
     signal: AbortSignal.timeout(30_000),
-  });
-  if (!response.ok) broken(`GitHub answered ${response.status} to ${method} issues${path}`);
+  }).catch((error) =>
+    broken(`${method} issues${path} did not finish: ${error.cause?.message ?? error.message}`)
+  );
+  if (!response.ok) {
+    console.log(`GitHub: ${clean(await response.text())}`);
+    broken(`GitHub answered ${response.status} to ${method} issues${path}`);
+  }
   return response.json();
 }
 
@@ -266,10 +293,10 @@ async function trackAdvisories() {
   print(found);
 
   const open = await openTrackingIssues();
-  const run = `[this run](${server}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID})`;
+  const runLink = `[this run](${server}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID})`;
   if (found.length === 0) {
     for (const { number } of open) {
-      const body = `A complete scan of ${commit} is clean: ${run}.`;
+      const body = `A complete scan of ${commit} is clean: ${runLink}.`;
       await github('POST', `/${number}/comments`, { body });
       await github('PATCH', `/${number}`, { state: 'closed', state_reason: 'completed' });
       console.log(`Closed #${number}.`);
@@ -288,7 +315,7 @@ async function trackAdvisories() {
     list(rows),
     found.length > MAX_ROWS ? `Only the first ${MAX_ROWS} are listed.` : '',
     `Fix them on the default branch. To reproduce, run \`npm audit --omit=dev --audit-level=${severity}\` in that folder.`,
-    `Last scan: ${commit}, ${run}. Each scan updates this issue, and a complete clean scan closes it.`,
+    `Last scan: ${commit}, ${runLink}. Each scan updates this issue, and a complete clean scan closes it.`,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -298,15 +325,16 @@ async function trackAdvisories() {
     return 0;
   }
   const [{ number, body: previous }] = open;
-  await github('PATCH', `/${number}`, { body });
-  console.log(`Updated #${number}.`);
   // An edited body notifies nobody, so an advisory that is new to the issue also gets a comment.
+  // The comment goes first: if it fails, the old body still marks the advisory as new.
   const fresh = rows.filter((row) => !previous?.includes(row.label));
   if (fresh.length > 0) {
     await github('POST', `/${number}/comments`, {
       body: `New since the last scan:\n\n${list(fresh)}`,
     });
   }
+  await github('PATCH', `/${number}`, { body });
+  console.log(`Updated #${number}.`);
   return 0;
 }
 
@@ -319,6 +347,8 @@ try {
 } catch (error) {
   annotate(`The advisory scan is broken, so nothing was decided: ${clean(error.message)}`);
   console.log('Run the job again. If it repeats, fix the scan: this is not a finding.');
-  if (!(error instanceof BrokenScan)) console.log(clean(error.stack));
+  if (!(error instanceof BrokenScan)) {
+    for (const line of String(error.stack).split('\n')) console.log(`  ${clean(line)}`);
+  }
   process.exitCode = 2;
 }

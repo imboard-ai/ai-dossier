@@ -71,6 +71,12 @@ jobs:
         with:
           mode: pr
 
+      - name: Security audit (website)
+        uses: ./.github/actions/npm-advisories
+        with:
+          mode: pr
+          folder: website
+
       - name: Build
         run: make build-all
 

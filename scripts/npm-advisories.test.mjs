@@ -1,15 +1,7 @@
 // Runs the real action script against a throwaway Git repository, a fake `npm` that prints reports
 // in npm's own shape, and a local stand-in for the GitHub API. Nothing leaves this machine.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -117,7 +109,7 @@ function commit(message) {
 function pullRequest(before, after) {
   before();
   commit('base');
-  git('checkout', '-q', '-b', 'pr');
+  git('checkout', '-q', '-B', 'pr');
   after();
   commit('change');
   git('checkout', '-q', 'main');
@@ -246,12 +238,11 @@ describe('mode pr', () => {
       () => lock({ old: '1.0.0', new: dev('1.0.0'), 'x/node_modules/old': dev('1.1.0') })
     );
     expect((await run()).status).toBe(0);
-    git('checkout', '-q', '-b', 'pr2');
-    lock({ old: '1.0.0', new: '1.0.0' });
-    commit('promote');
-    git('checkout', '-q', 'main');
-    git('merge', '-q', '--no-ff', '-m', 'merge', 'pr2');
-    expect((await run({ GITHUB_SHA: git('rev-parse', 'HEAD') })).status).toBe(1);
+    pullRequest(
+      () => {},
+      () => lock({ old: '1.0.0', new: '1.0.0' })
+    );
+    expect((await run()).status).toBe(1);
   });
 
   it('judges the lockfile of the folder it is given', async () => {
@@ -274,14 +265,12 @@ describe('mode pr', () => {
       execFileSync('git', ['clone', '-q', '--depth', depth, `file://${repo}`, path]);
       return path;
     };
-    const full = repo;
     repo = clone('2');
     expect((await run({ REPO: repo })).status).toBe(0);
     repo = clone('1');
     const { status, out } = await run({ REPO: repo });
     expect(status).toBe(2);
     expect(out).toContain('fetch-depth: 2');
-    repo = full;
   });
 
   it('keeps untrusted advisory text on its own line', async () => {
@@ -291,7 +280,7 @@ describe('mode pr', () => {
       () => lock({ new: '1.0.0' })
     );
     const { out } = await run({ ADVISORIES: JSON.stringify({ 'new@1.0.0': [hostile] }) });
-    expect(out).not.toMatch(/^::error::forged|^::stop-commands|##\[/m);
+    expect(out).not.toMatch(/^\s*::(error::forged|stop-commands)|##\[/m);
     expect(out).toContain(NEW);
   });
 });
@@ -355,12 +344,14 @@ describe('mode full', () => {
   let comments;
   let calls;
   let apiStatus;
+  let failComments;
 
   beforeEach(async () => {
     issues = [];
     comments = [];
     calls = 0;
     apiStatus = 200;
+    failComments = false;
     api = createServer(async (request, response) => {
       calls++;
       let text = '';
@@ -375,6 +366,8 @@ describe('mode full', () => {
         result = issues
           .filter((i) => i.state === 'open' && i.creator === url.searchParams.get('creator'))
           .slice((page - 1) * 100, page * 100);
+      } else if (sub && failComments) {
+        response.statusCode = 502;
       } else if (sub) {
         comments.push([Number(number), JSON.parse(text).body]);
       } else if (number) {
@@ -431,7 +424,9 @@ describe('mode full', () => {
     onMain({ old: '1.0.0', new: '1.0.0' });
     expect((await run()).status).toBe(0);
     expect(issues).toHaveLength(1);
-    expect(issues[0].body).toContain(NEW);
+    // The critical one first: a list that is too long is cut at the end.
+    expect(issues[0].body.indexOf(NEW)).toBeGreaterThan(-1);
+    expect(issues[0].body.indexOf(NEW)).toBeLessThan(issues[0].body.indexOf(OLD));
     expect(comments).toHaveLength(1);
     expect(comments[0][1]).toContain(NEW);
     expect(comments[0][1]).not.toContain(OLD);
@@ -483,6 +478,18 @@ describe('mode full', () => {
     expect(out).toContain('GitHub answered 403');
   });
 
+  it('announces a new advisory on the next run when the comment could not be posted', async () => {
+    issue({ title: TITLE, body: 'nothing yet' });
+    onMain({ old: '1.0.0' });
+    failComments = true;
+    expect((await run()).status).toBe(2);
+    expect(issues[0].body).toBe('nothing yet');
+    failComments = false;
+    expect((await run()).status).toBe(0);
+    expect(comments).toHaveLength(1);
+    expect(issues[0].body).toContain(OLD);
+  });
+
   it('keeps untrusted advisory text inside its code span', async () => {
     onMain({ new: '1.0.0' });
     const hostile = advisory('bbbb', 'high', '`\n\n# Heading @someone `x`');
@@ -495,6 +502,30 @@ describe('mode full', () => {
 describe('the wiring', () => {
   const load = (path) => parse(readFileSync(join(root, path), 'utf8'));
   const action = './.github/actions/npm-advisories';
+  const expression = (name) => `\${{ ${name} }}`;
+
+  // A folder, or a prefix ending in "/", whose lockfiles are left out, and why.
+  const NOT_AUDITED = {
+    'mcp-server': 'unused: the root lockfile installs this workspace (removed by #1422)',
+    registry: 'unused: the root lockfile installs this workspace (removed by #1422)',
+    'packages/zero-trust/fixtures/': 'test data',
+  };
+
+  it('audits every tracked lockfile in both workflows, or says why not', () => {
+    const audits = (steps) => steps.filter((s) => s.uses === action);
+    const onPullRequest = audits(load('.github/workflows/ci.yml').jobs.test.steps);
+    const { strategy, steps } = load('.github/workflows/npm-advisories.yml').jobs.audit;
+    expect(audits(steps).map((s) => s.with.folder)).toEqual([expression('matrix.folder')]);
+
+    const files = execFileSync('git', ['ls-files', '-z', '*package-lock.json'], { cwd: root });
+    const tracked = files.toString().split('\0').filter(Boolean).map(dirname);
+    const excluded = (folder) =>
+      Object.keys(NOT_AUDITED).some((e) => (e.endsWith('/') ? folder.startsWith(e) : folder === e));
+    const expected = tracked.filter((folder) => !excluded(folder)).sort();
+    expect(expected).toContain('.');
+    expect(onPullRequest.map((s) => s.with.folder ?? '.').sort()).toEqual(expected);
+    expect([...strategy.matrix.folder].sort()).toEqual(expected);
+  });
 
   it('gives the pull request check a deep enough checkout and no write access or token', () => {
     const ci = load('.github/workflows/ci.yml');
@@ -516,7 +547,17 @@ describe('the wiring', () => {
   it('passes inputs through the environment, never into the shell script', () => {
     const { inputs, runs } = load('.github/actions/npm-advisories/action.yml');
     expect(Object.keys(inputs)).toEqual(['mode', 'folder', 'severity', 'github-token']);
-    for (const step of runs.steps) expect(step.run).not.toContain('${{');
-    expect(existsSync(script)).toBe(true);
+    expect(runs.steps).toEqual([
+      {
+        shell: 'bash',
+        env: {
+          MODE: expression('inputs.mode'),
+          FOLDER: expression('inputs.folder'),
+          SEVERITY: expression('inputs.severity'),
+          TOKEN: expression('inputs.github-token'),
+        },
+        run: 'node "$GITHUB_ACTION_PATH/audit.mjs"',
+      },
+    ]);
   });
 });

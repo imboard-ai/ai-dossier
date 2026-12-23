@@ -21,6 +21,11 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # scripts/npm-advisories.test.mjs fails when a tracked lockfile is missing here or in ci.yml.
+        folder: ['.', website]
     steps:
       # Always main, also when dispatched from another branch: the issue tracks main.
       - uses: actions/checkout@v4
@@ -33,4 +38,5 @@ jobs:
         uses: ./.github/actions/npm-advisories
         with:
           mode: full
+          folder: ${{ matrix.folder }}
           github-token: ${{ github.token }}

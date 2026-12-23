@@ -16,7 +16,8 @@ This document describes all GitHub Actions workflows in the Dossier project, the
 
 | Workflow | File | Trigger | Purpose |
 |----------|------|---------|---------|
-| CI | `ci.yml` | Pull request to main | Lint, build, test, and enforce version bumps on publishable packages |
+| CI | `ci.yml` | Pull request to main | Lint, build, test, fail on npm advisories the PR introduces, and enforce version bumps on publishable packages |
+| Daily npm Advisories | `npm-advisories.yml` | Daily / Manual | Keep a tracking issue for the npm advisories on main, one per audited lockfile |
 | Sign | `sign.yml` | Manual | Test AWS KMS signing for dossier authentication |
 | Publish Packages | `publish-packages.yml` | Push to main / Manual | Publish npm packages to the public npm registry |
 
