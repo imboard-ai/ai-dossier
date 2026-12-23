@@ -1,7 +1,10 @@
+import { rehypeHeadingIds, unified } from '@astrojs/markdown-remark';
 import sitemap from '@astrojs/sitemap';
 import { defineConfig } from 'astro/config';
+import { codeThemes } from './src/lib/code-themes.mjs';
 import { isInternalDocUrl } from './src/lib/docs-links.mjs';
 import { docsPageLastmod } from './src/lib/lastmod.mjs';
+import rehypeStableHeadingIds from './src/plugins/rehype-heading-ids.mjs';
 import remarkDocsLinks from './src/plugins/remark-docs-links.mjs';
 import remarkMermaid from './src/plugins/remark-mermaid.mjs';
 
@@ -14,6 +17,8 @@ export default defineConfig({
   site,
   output: 'static',
   trailingSlash: 'always',
+  // Not the default 'jsx' mode: that drops the space between inline elements on separate lines.
+  compressHTML: true,
   // Alias: /brand is where people look for logos; the page lives at /logo-showcase.
   redirects: { '/brand': '/logo-showcase/' },
   integrations: [
@@ -32,7 +37,14 @@ export default defineConfig({
     }),
   ],
   markdown: {
-    remarkPlugins: [remarkDocsLinks, remarkMermaid],
-    shikiConfig: { themes: { light: 'github-light', dark: 'github-dark-default' } },
+    // These are remark/rehype plugins; Astro's default processor (Sätteri) does not run those.
+    processor: unified({
+      remarkPlugins: [remarkDocsLinks, remarkMermaid],
+      rehypePlugins: [rehypeHeadingIds, rehypeStableHeadingIds],
+    }),
+    shikiConfig: { themes: codeThemes },
   },
+  // Vite 8 would otherwise minify CSS for the newest browsers only: it drops
+  // -webkit-backdrop-filter and rewrites max-width queries to a syntax Safari 15 ignores.
+  vite: { build: { cssTarget: ['chrome99', 'edge99', 'firefox100', 'safari15.4', 'ios15.4'] } },
 });
