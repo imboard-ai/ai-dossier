@@ -233,7 +233,8 @@ describe('#1418 AC1/AC2: a base failure is proven, then recorded', () => {
         'AssertionError: expected 3 to be 4',
         `✓ src/b.test.ts (${n} tests) ${ms}ms`,
         `Tests  1 failed | ${n} passed (${n + 1})`,
-        `wrote /tmp/run-${ms}/out.txt in ${ms}ms`,
+        `✕ adds (${ms} ms)`,
+        `Duration  ${ms}ms (transform ${ms}ms)`,
       ]
         .map((l) => `${at}.1Z ${l}`)
         .join('\n');
@@ -401,6 +402,31 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       ['FAIL src/a.test.ts'],
       ['FAIL src/a.test.ts', '##[error]Process completed with exit code 137.'],
     ],
+    [
+      'the PR shows a shared warning and then fails silently',
+      ['tools/gen.py:10: DeprecationWarning: error-prone', 'generate: no connection'],
+      ['tools/gen.py:10: DeprecationWarning: error-prone'],
+    ],
+    [
+      'a clock value under test differs',
+      ['FAIL src/tz.test.ts', 'Received: "10:00:00"'],
+      ['FAIL src/tz.test.ts', 'Received: "00:00:00"'],
+    ],
+    [
+      'a file directly below /tmp differs',
+      ['error: /tmp/openapi.json is out of date'],
+      ['error: /tmp/routes.json is out of date'],
+    ],
+    [
+      'a check mark introduces a failure',
+      ['FAIL src/a.test.ts'],
+      ['FAIL src/a.test.ts', '✓ 3 checks ok, 1 failed: src/pr.ts'],
+    ],
+    [
+      'a program says why it filtered something',
+      ['FAIL src/a.test.ts'],
+      ['FAIL src/a.test.ts', 'error: b.js filtered out because the policy is broken'],
+    ],
     ['the message says only that tests failed', ['Unit tests failed'], ['Unit tests failed']],
     [
       'the output above a nested header differs',
@@ -490,6 +516,7 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       ...header,
       'src/a.ts:3:5 error',
       EXIT,
+      'Prepare all required actions',
       '##[group]Run ./.github/actions/notify',
       '##[endgroup]',
       'error: from the step after',
@@ -505,14 +532,15 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
     expect(proveBaseWait(gh, 5684).verdict).toBe('unproven');
   });
 
-  it('accepts a base that reports further advisories', () => {
+  it('is unproven when the base reports a failure the PR does not show', () => {
     const gh = incident();
     gh.runs.delete(BASE_RED);
-    const more = scanLog(T_BASE, [PARSE5, DOMUTILS]).replace(/^.*Total 1 package.*\n/m, '');
-    gh.check(BASE_RED, T_BASE, more);
-    gh.runs.delete(HEAD);
-    gh.check(HEAD, T_PR, scanLog(T_PR, [PARSE5]).replace(/^.*Total 1 package.*\n/m, ''));
-    expect(proveBaseWait(gh, 5684).verdict).toBe('base-red');
+    gh.check(BASE_RED, T_BASE, scanLog(T_BASE, [PARSE5], ['could not reach the registry']));
+    expect(proveBaseWait(gh, 5684)).toEqual({
+      verdict: 'unproven',
+      reason: "'Security Checks' lacks something its base run prints",
+      log_line: 'could not reach the registry',
+    });
   });
 
   it('compares only what the failed step printed', () => {

@@ -117,9 +117,11 @@ const EXIT_LINE_RE = /^##\[error\]Process completed with exit code \d+\.?$/;
  */
 const NOISE = [
   /^##\[(?:start|end)-action [^\]]*\]$/, // the runner timing a composite action's steps
-  /^(?:✓|✔|√|PASS \S+\.\w+|ok \d+\b|ok\s+\S+\s+[\d.]+s$)/, // one test or test file that passed
+  // One test or test file that passed.
+  /^(?:[✓✔√](?!.*\b[1-9]\d* (?:failed|errors?)\b)|PASS \S+\.\w+$|ok \d+\b|ok\s+\S+\s+[\d.]+s$)/,
   /^(?:Duration|Time:|Start at)\s+[\d:]/,
-  /\bfiltered out because\b/i, // a scanner explaining a finding it was told to ignore
+  // A scanner explaining a finding it was told to ignore.
+  /^(?:GHSA|CVE|RUSTSEC)-\S+ (?:and \d+ alias(?:es)? )?ha(?:s|ve) been filtered out because\b/,
   /^Scanned \S+ file and found \d+ packages?$/,
   /^End status: \d+ dirs visited\b/,
 ];
@@ -144,22 +146,18 @@ export interface Evidence {
   specific: string[];
 }
 
+/** The result line of one failed test or test file, which ends in how long it ran. */
+const FAILED_TEST_RE = /^(?:[●✕✗✘✖×❯]|--- FAIL|FAIL\b)/;
+
 function normaliseLine(line: string): string {
-  return (
-    line
-      .replace(/\/tmp\/[^/\s]+/g, '/tmp/*')
-      .replace(/\b\d{2}:\d{2}:\d{2}\b/g, '*')
-      // How long something took: in brackets, or closing the line. A duration anywhere else may
-      // be the value a test failed on.
-      .replace(/\(\d+(?:\.\d+)?\s?(?:ms|s|m)\)/g, '(*)')
-      .replace(/(\)| in) \d+(?:\.\d+)?\s?(?:ms|s|m)$/, '$1 *')
-      // How many tests passed changes with every PR that adds one.
-      .replace(/^(?:Tests|Test Files|Test Suites|Snapshots)\b.*/, (total) =>
-        total.replace(/\b\d+ (?:passed|skipped|todo|total)\b(?: \(\d+\)|[\s,|]*)/g, '')
-      )
-      .replace(/\s+/g, ' ')
-      .trim()
-  );
+  let text = line;
+  // Any other duration may be the value a test failed on, so it stays.
+  if (FAILED_TEST_RE.test(text)) text = text.replace(/\s\(?\d+(?:\.\d+)?\s?(?:ms|s)\)?$/, ' *');
+  // How many tests passed changes with every PR that adds one.
+  if (/^(?:Tests|Test Files|Test Suites|Snapshots)\b/.test(text)) {
+    text = text.replace(/\b\d+ (?:passed|skipped|todo|total)\b(?: \(\d+\)|[\s,|]*)/g, '');
+  }
+  return text.replace(/\s+/g, ' ').trim();
 }
 
 interface LogLine {
@@ -192,6 +190,9 @@ function headerEnd(lines: LogLine[], start: number): number | null {
   }
   return null;
 }
+
+/** What the runner prints before it opens a composite action, and before its cleanup. */
+const NEXT_STEP = new Set(['Prepare all required actions', 'Post job cleanup.']);
 
 /** Whether a step of the job starts here. A composite action without inputs has an empty header. */
 function opensStep(lines: LogLine[], i: number): boolean {
@@ -237,7 +238,7 @@ function stepOutput(log: string[], step: FailedStep): string[] {
     // What comes after the step. A program can print such lines too, so they only count where
     // the step can really have ended.
     const ended = exited && lastSecond !== null && i >= lastSecond;
-    if (ended && (text === 'Post job cleanup.' || opensStep(lines, i))) break;
+    if (ended && (NEXT_STEP.has(text) || opensStep(lines, i))) break;
     exited ||= EXIT_LINE_RE.test(text);
     const last = headerEnd(lines, i);
     if (last === null) out.push(text);
@@ -276,21 +277,12 @@ function ghsaCase(id: string): string {
   return `GHSA${id.slice(4).toLowerCase()}`;
 }
 
-/** The first line `pr` has that `base` lacks (or has fewer of), or null when all are covered. */
-function uncoveredLine(pr: Evidence, base: Evidence): string | null {
-  for (const [line, count] of pr.lines) {
-    if ((base.lines.get(line) ?? 0) < count) return line;
+/** The first line `a` has that `b` lacks (or has fewer of), or null when there is none. */
+function extraLine(a: Evidence, b: Evidence): string | null {
+  for (const [line, count] of a.lines) {
+    if ((b.lines.get(line) ?? 0) < count) return line;
   }
   return null;
-}
-
-/**
- * Whether the PR's log shows every failure the base's log names. When it does not, the PR may
- * have failed at something it did not print. Extra advisories on the base are no such sign: the
- * scan names each one it found.
- */
-function showsBaseFailures(pr: Evidence, base: Evidence): boolean {
-  return base.specific.every((l) => pr.lines.has(l) || l.search(ADVISORY_RE) !== -1);
 }
 
 /** What names this cause in a milestone: the advisory ids, else a hash of the failure lines. */
@@ -426,7 +418,7 @@ export type ProofVerdict =
   | {
       verdict: 'pending' | 'passing' | 'unproven' | 'unknown';
       reason: string;
-      /** The line only the PR's log has. Written by the code under test: data, never advice. */
+      /** The line only one of the two logs has. Written by the code under test: data, never advice. */
       log_line?: string;
     };
 
@@ -488,7 +480,9 @@ function proveCheck(
   if (theirs.evidence === null || theirs.step !== mine.step) {
     return unproven(`'${name}' fails at step '${mine.step}' here, but not only there on the base`);
   }
-  const line = uncoveredLine(mine.evidence, theirs.evidence);
+  // Both ways: a line only the base has may be the failure this PR does not share, and then the
+  // PR's own failure was silent.
+  const line = extraLine(mine.evidence, theirs.evidence);
   if (line !== null) {
     return {
       verdict: 'unproven',
@@ -496,8 +490,13 @@ function proveCheck(
       log_line: line,
     };
   }
-  if (!showsBaseFailures(mine.evidence, theirs.evidence)) {
-    return unproven(`'${name}' does not show the failure its base run names`);
+  const missing = extraLine(theirs.evidence, mine.evidence);
+  if (missing !== null) {
+    return {
+      verdict: 'unproven',
+      reason: `'${name}' lacks something its base run prints`,
+      log_line: missing,
+    };
   }
   return { base, evidence: mine.evidence };
 }
