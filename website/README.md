@@ -16,7 +16,7 @@ npm run check:links  # after a build: every internal link/anchor in dist/ resolv
                      # GitHub link to a repo file points at a file that exists
 ```
 
-Needs Node 22.23.4+ (Astro 7's minimum).
+Needs Node 22.23.4+ (the minimum of Astro 7.5.3, and what CI runs).
 
 `package.json` has one `overrides` entry: svgo 4.1.0, which Astro depends on, still asks for
 `css-select` 6 and `css-what` 7, whose advisories are only fixed in later majors. Remove it once svgo
@@ -46,7 +46,7 @@ defaults to `https://ai-dossier.dev`; `npm run check:canonical` fails the build 
 | Install Command | `npm ci` |
 | Build Command | `npm run build` |
 | Output Directory | `dist` |
-| Node.js version | 22.x |
+| Node.js version | taken from `engines.node`, which overrides the project setting; a `>=` range gets Vercel's latest major |
 | Include files outside Root Directory | enabled (the default): the build reads `../docs` |
 
 No analytics, cookies or third-party requests.
