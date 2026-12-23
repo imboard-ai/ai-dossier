@@ -1,5 +1,6 @@
-import { defineCollection, z } from 'astro:content';
+import { defineCollection } from 'astro:content';
 import { glob } from 'astro/loaders';
+import { z } from 'astro/zod';
 import { docId, isExcluded } from './lib/docs-links.mjs';
 
 // The docs collection reads the repo's own `docs/` markdown in place (../docs relative to
