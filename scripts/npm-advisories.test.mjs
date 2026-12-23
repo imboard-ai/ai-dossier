@@ -1,8 +1,17 @@
 // Runs the real action script against a throwaway Git repository, a fake `npm` that prints reports
 // in npm's own shape, and a local stand-in for the GitHub API. Nothing leaves this machine.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,12 +20,15 @@ import { parse } from 'yaml';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const script = join(root, '.github/actions/npm-advisories/audit.mjs');
+const SEMVER = dirname(createRequire(import.meta.url).resolve('semver/package.json'));
 const TITLE = 'npm audit: advisories in production dependencies (.)';
 
-// Reports every `<package>@<version>` that ADVISORIES names, plus a dependent that only names the
-// package, as npm does. FAIL is `<side>:<kind>`; the base is the side outside REPO.
+// Reports as npm does: an entry per package name (not folder name), with the advisories that apply
+// to at least one production copy, and one list of affected copies for all of them. Also adds a
+// dependent that only names the package. FAIL is `<side>:<kind>`; the base is the side outside REPO.
 const FAKE_NPM = `#!/usr/bin/env node
 const { readFileSync } = require('node:fs');
+const semver = require('semver');
 const arg = (name, or) => process.argv.find((a) => a.startsWith(name + '='))?.split('=')[1] ?? or;
 const dir = arg('--prefix', process.cwd());
 const [side, kind] = (process.env.FAIL ?? '').split(':');
@@ -28,21 +40,40 @@ if (side === (dir.startsWith(process.env.REPO) ? 'current' : 'base')) {
 }
 const levels = ['info', 'low', 'moderate', 'high', 'critical'];
 const known = JSON.parse(process.env.ADVISORIES);
+const copies = {};
+for (const [path, entry] of Object.entries(JSON.parse(readFileSync(dir + '/package-lock.json')).packages)) {
+  if (!path || entry.dev || entry.link) continue;
+  (copies[entry.name ?? path.split('node_modules/').at(-1)] ??= []).push([path, entry.version]);
+}
 const vulnerabilities = {};
 let worst = -1;
-for (const [path, entry] of Object.entries(JSON.parse(readFileSync(dir + '/package-lock.json')).packages)) {
-  const name = path.split('node_modules/').at(-1);
-  const via = known[name + '@' + entry.version];
-  if (!via || entry.dev) continue;
+for (const [name, list] of Object.entries(copies)) {
+  const hit = (a) => list.filter(([, v]) => semver.satisfies(v, a.range, { includePrerelease: true, loose: true }));
+  const via = (known[name] ?? []).filter((a) => hit(a).length > 0);
+  if (via.length === 0) continue;
   const level = Math.max(...via.map((a) => levels.indexOf(a.severity)));
   worst = Math.max(worst, level);
-  const old = vulnerabilities[name] ?? { via: [], nodes: [] };
-  vulnerabilities[name] = { name, severity: levels[level], via: [...old.via, ...via], nodes: [...old.nodes, path] };
+  const nodes = [...new Set(via.flatMap(hit).map(([path]) => path))];
+  vulnerabilities[name] = { name, severity: levels[level], via, nodes };
   vulnerabilities['uses-' + name] = { name: 'uses-' + name, severity: levels[level], via: [name], nodes: [] };
 }
 process.stdout.write(JSON.stringify({ auditReportVersion: 2, vulnerabilities, metadata: {} }));
 process.exitCode = worst >= levels.indexOf(arg('--audit-level', 'low')) ? 1 : 0;
 `;
+/** A report that names `old` once: `via` and `nodes` as given. */
+const report = (range, nodes) => [
+  1,
+  JSON.stringify({
+    auditReportVersion: 2,
+    vulnerabilities: {
+      old: {
+        severity: 'high',
+        via: [{ url: 'GHSA-aaaa-aaaa-aaaa', severity: 'high', range }],
+        nodes,
+      },
+    },
+  }),
+];
 const FAILURES = {
   'npm error': [1, '{"error":{"code":"ENOLOCK","summary":"no lockfile"}}'],
   'unreachable registry': [1, '{"message":"request failed, reason: ECONNREFUSED","error":{}}'],
@@ -61,23 +92,30 @@ const FAILURES = {
     1,
     '{"auditReportVersion":2,"vulnerabilities":{"a":{"severity":"high","via":["a"],"nodes":[]}}}',
   ],
+  'an advisory without a range': report(undefined, ['node_modules/old']),
+  'a range that cannot be parsed': report('not a range', ['node_modules/old']),
+  'an advisory that lists no copy': report('<2.0.0', []),
+  'a copy that is not in the lockfile': report('<2.0.0', ['node_modules/gone']),
+  'a copy whose version cannot be parsed': report('*', ['node_modules/odd']),
+  'copies that are all outside the range': report('>=5.0.0', ['node_modules/old']),
   'a failure with an empty report': [1, '{"auditReportVersion":2,"vulnerabilities":{}}'],
 };
 
-const advisory = (id, severity = 'high', title = `${id} title`) => ({
+const advisory = (id, range, severity = 'high', title = `${id} title`) => ({
   source: 1,
+  range,
   title,
   url: `https://github.com/advisories/GHSA-${id}-${id}-${id}`,
   severity,
 });
 const ADVISORIES = {
-  'old@1.0.0': [advisory('aaaa')],
-  'old@1.1.0': [advisory('aaaa')],
-  'new@1.0.0': [advisory('bbbb', 'critical')],
-  'mild@1.0.0': [advisory('cccc', 'moderate')],
-  'mild@2.0.0': [advisory('cccc', 'high')],
+  // Two advisories with different ranges, like qs: a copy of 2.x has only the moderate one.
+  old: [advisory('aaaa', '<2.0.0'), advisory('dddd', '<2.5.0', 'moderate')],
+  new: [advisory('bbbb', '<2.0.0', 'critical')],
+  mild: [advisory('cccc', '<2.0.0', 'moderate'), advisory('cccc', '>=2.0.0 <3.0.0', 'high')],
 };
 const OLD = 'GHSA-aaaa-aaaa-aaaa';
+const nested = 'x/node_modules/old';
 const NEW = 'GHSA-bbbb-bbbb-bbbb';
 
 let temp;
@@ -136,6 +174,9 @@ beforeEach(() => {
   mkdirSync(repo);
   writeFileSync(join(temp, 'bin/npm'), FAKE_NPM);
   chmodSync(join(temp, 'bin/npm'), 0o755);
+  // npm ships the semver that the action loads.
+  mkdirSync(join(temp, 'bin/node_modules'));
+  symlinkSync(SEMVER, join(temp, 'bin/node_modules/semver'));
   env = {
     PATH: [join(temp, 'bin'), dirname(process.execPath), process.env.PATH].join(delimiter),
     HOME: temp,
@@ -184,44 +225,83 @@ describe('mode pr', () => {
     );
   });
 
-  it('fails an advisory left on a package whose version the pull request changes', async () => {
+  // `old` 1.x has a high advisory; 2.0.0 has only a moderate one; 3.0.0 is fixed.
+  const moves = {
+    'passes a new copy that only has an advisory below the threshold': [
+      { old: '1.0.0' },
+      { old: '1.0.0', [nested]: '2.0.0' },
+      0,
+    ],
+    'passes a fixed copy added next to a vulnerable one': [
+      { old: '1.0.0' },
+      { old: '1.0.0', [nested]: '3.0.0' },
+      0,
+    ],
+    'passes when the fixed copy goes and the vulnerable one stays': [
+      { old: '1.0.0', [nested]: '3.0.0' },
+      { old: '1.0.0' },
+      0,
+    ],
+    'fails a move from one vulnerable version to another': [{ old: '1.0.0' }, { old: '1.1.0' }, 1],
+    'fails a second vulnerable version': [{ old: '1.0.0' }, { old: '1.0.0', [nested]: '1.1.0' }, 1],
+    'passes the same vulnerable version moved to another path': [
+      { old: '3.0.0', [nested]: '1.0.0' },
+      { old: '3.0.0', 'y/node_modules/old': '1.0.0' },
+      0,
+    ],
+    // A known limit, in the README: install paths are not compared.
+    'passes a vulnerable version the base has, now used directly': [
+      { old: '3.0.0', [nested]: '1.0.0' },
+      { old: '1.0.0' },
+      0,
+    ],
+    'fails a vulnerable prerelease': [{ old: '1.0.0' }, { old: '2.0.0-beta.1' }, 1],
+    'fails a vulnerable bundled copy': [
+      { old: '1.0.0' },
+      { old: '1.0.0', [nested]: { version: '1.1.0', inBundle: true } },
+      1,
+    ],
+    'fails a vulnerable version behind an alias': [
+      { old: '1.0.0' },
+      { old: '1.0.0', other: { name: 'old', version: '1.1.0' } },
+      1,
+    ],
+    'passes an alias of a vulnerable version the base has': [
+      { old: '1.0.0' },
+      { old: '3.0.0', other: { name: 'old', version: '1.0.0' } },
+      0,
+    ],
+    'fails a version the base has only as a dev dependency': [
+      { old: { version: '1.0.0', dev: true } },
+      { old: '1.0.0' },
+      1,
+    ],
+  };
+  for (const [name, [before, after, expected]] of Object.entries(moves)) {
+    it(name, async () => {
+      pullRequest(
+        () => lock(before),
+        () => lock(after)
+      );
+      const { status, out } = await run();
+      expect(status, out).toBe(expected);
+    });
+  }
+
+  it('names the version that is new, not the one the base has', async () => {
     pullRequest(
       () => lock({ old: '1.0.0' }),
-      () => lock({ old: '1.1.0' })
+      () => lock({ old: '1.0.0', [nested]: '1.1.0' })
     );
-    const { status, out } = await run();
-    expect(status, out).toBe(1);
-    expect(out).toMatch(new RegExp(`npm advisories left on a package.*: 1.*\\n +${OLD} old@1.1.0`));
-  });
-
-  it('fails a second vulnerable copy of a package the base already has', async () => {
-    pullRequest(
-      () => lock({ old: '1.0.0' }),
-      () => lock({ old: '1.0.0', 'x/node_modules/old': '1.1.0' })
-    );
-    expect((await run()).status).toBe(1);
-  });
-
-  it('passes a fixed copy added next to one the base already has', async () => {
-    pullRequest(
-      () => lock({ old: '1.0.0' }),
-      () => lock({ old: '1.0.0', 'x/node_modules/old': '2.0.0' })
-    );
-    expect((await run()).status).toBe(0);
-  });
-
-  it('fails when the pull request drops the fixed copy and keeps the affected one', async () => {
-    pullRequest(
-      () => lock({ old: '1.0.0', 'x/node_modules/old': '2.0.0' }),
-      () => lock({ old: '1.0.0' })
-    );
-    expect((await run()).status).toBe(1);
+    const { out } = await run();
+    expect(out).toMatch(new RegExp(`Already on the base.*\\n +${OLD} old@1.0.0 `));
+    expect(out).toMatch(new RegExp(`added by this pull request: 1\\..*\\n +${OLD} old@1.1.0 `));
   });
 
   it('passes when the pull request removes the advisory', async () => {
     pullRequest(
       () => lock({ old: '1.0.0' }),
-      () => lock({ old: '2.0.0' })
+      () => lock({ old: '3.0.0' })
     );
     const { status, out } = await run();
     expect(status, out).toBe(0);
@@ -290,12 +370,17 @@ describe('mode pr', () => {
   });
 
   it('keeps untrusted advisory text on its own line', async () => {
-    const hostile = advisory('bbbb', 'high', 'x\n::error::forged\r\n::stop-commands::y ##[error]z');
+    const hostile = advisory(
+      'bbbb',
+      '*',
+      'high',
+      'x\n::error::forged\r\n::stop-commands::y ##[error]z'
+    );
     pullRequest(
       () => lock({}),
       () => lock({ new: '1.0.0' })
     );
-    const { out } = await run({ ADVISORIES: JSON.stringify({ 'new@1.0.0': [hostile] }) });
+    const { out } = await run({ ADVISORIES: JSON.stringify({ new: [hostile] }) });
     expect(out).not.toMatch(/^\s*::(error::forged|stop-commands)|##\[/m);
     expect(out).toContain(NEW);
   });
@@ -306,14 +391,14 @@ describe('a broken scan', () => {
     for (const kind of Object.keys(FAILURES)) {
       it(`fails the pull request step: ${kind}, ${side} side`, async () => {
         pullRequest(
-          () => lock({ old: '1.0.0' }),
+          () => lock({ old: '1.0.0', odd: 'one' }),
           () => write('README.md', 'docs only')
         );
         const { status, out } = await run({ FAIL: `${side}:${kind}` });
         expect(status, out).toBe(2);
         expect(out).toContain('::error::The advisory scan is broken');
         expect(out).toContain(`the ${side} lockfile`);
-        expect(out).not.toMatch(/introduces no advisory|^::error::from npm/m);
+        expect(out).not.toMatch(/adds no vulnerable version|^::error::from npm/m);
       });
     }
   }
@@ -337,6 +422,32 @@ describe('a broken scan', () => {
       expect(out).toContain('::error::The advisory scan is broken');
     });
   }
+
+  it('fails when a listed copy is outside every range, though another copy is inside', async () => {
+    pullRequest(
+      () => lock({ old: '1.0.0', [nested]: '3.0.0' }),
+      () => write('README.md', 'docs only')
+    );
+    const FAILURES = JSON.stringify({
+      stray: report('<2.0.0', ['node_modules/old', 'node_modules/x/node_modules/old']),
+    });
+    const { status, out } = await run({ FAIL: 'current:stray', FAILURES });
+    expect(status, out).toBe(2);
+    expect(out).toContain('old@3.0.0');
+  });
+
+  it("fails when npm's semver cannot be loaded, whatever the project has installed", async () => {
+    pullRequest(
+      () => lock({ old: '1.0.0' }),
+      () => write('README.md', 'docs only')
+    );
+    mkdirSync(join(repo, 'node_modules'));
+    symlinkSync(SEMVER, join(repo, 'node_modules/semver'));
+    rmSync(join(temp, 'bin/node_modules'), { recursive: true });
+    const { status, out } = await run();
+    expect(status, out).toBe(2);
+    expect(out).toMatch(/::error::The advisory scan is broken.*semver/);
+  });
 
   it('refuses a checkout whose first parent is not the base', async () => {
     pullRequest(
@@ -463,7 +574,7 @@ describe('mode full', () => {
   for (const kind of Object.keys(FAILURES)) {
     it(`a broken scan fails and leaves the open issue alone: ${kind}`, async () => {
       issue({ title: TITLE, body: 'as it was' });
-      onMain({});
+      onMain({ old: '1.0.0', odd: 'one' });
       const { status, out } = await run({ FAIL: `current:${kind}` });
       expect(status, out).toBe(2);
       expect(calls).toBe(0);
@@ -508,8 +619,8 @@ describe('mode full', () => {
 
   it('keeps untrusted advisory text inside its code span', async () => {
     onMain({ new: '1.0.0' });
-    const hostile = advisory('bbbb', 'high', '`\n\n# Heading @someone `x`');
-    await run({ ADVISORIES: JSON.stringify({ 'new@1.0.0': [hostile] }) });
+    const hostile = advisory('bbbb', '*', 'high', '`\n\n# Heading @someone `x`');
+    await run({ ADVISORIES: JSON.stringify({ new: [hostile] }) });
     const row = issues[0].body.split('\n').find((line) => line.startsWith('- '));
     expect(row).toMatch(/, high: `[^`]*# Heading @someone[^`]*`$/);
   });
@@ -544,8 +655,10 @@ describe('the wiring', () => {
   it('gives the pull request check a deep enough checkout and no write access or token', () => {
     const ci = load('.github/workflows/ci.yml');
     const { steps, permissions } = ci.jobs.test;
-    const step = steps.find((s) => s.name === 'Security audit');
-    expect(step).toEqual({ name: 'Security audit', uses: action, with: { mode: 'pr' } });
+    expect(steps.filter((s) => s.uses === action)).toEqual([
+      { name: 'Security audit', uses: action, with: { mode: 'pr' } },
+      { name: 'Security audit (website)', uses: action, with: { mode: 'pr', folder: 'website' } },
+    ]);
     expect(steps[0].with['fetch-depth']).toBe(2);
     expect(permissions ?? ci.permissions).toEqual({ contents: 'read' });
   });
