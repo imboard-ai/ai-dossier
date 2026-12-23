@@ -419,7 +419,7 @@ through a separate pass with its own claim/reconcile logic — see
 ### Waiting for a red base branch (#1418)
 
 A unit whose agent exits on `ship blocked reason=base-red` is parked, not recovered: the CLI
-proved that its PR is blocked only by a failure on the base branch
+proved that its PR is blocked only by security advisories the base branch has too
 ([how](../../cli/README.md#waiting-for-a-red-base-branch-1418)). It holds no slot and spends no
 retry or escalation. The entry carries `reason: base-red:<check>` and `base_wait_checked_at`, and
 `sched status` lists it as "waiting for its base branch".

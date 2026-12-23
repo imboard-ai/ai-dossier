@@ -4,8 +4,9 @@
  * Two questions, both answered from GitHub and never from what an agent says:
  *
  * - {@link proveBaseWait}: is every failing check on this PR's head failing for a cause the
- *   base branch already has? Anything short of proof is `unproven`, which sends the run to
- *   its ordinary CI fix loop.
+ *   base branch already has? Only a security advisory counts as a cause, and only when the
+ *   failed step printed exactly the same on the base. Anything short of that is `unproven`,
+ *   which sends the run to its ordinary CI fix loop.
  * - {@link checkBaseWait}: has the base moved past that failure, so the run can resume?
  *
  * All reads go through {@link BaseWaitReader}, so both are testable offline. A reader method
@@ -29,6 +30,9 @@ export const BASE_WAIT_LIMIT_HOURS = 72;
 
 /** Waits one run may record for the same check and cause: a base that keeps flipping ends here. */
 export const BASE_WAIT_MAX_REPEATS = 5;
+
+/** Longest list of advisory ids a milestone carries. */
+const MAX_CAUSE = 2000;
 
 /** Base commits walked, newest first, when looking for a check's latest result. */
 export const BASE_WALK_LIMIT = 30;
@@ -111,55 +115,21 @@ const ADVISORY_RE = /\b(GHSA(?:-[0-9a-z]{4}){3}|CVE-\d{4}-\d{4,}|RUSTSEC-\d{4}-\
 const EXIT_LINE_RE = /^##\[error\]Process completed with exit code \d+\.?$/;
 
 /**
- * The only lines left out of the comparison: what the runner, a test runner or the scanner
- * prints about its own timing, and findings it was told to ignore. Every other line counts.
+ * Rows of a results table, and links to an advisory: a scanner reporting a finding. A list of
+ * ignored ids is neither. Nothing else counts as a cause: two test or compiler logs can agree
+ * while the failures do not, and those stay with the ordinary fix loop.
  */
-const NOISE = [
-  /^##\[(?:start|end)-action [^\]]*\]$/, // around each step of a composite action
-  /^\s*Duration +[\d.]+m?s(?: \(.*\))?$/,
-  /^\s*Time: +[\d.]+ m?s(?:, estimated [\d.]+ m?s)?$/,
-  /^\s*Start at +\d{2}:\d{2}:\d{2}$/,
-  /^(?:GHSA|CVE|RUSTSEC)-\S+ (?:and \d+ alias(?:es)? )?ha(?:s|ve) been filtered out because\b/,
-  /^End status: \d+ dirs visited\b/,
-];
-
-/** Result lines whose last word is how long a test or test file ran. */
-const TIMED_RE = /^\s*(?:[✓✔√] |--- (?:PASS|FAIL): |PASS |FAIL |ok\s)/;
-
-/** Any other duration may be the value a test failed on, so it stays. */
-function withoutRunTime(line: string): string {
-  if (!TIMED_RE.test(line)) return line;
-  return line.replace(/\s(?:\(\d+(?:\.\d+)? ?m?s\)|\d+(?:\.\d+)?m?s)$/, ' *');
-}
-
-/** Rows of a results table, and links to an advisory. A list of ignored ids is neither. */
 const FINDING_RE = /^\s*[|│┃]|github\.com\/advisories\//;
 
-/** `src/a.ts(3,5): error TS2322: …`, `a.c:3:5: error: …`, `src/a.ts:3:5 lint/style/useConst`. */
-const POSITION_RE =
-  /^(?:##\[error\])?\s*[^\s:(]*\w\.[A-Za-z]\w*(?::\d+(?::\d+)?|\(\d+(?:,\d+)?\)):?\s+(?:.*\berror\b|lint\/\w+\/\w+)/i;
-const NOT_THE_FAILURE_RE = /warn|deprecat|\bfailed\b|\bexit/i;
-
-/**
- * The line shapes that name the failure itself. Anything else, such as "Unit tests failed" or
- * "see report.html", could be printed for any failure, so on its own it proves nothing.
- */
-const NAMES_FAILURE: Array<(line: string) => boolean> = [
-  (l) => FINDING_RE.test(l) && l.search(ADVISORY_RE) !== -1,
-  (l) => POSITION_RE.test(l) && !NOT_THE_FAILURE_RE.test(l),
-  (l) => /^\s*\d+:\d+\s+error\s+\S/.test(l), // ESLint, below the file it is about
-  (l) => /^\s*FAIL(?:ED)?\s+\S*[\w\])]\.[A-Za-z]\w*(?:::\S+)?(?:\s+[>(*-].*)?$/.test(l), // a test file
-  (l) => /^\s*--- FAIL: \S/.test(l), // a Go test
-  (l) => /^\[warn\] \S+\.\w+$/.test(l), // a file Prettier would change
-];
+/** The one line two scans of the same tree differ in: how long OSV-Scanner took. */
+const SCAN_TIME_RE =
+  /^End status: \d+ dirs visited, \d+ inodes visited, \d+ Extract calls, \S+ elapsed, \S+ wall time$/;
 
 export interface Evidence {
-  /** What the step printed, in order, without noise. */
+  /** What the step printed, in order. */
   lines: string[];
   /** Advisory ids reported as findings, sorted. */
   advisories: string[];
-  /** The lines that name the failure itself. */
-  specific: string[];
 }
 
 interface LogLine {
@@ -194,9 +164,6 @@ function headerEnd(lines: LogLine[], start: number): number | null {
   return null;
 }
 
-/** What the runner prints before it opens a composite action, and before its cleanup. */
-const NEXT_STEP = new Set(['Prepare all required actions', 'Post job cleanup.']);
-
 /** Whether a step of the job starts here. A composite action without inputs has an empty header. */
 function opensStep(lines: LogLine[], i: number): boolean {
   if (lines[i].inner || !lines[i].text.startsWith(HEADER_START)) return false;
@@ -204,17 +171,18 @@ function opensStep(lines: LogLine[], i: number): boolean {
 }
 
 /**
- * What one failed step printed, without the runner's framing. Step times have whole-second
- * precision, so a step's window also holds the end of the step before it, all of any step that
- * started in the same second, and the start of the steps after it. Anything ambiguous is kept:
- * an extra line can only make a failure harder to prove.
+ * What one failed `run:` step printed. Step times have whole-second precision, so a step's
+ * window also holds the end of the step before it, all of any step that started in the same
+ * second, and the start of the steps after it.
+ *
+ * Null when the step's own lines cannot be told apart for certain: it is an action (a composite
+ * one runs several steps, any of which may fail), or not exactly one command in the window
+ * ended with an error.
  */
-function stepOutput(log: string[], step: FailedStep): string[] {
+function stepOutput(log: string[], step: FailedStep): string[] | null {
   const from = Date.parse(step.startedAt);
   const end = Date.parse(step.completedAt);
   const lines: LogLine[] = [];
-  /** Index in `lines` of the first line of the step's last second. */
-  let lastSecond: number | null = null;
   let inside = false;
   let inner = false;
   for (const raw of log) {
@@ -225,44 +193,30 @@ function stepOutput(log: string[], step: FailedStep): string[] {
     const text = body.replace(ANSI_RE, '').trim();
     if (text.startsWith('##[start-action ')) inner = true;
     if (text.startsWith('##[end-action ')) inner = false;
-    if (!inside) continue;
-    if (at === end) lastSecond ??= lines.length;
-    lines.push({ body, text, inner });
+    if (inside) lines.push({ body, text, inner });
   }
 
   const openers = [...lines.keys()].filter((i) => opensStep(lines, i));
-  let start = openers[step.sameSecond] ?? 0;
-  // With an error above the header, nothing says for certain which step printed it.
-  if (lines.slice(0, start).some((l) => l.text.startsWith('##[error]'))) start = 0;
-  const out: string[] = [];
-  let exited = false;
-  for (let i = start; i < lines.length; i++) {
-    const { text } = lines[i];
-    // What comes after the step. A program can print such lines too, so they only count where
-    // the step can really have ended.
-    const ended = exited && lastSecond !== null && i >= lastSecond;
-    if (ended && (NEXT_STEP.has(text) || opensStep(lines, i))) break;
-    exited ||= EXIT_LINE_RE.test(text);
-    const last = headerEnd(lines, i);
-    if (last === null) out.push(lines[i].body.replace(ANSI_RE, '').trimEnd());
-    else i = last;
-  }
-  // The end of the file, or a blank line before whatever came next.
-  while (out[out.length - 1] === '') out.pop();
-  return out;
+  const start = openers[step.sameSecond];
+  const last = start === undefined ? null : headerEnd(lines, start);
+  if (start === undefined || last === null) return null;
+  // Only a `run:` step has a shell; an action has inputs.
+  if (!lines.slice(start, last).some((l) => l.body.startsWith('shell:'))) return null;
+  const exits = [...lines.keys()].filter((i) => EXIT_LINE_RE.test(lines[i].text));
+  if (exits.length !== 1 || exits[0] < last) return null;
+  // The runner prints the exit line itself, after everything the command printed.
+  return lines.slice(last + 1, exits[0] + 1).map((l) => l.body.replace(ANSI_RE, '').trimEnd());
 }
 
-/** What a job said while its failed step ran, in a form two runs can be compared by. */
-export function extractEvidence(log: string, step: FailedStep): Evidence {
-  const lines = stepOutput(log.split('\n'), step)
-    .filter((line) => !NOISE.some((re) => re.test(line)))
-    .map(withoutRunTime);
-  const specific = lines.filter((line) => NAMES_FAILURE.some((names) => names(line)));
-  const ids = specific
+/** What a job's failed step said, in a form two runs can be compared by; null when unclear. */
+export function extractEvidence(log: string, step: FailedStep): Evidence | null {
+  const lines = stepOutput(log.split('\n'), step)?.filter((l) => !SCAN_TIME_RE.test(l));
+  if (lines === undefined) return null;
+  const ids = lines
     .filter((line) => FINDING_RE.test(line))
     .flatMap((line) => line.match(ADVISORY_RE) ?? [])
     .map((id) => id.toUpperCase().replace(/^GHSA.*/, ghsaCase));
-  return { lines, advisories: [...new Set(ids)].sort(), specific };
+  return { lines, advisories: [...new Set(ids)].sort() };
 }
 
 /** GHSA ids are written `GHSA-` plus lower case. */
@@ -280,19 +234,6 @@ function firstDifference(a: Evidence, b: Evidence): string | null {
     if (a.lines[i] !== b.lines[i]) return a.lines[i] ?? b.lines[i];
   }
   return null;
-}
-
-/** What names this cause in a milestone: the advisory ids, else a hash of the failure lines. */
-function causeOf(evidence: Evidence[]): string {
-  const ids = [...new Set(evidence.flatMap((e) => e.advisories))].sort().join(',');
-  const onlyAdvisories = evidence.every((e) =>
-    e.specific.every((l) => l.search(ADVISORY_RE) !== -1)
-  );
-  if (onlyAdvisories && ids.length <= 1000) return ids;
-  const hash = createHash('sha256')
-    .update(evidence.flatMap((e) => e.specific).join('\n'))
-    .digest('hex');
-  return `sig-${hash.slice(0, 16)}`;
 }
 
 /** A check name as a milestone value: no whitespace, no comma (the list separator). */
@@ -469,8 +410,8 @@ function proveCheck(
 
   const mine = readEvidence(gh, check.jobId, pr.head);
   if (mine === null) return unknown(`the failed job of '${name}'`);
-  if (mine.evidence === null) return unproven(`'${name}' does not have exactly one failed step`);
-  if (mine.evidence.specific.length === 0) return unproven(`'${name}' does not name its cause`);
+  if (mine.evidence === null) return unproven(`'${name}' did not fail in exactly one run step`);
+  if (mine.evidence.advisories.length === 0) return unproven(`'${name}' reports no advisory`);
   const theirs = readEvidence(gh, base.jobId, base.sha);
   if (theirs === null) return unknown(`the base branch's failed job of '${name}'`);
 
@@ -581,6 +522,10 @@ export function proveBaseWait(
   const fix = baseFix === undefined ? undefined : resolveBaseFix(gh, pr, baseFix);
   if (typeof fix === 'object') return fix;
 
+  const ids = new Set(proofs.flatMap((p) => p.evidence.advisories));
+  const cause = [...ids].sort().join(',');
+  if (cause.length > MAX_CAUSE) return unproven(`${ids.size} advisories are too many to record`);
+
   // Newest sighting: a wait ends only on a base result later than every failure in it.
   const { base } = proofs.reduce((a, b) =>
     Date.parse(b.base.startedAt) > Date.parse(a.base.startedAt) ? b : a
@@ -589,7 +534,7 @@ export function proveBaseWait(
     verdict: 'base-red',
     facts: {
       check: [...new Set(failing.map((c) => checkSlug(c.name)))].sort().join(','),
-      cause: causeOf(proofs.map((p) => p.evidence)),
+      cause,
       base: pr.baseRef,
       base_sha: base.sha,
       seen_at: base.startedAt,
@@ -651,8 +596,7 @@ export interface BaseWaitStatus {
 /** Whether every advisory a wait was recorded for is gone from a newer red base run. */
 function causeGone(gh: BaseWaitReader, wait: ParsedMilestone, red: BaseResult): boolean | null {
   const ids = wait.keys.cause.split(',');
-  // A signature cannot be looked up in another log; that wait ends on a pass.
-  if (ids[0].startsWith('sig-') || red.jobId === null) return false;
+  if (red.jobId === null) return false;
   const now = readEvidence(gh, red.jobId, red.sha);
   if (now === null) return null;
   // A log that reports no advisory at all failed before or beside the scan.

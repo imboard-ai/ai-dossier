@@ -216,33 +216,28 @@ describe('#1418 AC1/AC2: a base failure is proven, then recorded', () => {
     );
   });
 
-  it('reads a compiler failure the same way, with a signature as its cause', () => {
-    const gh = incident();
-    const log = (at: string) => `${at}.1Z src/a.ts(3,5): error TS2322: no\n${at}.1Z Found 1 error.`;
-    gh.runs.clear();
-    gh.check(BASE_RED, T_BASE, log(T_BASE));
-    gh.check(HEAD, T_PR, log(T_PR));
-    expect(record(gh, '2026-12-22T01:32:00Z').keys.cause).toMatch(/^sig-[0-9a-f]{16}$/);
-  });
-
-  it('ignores what differs between two runs of the same failure', () => {
+  it('ignores only how long the scanner took', () => {
     const gh = incident();
     const log = (at: string, ms: string) =>
-      [
-        `FAIL src/a.test.ts > adds`,
-        'AssertionError: expected 3 to be 4',
-        `✓ src/b.test.ts (3 tests) ${ms}ms`,
-        `✓ subtracts (${ms} ms)`,
-        `--- FAIL: TestAdds (0.${ms}s)`,
-        `Start at  09:00:${ms.slice(0, 2)}`,
-        `Duration  ${ms}ms (transform ${ms}ms)`,
-      ]
-        .map((l) => `${at}.1Z ${l}`)
-        .join('\n');
+      scanLog(at, [
+        PARSE5,
+        `End status: 0 dirs visited, 1 inodes visited, 1 Extract calls, ${ms}ms elapsed, ${ms}ms wall time`,
+      ]);
     gh.runs.clear();
-    gh.check(BASE_RED, T_BASE, log(T_BASE, '12'));
-    gh.check(HEAD, T_PR, log(T_PR, '345'));
+    gh.check(BASE_RED, T_BASE, log(T_BASE, '43.2'));
+    gh.check(HEAD, T_PR, log(T_PR, '51.9'));
     expect(proveBaseWait(gh, 5684).verdict).toBe('base-red');
+  });
+
+  it('records the advisories of every failing check', () => {
+    const gh = incident();
+    const audit = (at: string) => `${at}.1Z https://github.com/advisories/GHSA-42h4-gpjh-8xhf`;
+    gh.check(BASE_RED, T_BASE, audit(T_BASE), { name: 'Audit' });
+    gh.check(HEAD, T_PR, audit(T_PR), { name: 'Audit' });
+    expect(record(gh, '2026-12-22T01:32:00Z').keys).toMatchObject({
+      check: 'Audit,Security-Checks',
+      cause: 'GHSA-42h4-gpjh-8xhf,GHSA-wp8c-jm64-5g84',
+    });
   });
 });
 
@@ -430,7 +425,6 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       ['FAIL src/a.test.ts'],
       ['FAIL src/a.test.ts', 'error: b.js filtered out because the policy is broken'],
     ],
-    ['the message says only that tests failed', ['Unit tests failed'], ['Unit tests failed']],
     [
       'the output above a nested header differs',
       ['FAIL src/base.test.ts', '##[group]Run y', 'shell: bash', '##[endgroup]', 'Error: a.sh'],
@@ -502,51 +496,66 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       ['src/a.ts(1,2): error TS1: x', 'Time: 95 s over the 90 s budget'],
       ['src/a.ts(1,2): error TS1: x', 'Time: 400 s over the 90 s budget'],
     ],
-    ['only the base shows a second advisory', [PARSE5, DOMUTILS], [PARSE5]],
-    ...[
-      'Lint failed. See reports/lint.html for details',
-      'Compiling src/errors.ts',
-      'src/errors.ts:12 compiled',
-      'tools/gen.py:10: DeprecationWarning: error-prone',
-      '##[error]Unit tests failed',
-      '    at run (scripts/test.js:12:5) error',
-      'scripts/test.js:12:5 Error: tests failed',
-      'make: *** [Makefile:12: test] Error 1',
-      'error: schema.json',
-      ' - GHSA-wp8c-jm64-5g84',
-      'npm warn deprecated a@1.0.0: see b.js',
-    ].map((l): [string, string[], string[]] => [`both only say "${l}"`, [l], [l]]),
-    ['only a package manager wrapper is shared', [ELIFECYCLE], [ELIFECYCLE]],
+    ['only the base shows a second advisory', [DOMUTILS], []],
+    [
+      'a test name ends in another duration',
+      ['FAIL a.test.mjs > gives up after 100ms'],
+      ['FAIL a.test.mjs > gives up after 200ms'],
+    ],
+    ['a printed run time differs', ['Duration  12ms'], ['Duration  9000ms']],
     ['a line nobody recognises is new', ['FAIL a', 'WRN leaks: 0'], ['FAIL a', 'WRN leaks: 1']],
   ];
-  it.each(pairs)('unproven when %s', (_name, base, mine) => {
+  /** One failed step on both sides, whose logs are given line by line. */
+  const verdictOf = (base: string[], mine: string[], over: { header?: string[] } = {}) => {
     const gh = incident();
     gh.runs.clear();
     const log = (at: string, lines: string[]) =>
       [...lines, EXIT].map((l) => `${at}.1Z ${l}`).join('\n');
     gh.check(BASE_RED, T_BASE, log(T_BASE, base));
     gh.check(HEAD, T_PR, log(T_PR, mine));
-    expect(proveBaseWait(gh, 5684).verdict).toBe('unproven');
+    if (over.header) {
+      for (const job of gh.jobs.values()) {
+        const header = over.header.map((l) => `${job.at}.0Z ${l}`).join('\n');
+        job.log = `${header}\n${job.log.slice(job.log.indexOf('##[endgroup]\n') + 13)}`;
+      }
+    }
+    return proveBaseWait(gh, 5684).verdict;
+  };
+
+  // The advisory is on both sides, so it is the other line that has to decide.
+  it.each(pairs)('unproven when %s', (_name, base, mine) => {
+    expect(verdictOf([PARSE5, ...base], [PARSE5, ...mine])).toBe('unproven');
+    expect(verdictOf([PARSE5, ...base], [PARSE5, ...base])).toBe('base-red');
   });
 
-  const causes = [
+  it.each([
     TS2307,
     ESLINT,
-    'src/a.ts:3:5 lint/suspicious/noExplicitAny  FIXABLE',
-    'main.c:3:5: error: expected expression',
-    ' FAIL  src/a.test.ts > adds',
+    'FAIL src/a.test.ts > adds',
     'FAILED tests/test_a.py::test_x - assert 1 == 2',
     '--- FAIL: TestAdds (0.00s)',
     '[warn] src/a.ts',
-    PARSE5,
-    'fix: https://github.com/advisories/GHSA-wp8c-jm64-5g84',
-  ];
-  it.each(causes)('accepts as a cause: %s', (line) => {
-    const gh = incident();
-    gh.runs.clear();
-    gh.check(BASE_RED, T_BASE, `${T_BASE}.1Z ${line}`);
-    gh.check(HEAD, T_PR, `${T_PR}.1Z ${line}`);
-    expect(proveBaseWait(gh, 5684).verdict).toBe('base-red');
+    'Lint failed. See reports/lint.html for details',
+    '##[error]Unit tests failed',
+    ' - GHSA-wp8c-jm64-5g84',
+    'FAIL GHSA-wp8c-jm64-5g84',
+    ELIFECYCLE,
+  ])('unproven when both runs print the same, but no advisory: %s', (line) => {
+    expect(verdictOf([line], [line])).toBe('unproven');
+  });
+
+  it('is unproven when another command in the same second also ended with an error', () => {
+    expect(verdictOf([PARSE5, EXIT], [PARSE5, EXIT])).toBe('unproven');
+  });
+
+  it('is unproven when the step is an action, which can run several commands', () => {
+    const run = ['##[group]Run x', 'shell: bash', '##[endgroup]'];
+    expect(verdictOf([PARSE5], [PARSE5], { header: run })).toBe('base-red');
+    const action = ['##[group]Run ./.github/actions/scan', 'with:', '  a: b', '##[endgroup]'];
+    expect(verdictOf([PARSE5], [PARSE5], { header: action })).toBe('unproven');
+    const bare = ['##[group]Run ./.github/actions/scan', '##[endgroup]', ...run];
+    expect(verdictOf([PARSE5], [PARSE5], { header: bare })).toBe('unproven');
+    expect(verdictOf([PARSE5], [PARSE5], { header: ['no header'] })).toBe('unproven');
   });
 
   it('is unproven when the base never ran the check, whatever the PR reports', () => {
@@ -605,7 +614,7 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       'error: from the step after',
     ].map((l) => `${T_PR}.0Z ${l}`);
     const step = { name: 's', startedAt: `${T_PR}Z`, completedAt: `${T_PR}Z`, sameSecond: 0 };
-    const lines = extractEvidence(log.join('\n'), step).lines;
+    const lines = extractEvidence(log.join('\n'), step)?.lines;
     expect(lines).toEqual(['src/a.ts:3:5 error', EXIT]);
   });
 
@@ -647,9 +656,9 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       ].join('\n'),
       { name: 's', startedAt: `${T_PR}Z`, completedAt: `${T_PR}Z`, sameSecond: 1 }
     );
-    expect(e.lines).toEqual([
+    expect(e?.lines).toEqual([
       'src/a.ts:3:5 lint/suspicious/noExplicitAny',
-      '✓ handles errors *',
+      '✓ handles errors (12 ms)',
       EXIT,
     ]);
   });
