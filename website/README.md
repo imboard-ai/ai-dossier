@@ -49,7 +49,9 @@ defaults to `https://ai-dossier.dev`; `npm run check:canonical` fails the build 
 | Node.js version | taken from `engines.node`, which overrides the project setting; a `>=` range gets Vercel's latest major |
 | Include files outside Root Directory | enabled (the default): the build reads `../docs` |
 
-No analytics, cookies or third-party requests.
+No analytics, cookies or third-party requests. Browser code is never loaded from a CDN: it would be
+missing from `package-lock.json`, so `npm audit` would not cover it. Mermaid, for example, is a normal
+dependency that Vite bundles; only docs pages with a diagram download it.
 
 ## Design system
 
