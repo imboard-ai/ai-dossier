@@ -40,6 +40,7 @@ export type ReviewLevel = 'light' | 'full';
  *   full:  → dispatched → (full-cycle's own phase trail) → shipped → done
  *           #468 detached ship: dispatched → parked{pr} (PR on auto-merge;
  *           the watcher owns the merge wait) → shipped → done
+ *           #1418 base wait: dispatched → parked{pr} → queued (its base was fixed)
  *   slot:  → batched(b) → waiting → in-work → committed(range) → validated
  *              → shipped-in-batch → done
  * failure edges (any state):
@@ -451,11 +452,11 @@ export interface QueueEntry {
   dispatch_profile: string | null;
   /** Current D.1 state. */
   status: IssueStatus;
-  /** Free-form reason attached to failure-edge transitions (evicted/blocked/failed). */
+  /** Free-form reason on a failure edge (evicted/blocked/failed), or `base-red:<check>` (#1418). */
   reason: string | null;
   /**
    * PR number the unit parked on `auto-merge` (#468), from the ship phase's
-   * `awaiting-merge` milestone (`pr=` key). Set when the agent exits parked;
+   * `awaiting-merge` milestone (`pr=` key), or from a `base-red` one (#1418). Set when the agent exits parked;
    * drives the PR watcher until the merge is accepted.
    */
   pr: number | null;
@@ -531,6 +532,8 @@ export interface QueueEntry {
    * park. Optional, so state files from before it stay valid.
    */
   base_wait_checked_at?: string | null;
+  /** #1418: base-wait checks in a row that gave no answer; journaled at 1 and then every 20. */
+  base_wait_unanswered?: number;
   /**
    * #776: ISO time the engine first saw this entry's GitHub issue CLOSED while
    * a cycle slot held it in `recovering` — the "stale-closed" flag. Once set,
@@ -1484,6 +1487,12 @@ export const DEFAULT_PR_POLL_INTERVAL_MS = 150 * 1000;
 
 /** How often a unit waiting for its base branch asks whether it can resume (#1418): 10 min. */
 export const BASE_WAIT_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+
+/**
+ * When the engine ends a base wait itself (#1418): 78 h. The CLI's check ends it at 72 h and
+ * tells the issue; this is for a check that never gives an answer.
+ */
+export const BASE_WAIT_GIVE_UP_MS = 78 * 60 * 60 * 1000;
 
 /**
  * Default idle-tick hard-block label re-read interval (#544): 10 min. Only a

@@ -13,4 +13,9 @@
  * the same name.
  */
 
-export { BATCH_ANCHOR_LABEL, HARD_BLOCK_LABELS, pickHardBlockLabel } from '@ai-dossier/sched';
+export {
+  BATCH_ANCHOR_LABEL,
+  DECISION_PENDING_LABEL,
+  HARD_BLOCK_LABELS,
+  pickHardBlockLabel,
+} from '@ai-dossier/sched';

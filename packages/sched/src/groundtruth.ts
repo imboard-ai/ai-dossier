@@ -184,6 +184,10 @@ export type MergedPrLookup =
   | { kind: 'none' }
   | { kind: 'ambiguous'; matches: number[] };
 
+/** `reason=` values of a ship milestone that waits for its base branch, or stopped to (#1418). */
+export const BASE_WAIT_REASON = 'base-red';
+export const BASE_WAIT_EXPIRED_REASON = 'base-wait-expired';
+
 /** The answers of `runstate base-wait check` (#1418). */
 export const BASE_WAIT_VERDICTS = [
   'none',
@@ -1387,7 +1391,7 @@ export function isBaseWaitMilestone(
     milestone !== null &&
     milestone.phase === 'ship' &&
     milestone.status === 'blocked' &&
-    milestone.keys.reason === 'base-red' &&
+    milestone.keys.reason === BASE_WAIT_REASON &&
     prOfMilestone(milestone) !== null &&
     postdatesDispatch(milestone.at, dispatchedAt)
   );

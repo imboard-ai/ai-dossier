@@ -109,8 +109,9 @@ export const BASE_WAIT_REASON = 'base-red';
 /** `reason=` of the one milestone that ends a base wait at its time limit (#1418). */
 export const BASE_WAIT_EXPIRED_REASON = 'base-wait-expired';
 
-/** What a {@link BASE_WAIT_REASON} milestone must carry, and the shape of each value. */
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+/** What a {@link BASE_WAIT_REASON} milestone must carry, and the shape of each value. */
 export const BASE_WAIT_KEYS: Record<string, RegExp> = {
   check: /^[A-Za-z0-9._/()-]+(?:,[A-Za-z0-9._/()-]+)*$/,
   cause: /^[A-Za-z0-9-]+(?:,[A-Za-z0-9-]+)*$/,
@@ -118,12 +119,17 @@ export const BASE_WAIT_KEYS: Record<string, RegExp> = {
   base_sha: /^[0-9a-f]{40}$/,
   seen_at: ISO_UTC_RE,
   since: ISO_UTC_RE,
-  proof: /^(?:base-run|base-input)$/,
   pr: /^[1-9]\d*$/,
   head: /^[0-9a-f]{40}$/,
   ci_fix_attempts: /^\d+$/,
 };
-const BASE_FIX_RE = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
+const PR_URL_RE = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/([1-9]\d*)$/;
+
+/** The PR number of a pull request URL, or null when it is not one. */
+export function prUrlNumber(url: string | undefined): number | null {
+  const m = PR_URL_RE.exec(url ?? '');
+  return m ? Number(m[1]) : null;
+}
 
 /** Everything wrong with a base-wait milestone's keys; empty when it is well-formed. */
 function baseWaitProblems(phase: string, keys: Map<string, string>): string[] {
@@ -137,10 +143,20 @@ function baseWaitProblems(phase: string, keys: Map<string, string>): string[] {
     }
   }
   const fix = keys.get('base_fix');
-  if (fix !== undefined && !BASE_FIX_RE.test(fix)) {
+  if (fix !== undefined && prUrlNumber(fix) === null) {
     errors.push(`Key 'base_fix' must be a pull request URL, got '${fix}'`);
   }
   return errors;
+}
+
+/** Whether a milestone ended a base wait at its limit. */
+export function isBaseWaitExpired(m: ParsedMilestone): boolean {
+  return m.status === 'blocked' && m.keys.reason === BASE_WAIT_EXPIRED_REASON;
+}
+
+/** The trail without fences, which a supervisor posts around a run rather than the run itself. */
+export function withoutFences(milestones: ParsedMilestone[]): ParsedMilestone[] {
+  return milestones.filter((m) => m.status !== FENCE_STATUS);
 }
 
 /** Whether a milestone is a well-formed base wait. A malformed one is an ordinary block. */
@@ -1194,7 +1210,7 @@ export interface ResumeResult {
 
 /** Whether the newest milestone that is not a fence is a base wait. */
 function baseWaitPending(milestones: ParsedMilestone[]): boolean {
-  const last = milestones.filter((m) => m.status !== FENCE_STATUS).pop();
+  const last = withoutFences(milestones).pop();
   return last !== undefined && isBaseWait(last);
 }
 
@@ -1202,12 +1218,13 @@ function baseWaitPending(milestones: ParsedMilestone[]): boolean {
  * True when the last {@link RESUME_LOOP_CAP} milestones are all `blocked` on the same
  * phase — the run is retrying the same wall and needs a human, not another resume.
  *
- * Base waits (#1418) are not attempts: they neither extend nor complete a streak, and have
- * their own time limit.
+ * Base waits (#1418) are not attempts, and neither is a wait's expiry: they neither extend nor
+ * complete a streak, and have their own limit.
  */
 export function hitLoopCap(milestones: ParsedMilestone[]): boolean {
-  if (milestones.length > 0 && isBaseWait(milestones[milestones.length - 1])) return false;
-  const attempts = milestones.filter((m) => !isBaseWait(m));
+  const waited = (m: ParsedMilestone): boolean => isBaseWait(m) || isBaseWaitExpired(m);
+  if (milestones.length > 0 && waited(milestones[milestones.length - 1])) return false;
+  const attempts = milestones.filter((m) => !waited(m));
   if (attempts.length < RESUME_LOOP_CAP) return false;
   const streak = attempts.slice(-RESUME_LOOP_CAP);
   return (

@@ -429,16 +429,20 @@ Every 10 minutes (`BASE_WAIT_CHECK_INTERVAL_MS`), and for one unit per tick, the
 
 - `ready`: the unit goes back to `queued`. The next tick reads its hold labels and dispatches it;
   the run resumes at ship. A second base failure starts a new wait.
-- `expired` (72 hours): the unit fails with `base-wait-expired`, and its dependents block. The CLI
-  has told the issue, once.
-- `none`: someone moved the run on by hand, so it is watched as an ordinary parked PR.
-- anything else, or no answer: keep waiting.
+- `expired`: the unit fails with `base-wait-expired`, and its dependents block. The CLI has told
+  the issue, once.
+- `none`: someone is running the issue by hand. The unit keeps waiting, so that a merge or a new
+  base failure is still noticed.
+- `unknown`, or no answer: keep waiting. The first such check in a row and every 20th after it are
+  journaled as `ground-truth-unreachable` with `condition: base-wait-unanswered`.
 
-The PR watch still accepts a merge and fails on a closed PR. It ignores conflicts and
-`auto-merge-blocked` during the wait, because resuming is what deals with them.
+The check needs an `ai-dossier` of at least 0.112.0 on the engine's PATH. A wait that never gets
+an answer still ends: the engine fails the unit 78 hours after it parked. With more than three
+waiting units the interval grows, because each check makes dozens of GitHub reads.
 
-If GitHub is unreachable at the moment the agent exits, the release fence can hide the milestone.
-The unit then takes the ordinary recovery path, and its next run records the wait again.
+The PR watch still accepts a merge and fails on a closed PR. It ignores conflicts,
+`auto-merge-blocked` and `no-merge-mechanism` during the wait, because resuming is what deals
+with them.
 
 ### Supervised deployment (#679, #945)
 
@@ -1706,6 +1710,14 @@ import {
   buildReportPrompt,     // report-agent prompt ({issue}/{pr}/{cleanup}/{gen} substituted)
   reportTierFor,         // report (re)dispatch tier after N escalations
   isParkedMilestone,     // ship-phase awaiting-merge + pr= → the park signal
+  isBaseWaitMilestone,   // ship blocked reason=base-red + pr=, from this dispatch (#1418)
+  parseBaseWaitJson,     // runstate base-wait check --json → BaseWaitCheck, or undefined
+  type BaseWaitCheck,    // {verdict, reason}; verdict is one of BASE_WAIT_VERDICTS
+  BASE_WAIT_VERDICTS,    // waiting, ready, expired, merged, closed, unknown, none
+  BASE_WAIT_REASON,      // 'base-red'
+  BASE_WAIT_EXPIRED_REASON, // 'base-wait-expired'
+  BASE_WAIT_CHECK_INTERVAL_MS, // time between two checks of one unit (10 min)
+  BASE_WAIT_GIVE_UP_MS,  // the engine's own limit for a check that never answers (78 h)
   prOfMilestone,         // a milestone's pr= key as a positive integer
   parsePrViewJson,       // gh pr view --json → PR truth (mergedAt/mergeable/blocked label)
   parseOpenPrListJson,   // gh pr list --head <b> --state open → the open PR we opened (#596)
@@ -2042,6 +2054,9 @@ after-the-fact recovery, not a missing-data bug.
   Redispatch archives logs larger than 8 MiB beside the new log to isolate stale writers.
   No version change (#1310): `EvictionRecord` gains optional `unreverted`, and
   `FixAttemptRecord` optional `head`/`commits`; absent on older records.
+  No version change (#1418): `QueueEntry` gains optional `base_wait_checked_at` and
+  `base_wait_unanswered`; absent = an ordinary park. An older engine ignores them and watches
+  the entry as an ordinary parked PR.
 - **`max_slots`** bounds live units (`assigned | running | recovering`); dependency
   edges gate readiness — an issue with an unmerged dependency, and a batch behind an
   unmerged batch, are never runnable.
@@ -2359,6 +2374,9 @@ watch has the same backstop (#921): the batch blocks `no-merge-mechanism`, and t
    `detail`) and a recovery-adopted one are distinguishable in
    `events.jsonl` without cross-referencing the ladder. Report slots are
    excluded — a report agent has no branch of its own.
+1c. **Base-branch wait (#1418)** — an exit on `ship blocked reason=base-red`
+   parks too, with a `detail` that starts "waiting for the base branch". See
+   [Waiting for a red base branch](#waiting-for-a-red-base-branch-1418).
 2. **PR watching (AC1)** — parked PRs are polled every `pr_poll_interval_ms`
    (default 150 s — "every 2–3 min", persisted `last_pr_poll_at` so a restart
    honors the cadence; checked on each reconcile tick when due, so a
@@ -2369,9 +2387,12 @@ watch has the same backstop (#921): the batch blocks `no-merge-mechanism`, and t
    unreachable poll pauses the watcher (decision 2, option A).
 3. **Failure states (AC3)** — `CONFLICTING`, closed-unmerged, or the
    `auto-merge-blocked` label fail the unit with the reason and block its
-   TRANSITIVE dependents. The engine never merges anything itself.
+   TRANSITIVE dependents. The engine never merges anything itself. A unit
+   waiting for its base branch (#1418) fails only on closed-unmerged or at
+   its time limit.
 4. **Gating on MERGE, not park (AC4)** — `parked` is not a satisfied status:
-   dependents stay blocked until the merge lands (`parked → shipped`).
+   dependents stay blocked until the merge lands (`parked → shipped`). A
+   base wait can instead go back to `queued` (#1418).
 5. **Teardown as a script (AC2)** — on merge, the run's setup milestone
    (read once through `ai-dossier runstate list --trusted --json` — owner / member /
    collaborator or an allowlisted GitHub App only (#1289; App fleets need CLI >= 0.96), and
@@ -2416,7 +2437,7 @@ watch has the same backstop (#921): the batch blocks `no-merge-mechanism`, and t
 
 `sched status` shows parked PRs (zero slots, with the last poll's age), a
 `pr` column and a `cleanup` column on the queue; every watcher decision lands
-in `events.jsonl` (`pr-parked` — two paths, see 1 and 1b above,
+in `events.jsonl` (`pr-parked` — three paths, see 1, 1b and 1c above,
 `merge-accepted`, `pr-watch-failed`,
 `pr-watch-waiting`, `teardown-done`/`teardown-failed`, `report-dispatched`,
 `report-failed`, `ground-truth-unreachable`, `stale-failure-reconciled`).

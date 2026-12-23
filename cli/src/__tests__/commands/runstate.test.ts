@@ -2896,8 +2896,15 @@ describe('allowlisted GitHub App milestones (#1289)', () => {
 describe('runstate base-wait (#1418)', () => {
   const HEAD = 'f'.repeat(40);
   const BASE = 'b'.repeat(40);
-  const LOG =
-    '2026-12-22T01:29:38.1Z | https://osv.dev/GHSA-wp8c-jm64-5g84 | 8.7 | npm | parse5 | 7.3.0 |';
+  const LOG = [
+    '##[group]Run osv-scanner',
+    'shell: bash',
+    '##[endgroup]',
+    '| https://osv.dev/GHSA-wp8c-jm64-5g84 | 8.7 | npm | parse5 | 7.3.0 |',
+    '##[error]Process completed with exit code 1.',
+  ]
+    .map((l) => `2026-12-22T01:29:38.1Z ${l}`)
+    .join('\n');
   const REPO = ['--repo', 'o/r'];
 
   /** GitHub as `gh` prints it: PR #7 and its base both fail on one advisory. */
@@ -2943,7 +2950,7 @@ describe('runstate base-wait (#1418)', () => {
           completedAt: '2026-12-22T01:29:38Z',
         });
       }
-      if (p.includes('commits?sha=main')) return line(BASE);
+      if (p.includes('commits?sha=main')) return line({ sha: BASE, parent: null });
       throw new Error(`unexpected gh call: ${args.join(' ')}`);
     });
     return calls;
@@ -2957,7 +2964,6 @@ describe('runstate base-wait (#1418)', () => {
       base: 'main',
       base_sha: BASE,
       seen_at: '2026-12-22T01:29:40Z',
-      proof: 'base-run',
       pr: '7',
       head: HEAD,
       since,
@@ -3025,7 +3031,7 @@ describe('runstate base-wait (#1418)', () => {
     expect(comments()).toEqual([]);
   });
 
-  it('check --escalate posts the milestone, label and explanation, then never again', async () => {
+  it('check --escalate labels, then posts one comment that is milestone and explanation, once', async () => {
     const old = wait('2026-01-01T00:00:00Z');
     const calls = github({ comments: [old] });
     const args = [
@@ -3039,16 +3045,46 @@ describe('runstate base-wait (#1418)', () => {
       ...REPO,
     ];
     await run(args);
-    const [end, note] = comments();
-    expect(end).toContain('reason=base-wait-expired');
-    expect(note).toContain('stopped waiting for its base branch');
-    expect(calls.some((a) => a.includes('--add-label') && a.includes('decision-pending'))).toBe(
-      true
-    );
+    const posted = comments();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toContain('reason=base-wait-expired');
+    expect(posted[0]).toContain('stopped waiting for its base branch');
+    const verbs = calls.filter((a) => a[0] === 'issue' && a[1] !== 'view').map((a) => a[1]);
+    expect(verbs).toEqual(['edit', 'comment']);
 
     mockedExec.mockClear();
-    github({ comments: [old, end] });
+    github({ comments: [old, posted[0]] });
     await run(args);
     expect(comments()).toEqual([]);
+  });
+
+  it('check --escalate does not post over a run someone resumed meanwhile', async () => {
+    const old = wait('2026-01-01T00:00:00Z');
+    const over = { comments: [old] };
+    github(over);
+    const inner = mockedExec.getMockImplementation();
+    mockedExec.mockImplementation(((file: string, args: string[], opts: object) => {
+      // The person's gate milestone lands while the base branch is being read.
+      if (args.some((a) => a.includes('commits?sha=main'))) over.comments = [old, GATE_MILESTONE];
+      return inner?.(file, args, opts);
+    }) as unknown as typeof execFileSync);
+    await run(['runstate', 'base-wait', 'check', '--issue', '1', '--escalate', '--json', ...REPO]);
+    expect(comments()).toEqual([]);
+    expect(JSON.parse(logged().join('\n')).verdict).toBe('none');
+  });
+
+  it('says why GitHub could not be read', async () => {
+    github({ comments: [wait(`${new Date().toISOString().slice(0, 19)}Z`)] });
+    const inner = mockedExec.getMockImplementation();
+    mockedExec.mockImplementation(((file: string, args: string[], opts: object) => {
+      if (args.includes('repos/o/r/pulls/7')) {
+        throw Object.assign(new Error('x'), { status: 1, stderr: 'API rate limit exceeded' });
+      }
+      return inner?.(file, args, opts);
+    }) as unknown as typeof execFileSync);
+    await run(['runstate', 'base-wait', 'check', '--issue', '1', '--json', ...REPO]);
+    const out = JSON.parse(logged().join('\n'));
+    expect(out.verdict).toBe('unknown');
+    expect(out.reason).toContain('API rate limit exceeded');
   });
 });

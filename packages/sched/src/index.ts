@@ -205,6 +205,8 @@ export {
   gateResultFresh,
 } from './gate-checkpoint';
 export {
+  BASE_WAIT_EXPIRED_REASON,
+  BASE_WAIT_REASON,
   BASE_WAIT_VERDICTS,
   type BaseWaitCheck,
   type BatchPrCandidateVerdict,
@@ -484,6 +486,7 @@ export {
 export {
   type AttributionMethod,
   BASE_WAIT_CHECK_INTERVAL_MS,
+  BASE_WAIT_GIVE_UP_MS,
   BATCH_PHASES,
   type BatchAgentExits,
   type BatchAgentPhase,

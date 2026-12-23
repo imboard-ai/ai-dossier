@@ -110,6 +110,8 @@ import { worktreesDirFor } from './dossier-root';
 import type { RunFenceBinder, RunFenceReleaser, RunFencer } from './fence';
 import { takeoverLabelFor } from './fence';
 import {
+  BASE_WAIT_EXPIRED_REASON,
+  BASE_WAIT_REASON,
   type BaseWaitCheck,
   type GroundTruth,
   type GroundTruthMilestone,
@@ -166,6 +168,7 @@ import {
 import { runTeardown, type TeardownResult } from './teardown';
 import {
   BASE_WAIT_CHECK_INTERVAL_MS,
+  BASE_WAIT_GIVE_UP_MS,
   DISPATCH_UNHEALTHY_THRESHOLD,
   ESCALATION_CAP,
   JOURNAL_DEDUP_REANNOUNCE_TICKS,
@@ -504,6 +507,24 @@ function killUnitAgent(ctx: TickCtx, state: SchedState, unit: string): void {
 
 // --- Poll (outside the lock) ---
 
+/**
+ * #1418: the engine posts a release fence when an agent exits. If it could not decide that exit
+ * in the same tick, the fence is now the latest milestone and hides the base wait behind it;
+ * the unit would then spend a retry on a run that had stopped correctly.
+ */
+function behindReleaseFence(
+  deps: EngineDeps,
+  slot: SlotEntry,
+  issue: number,
+  latest: GroundTruthMilestone | null | undefined
+): GroundTruthMilestone | null | undefined {
+  if (latest?.status !== 'superseded' || latest.keys.released !== 'true') return latest;
+  if (slot.spawned_at === null) return latest;
+  const own = deps.groundTruth.milestonesSince?.(issue, slot.spawned_at);
+  const last = own?.filter((m) => m.status !== 'superseded').pop();
+  return last && isBaseWaitMilestone(last, slot.spawned_at) ? last : latest;
+}
+
 function pollUnits(deps: EngineDeps, state: SchedState): Map<string, UnitTruth> {
   const out = new Map<string, UnitTruth>();
   for (const slot of state.slots) {
@@ -552,7 +573,12 @@ function pollUnits(deps: EngineDeps, state: SchedState): Map<string, UnitTruth> 
     }
     const issue = issueOfUnit(slot.unit);
     if (issue === null || out.has(slot.unit)) continue;
-    const milestone = deps.groundTruth.latestMilestone(issue);
+    const milestone = behindReleaseFence(
+      deps,
+      slot,
+      issue,
+      deps.groundTruth.latestMilestone(issue)
+    );
     // #684: a slot whose branch no milestone ever named — every redispatch,
     // since `CLEARED_SLOT_FIELDS` nulls `branch` on release and only the
     // setup milestone carries `branch=`, which is never the LATEST milestone
@@ -672,17 +698,20 @@ interface BaseWaitPoll {
 
 /**
  * Ask whether ONE unit waiting for its base branch can resume (#1418), outside the lock: the
- * one checked longest ago, once its interval has passed. One per tick, because a check makes
- * dozens of GitHub reads.
+ * one checked longest ago, once its interval has passed. A check makes dozens of GitHub reads,
+ * so there is one per tick, and the interval grows once more than three units wait.
  */
 function pollBaseWait(deps: EngineDeps, state: SchedState): BaseWaitPoll | null {
-  if (!deps.groundTruth.baseWait) return null;
-  const due = deps.now().getTime() - BASE_WAIT_CHECK_INTERVAL_MS;
-  const [entry] = state.entries
+  // A check may take longer than a stopping engine has left (#1301); the next one asks.
+  if (!deps.groundTruth.baseWait || deps.stopRequested?.()) return null;
+  const waiting = state.entries
     .filter(isBaseWaiting)
-    .filter((e) => Date.parse(e.base_wait_checked_at) <= due)
     .sort((a, b) => Date.parse(a.base_wait_checked_at) - Date.parse(b.base_wait_checked_at));
-  if (!entry) return null;
+  const interval = BASE_WAIT_CHECK_INTERVAL_MS * Math.ceil(waiting.length / 3);
+  const [entry] = waiting;
+  if (!entry || deps.now().getTime() - Date.parse(entry.base_wait_checked_at) < interval) {
+    return null;
+  }
   return { issue: entry.issue, check: deps.groundTruth.baseWait(entry.issue) };
 }
 
@@ -1931,7 +1960,8 @@ function completeUnit(
  * Park a unit whose agent exited having already produced an open PR — the
  * ship phase's `awaiting-merge` milestone with `pr=` (#468), or (#596) a
  * terminal unverified exit whose branch ground truth found one the milestone
- * trail never recorded: entry → parked (pr recorded), slot released — a
+ * trail never recorded, or (#1418) a ship phase waiting for its base branch
+ * (`baseCheck`): entry → parked (pr recorded), slot released — a
  * waiting unit consumes zero slots (AC5) and the watcher owns it from here.
  * `extra.detail` names WHICH path adopted the PR, so an operator reading
  * `pr-parked` alone can tell a milestone-verified park from a
@@ -1967,7 +1997,7 @@ function parkUnit(
     {
       pr,
       base_wait_checked_at: baseCheck === null ? null : now.toISOString(),
-      ...(baseCheck === null ? {} : { reason: `base-red:${baseCheck}` }),
+      ...(baseCheck === null ? {} : { reason: `${BASE_WAIT_REASON}:${baseCheck}` }),
     },
     now
   );
@@ -3349,7 +3379,8 @@ function reconcileParked(ctx: TickCtx, state: SchedState, prPoll: PrPoll): Sched
 /**
  * Act on one base-wait check (#1418). `ready` puts the unit back in the queue, so it resumes
  * through the ordinary dispatch, hard-block label gate included. A merged or closed PR is left
- * to `reconcileParked`, which owns those outcomes.
+ * to `reconcileParked`, which owns those outcomes. `none` (someone is running it by hand)
+ * keeps the wait: the PR watch sees a merge, and a new base failure is noticed.
  */
 function reconcileBaseWait(ctx: TickCtx, state: SchedState, poll: BaseWaitPoll | null): SchedState {
   if (poll === null) return state;
@@ -3358,11 +3389,12 @@ function reconcileBaseWait(ctx: TickCtx, state: SchedState, poll: BaseWaitPoll |
   const unit = `issue:${poll.issue}`;
   const now = ctx.deps.now();
   const { check } = poll;
+  const pr = entry.pr ?? undefined;
 
   if (check?.verdict === 'ready') {
     journal(ctx, 'requeued', unit, {
       detail: `base branch recovered, resuming at ship: ${check.reason}`,
-      ...(entry.pr !== null ? { pr: entry.pr } : {}),
+      pr,
     });
     return transitionIssue(
       state,
@@ -3372,30 +3404,30 @@ function reconcileBaseWait(ctx: TickCtx, state: SchedState, poll: BaseWaitPoll |
       now
     );
   }
-  if (check?.verdict === 'expired') {
-    journal(ctx, 'pr-watch-failed', unit, {
-      reason: 'base-wait-expired',
-      detail: check.reason,
-      ...(entry.pr !== null ? { pr: entry.pr } : {}),
+  const answered = check !== undefined && check.verdict !== 'unknown';
+  const why = check?.reason ?? 'the check failed or timed out; see the engine log';
+  // `updated_at` is when the unit parked: re-checking and the PR watch do not touch it.
+  const overdue = now.getTime() - Date.parse(entry.updated_at) > BASE_WAIT_GIVE_UP_MS;
+  if (check?.verdict === 'expired' || overdue) {
+    journal(ctx, 'pr-watch-failed', unit, { reason: BASE_WAIT_EXPIRED_REASON, detail: why, pr });
+    return failUnit(ctx, state, unit, BASE_WAIT_EXPIRED_REASON);
+  }
+  const unanswered = answered ? 0 : (entry.base_wait_unanswered ?? 0) + 1;
+  // Its own streak: the PR watch clears the shared `ground-truth-unreachable` marker whenever
+  // it gets an answer, which would journal every one of these.
+  if (unanswered % JOURNAL_DEDUP_REANNOUNCE_TICKS === 1) {
+    journal(ctx, 'ground-truth-unreachable', unit, {
+      condition: 'base-wait-unanswered',
+      detail: `base-wait check gave no answer (${unanswered} in a row): ${why}`,
     });
-    return failUnit(ctx, state, unit, 'base-wait-expired');
   }
-  if (check?.verdict === 'none') {
-    // Someone moved the trail on by hand: from here it is an ordinary parked PR.
-    return patchEntry(state, poll.issue, { base_wait_checked_at: null, reason: null }, now, false);
-  }
-  const next = patchEntry(
+  return patchEntry(
     state,
     poll.issue,
-    { base_wait_checked_at: now.toISOString() },
+    { base_wait_checked_at: now.toISOString(), base_wait_unanswered: unanswered },
     now,
     false
   );
-  return check === undefined || check.verdict === 'unknown'
-    ? journalConditionIfDue(ctx, next, unit, 'ground-truth-unreachable', 'base-wait-paused', {
-        detail: 'base-wait check got no answer; asking again at the next interval',
-      })
-    : next;
 }
 
 /**
@@ -3724,9 +3756,11 @@ export function tick(deps: EngineDeps, config: SchedConfig): TickResult {
   const dispatch = resolveDispatch(config);
   let containedFailure: string | null = null;
   const state0 = deps.store.load();
+  // #1418: first, because it can take over a minute. After `pollUnits` it would leave the lock
+  // pass deciding other units' exits on milestones read before it.
+  const baseWaitPoll = pollBaseWait(deps, state0);
   const polled = pollUnits(deps, state0);
   const prPoll = pollParkedPrs(deps, state0, dispatch);
-  const baseWaitPoll = pollBaseWait(deps, state0);
   const labelPoll = pollLabels(deps, state0, config, dispatch);
   const labelVerifiedIssues = labelVerified(labelPoll);
   const closedPoll = pollClosed(deps, state0, config);

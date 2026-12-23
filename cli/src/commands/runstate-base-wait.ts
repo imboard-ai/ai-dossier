@@ -6,26 +6,29 @@
 
 import type { Command } from 'commander';
 import {
+  type BaseFixRef,
   type BaseWaitReader,
-  baseFixNumber,
+  type BaseWaitStatus,
   type CheckRunInfo,
   checkBaseWait,
   type FailedStep,
+  firstParentChain,
   type PrInfo,
   proveBaseWait,
   waitSince,
 } from '../base-wait';
 import {
   apiRepo,
-  asString,
   exec,
   fail,
   parseGhJson,
   printDryRun,
+  publishableText,
   repoArgs,
   requireIssueTarget,
   snippet,
 } from '../gh';
+import { DECISION_PENDING_LABEL } from '../hard-block-labels';
 import {
   BASE_WAIT_EXPIRED_REASON,
   BASE_WAIT_REASON,
@@ -34,19 +37,27 @@ import {
   fenceGeneration,
   nowStamp,
   type ParsedMilestone,
+  prUrlNumber,
   validateMilestone,
+  withoutFences,
 } from '../runstate';
 
 /** Job logs run to tens of megabytes. */
 const LOG_MAX_BUFFER = 128 * 1024 * 1024;
 
-/** GitHub's cap on the files a pull request lists; at the cap the list may be cut short. */
-const MAX_PR_FILES = 3000;
+/** The milestone fields `check` reports and an expiry carries over. */
+const WAIT_FIELDS = ['check', 'cause', 'base', 'base_sha', 'base_fix', 'since', 'pr', 'head'];
+
+/** `gh` reads plus why the first one that failed did. */
+export interface GhReader extends BaseWaitReader {
+  failure(): string | null;
+}
 
 /** The `gh api` reads behind {@link BaseWaitReader}, each cached for the life of the command. */
-export function createGhReader(repo?: string): BaseWaitReader {
+export function createGhReader(repo?: string): GhReader {
   const target = apiRepo(repo);
   const cache = new Map<string, string | null>();
+  let failure = target === null ? 'the repository could not be resolved' : null;
   const api = (path: string, jq?: string, paginate = false): string | null => {
     if (target === null) return null;
     const key = `${path} ${jq ?? ''}`;
@@ -64,6 +75,10 @@ export function createGhReader(repo?: string): BaseWaitReader {
       { maxBuffer: LOG_MAX_BUFFER }
     );
     const out = res.ok ? res.stdout : null;
+    if (!res.ok) {
+      const why = res.error.timedOut ? 'timed out' : snippet(res.error.stderr);
+      failure ??= `gh api ${path}: ${why}`;
+    }
     cache.set(key, out);
     return out;
   };
@@ -77,14 +92,9 @@ export function createGhReader(repo?: string): BaseWaitReader {
       .map((l) => parseGhJson<T>(l));
     return parsed.some((r) => r === null) ? null : (parsed as T[]);
   };
-  const compare = (base: string, head: string) =>
-    rows<{ status: string; mergeBase: string }>(
-      `compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
-      '{status, mergeBase: .merge_base_commit.sha}',
-      false
-    )?.[0] ?? null;
 
   return {
+    failure: () => failure,
     pr: (n) =>
       rows<PrInfo>(
         `pulls/${n}`,
@@ -104,31 +114,24 @@ export function createGhReader(repo?: string): BaseWaitReader {
         `commits/${sha}/status?per_page=100`,
         '.statuses[] | select(.state != "success") | {context, state}'
       ),
-    failedSteps: (jobId) =>
+    failedSteps: (jobId, sha) =>
       rows<FailedStep>(
         `actions/jobs/${jobId}`,
-        '.steps[] | select(.conclusion == "failure") | {name, startedAt: .started_at, completedAt: .completed_at}',
+        `select(.head_sha == "${sha}") | .steps[] | select(.conclusion == "failure") | {name, startedAt: .started_at, completedAt: .completed_at}`,
         false
       ),
     jobLog: (jobId) => api(`actions/jobs/${jobId}/logs`),
-    branchCommits: (ref, limit) =>
-      rows<string>(
-        `commits?sha=${encodeURIComponent(ref)}&per_page=${limit}`,
-        '.[] | .sha | tojson',
+    branchTips: (ref, limit) => {
+      const commits = rows<{ sha: string; parent: string | null }>(
+        `commits?sha=${encodeURIComponent(ref)}&per_page=100`,
+        '.[] | {sha, parent: (.parents[0].sha // null)}',
         false
-      ),
-    contains: (head, commit) => {
-      const c = compare(commit, head);
-      return c === null ? null : c.status === 'ahead' || c.status === 'identical';
-    },
-    mergeBase: (baseRef, head) => compare(baseRef, head)?.mergeBase ?? null,
-    prFiles: (n) => {
-      const files = rows<{ name: string; old: string | null }>(
-        `pulls/${n}/files?per_page=100`,
-        '.[] | {name: .filename, old: .previous_filename}'
       );
-      if (files === null || files.length >= MAX_PR_FILES) return null;
-      return files.flatMap((f) => (f.old ? [f.name, f.old] : [f.name]));
+      return commits === null ? null : firstParentChain(commits, limit);
+    },
+    contains: (head, commit) => {
+      const status = api(`compare/${commit}...${head}`, '.status');
+      return status === null ? null : status === 'ahead' || status === 'identical';
     },
     prMergedAs: (commit) => {
       const prs = rows<number>(
@@ -181,9 +184,23 @@ function requirePositive(raw: string, flag: string): number {
   return Number(raw);
 }
 
-function parseBaseFix(raw: string | undefined): number | undefined {
+function parseBaseFix(raw: string | undefined): BaseFixRef | undefined {
   if (raw === undefined) return undefined;
-  return baseFixNumber(raw) ?? requirePositive(raw, '--base-fix');
+  const fromUrl = prUrlNumber(raw);
+  return fromUrl === null ? { pr: requirePositive(raw, '--base-fix') } : { pr: fromUrl, url: raw };
+}
+
+/** The reason for an answer, plus what `gh` said when the answer is that it could not be read. */
+function explain(verdict: string, reason: string, gh: GhReader): string {
+  const failure = verdict === 'unknown' ? gh.failure() : null;
+  return snippet(failure === null ? reason : `${reason} (${failure})`);
+}
+
+/** The named fields a milestone has, as pairs. */
+function fieldsOf(m: ParsedMilestone, names: string[]): Array<[string, string]> {
+  return names.flatMap(
+    (k): Array<[string, string]> => (m.keys[k] === undefined ? [] : [[k, m.keys[k]]])
+  );
 }
 
 /** `keys` as a validated ship/blocked milestone body. */
@@ -203,16 +220,20 @@ function record(options: RecordOptions, host: BaseWaitHost): void {
   requireIssueTarget(options);
   const pr = requirePositive(options.pr, '--pr');
   const gen = host.generation(options.gen);
-  const result = proveBaseWait(createGhReader(options.repo), pr, parseBaseFix(options.baseFix));
+  const gh = createGhReader(options.repo);
+  const result = proveBaseWait(gh, pr, parseBaseFix(options.baseFix));
 
   if (result.verdict !== 'base-red') {
-    // The reason can quote a CI log line.
-    const reason = snippet(result.reason);
-    if (options.json) {
-      console.log(JSON.stringify({ posted: false, ...result, reason }, null, 2));
-    } else {
-      console.log(`verdict=${result.verdict}\nreason=${reason}`);
-    }
+    const line = 'log_line' in result ? result.log_line : undefined;
+    printResult(
+      {
+        posted: false,
+        ...result,
+        reason: explain(result.verdict, result.reason, gh),
+        ...(line === undefined ? {} : { log_line: snippet(line) }),
+      },
+      options.json
+    );
     return;
   }
 
@@ -245,77 +266,80 @@ function record(options: RecordOptions, host: BaseWaitHost): void {
   });
 }
 
-/**
- * Tell a person that a wait ran out. The milestone goes first: once it is on the trail,
- * `check` reads it and never escalates again, even if the label or comment then fails.
- */
-function escalate(options: CheckOptions, wait: ParsedMilestone, gen: number, reason: string) {
-  const { keys } = wait;
-  const comment = (body: string) =>
-    exec('gh', ['issue', 'comment', options.issue, '--body', body, ...repoArgs(options.repo)]);
-  const carried = ['check', 'cause', 'base', 'base_sha', 'base_fix', 'since', 'pr', 'head'];
-  const posted = comment(
-    blockedBody(wait.run, gen, [
-      ['reason', BASE_WAIT_EXPIRED_REASON],
-      ...[...carried, 'ci_fix_attempts']
-        .filter((k) => keys[k] !== undefined)
-        .map((k): [string, string] => [k, keys[k]]),
-    ])
-  );
-  if (!posted.ok) return false;
+function printResult(result: Record<string, unknown>, json?: boolean): void {
+  if (json) console.log(JSON.stringify(result, null, 2));
+  else for (const [k, v] of Object.entries(result)) console.log(`${k}=${v}`);
+}
 
-  const label = exec('gh', [
-    'issue',
-    'edit',
-    options.issue,
-    '--add-label',
-    'decision-pending',
-    ...repoArgs(options.repo),
-  ]);
-  const note = comment(
-    [
-      `**This run stopped waiting for its base branch.** PR #${keys.pr} is blocked by \`${keys.check}\`, which also fails on \`${keys.base}\` (\`${keys.base_sha}\`, cause \`${keys.cause}\`). Waiting since ${keys.since}. ${reason}.`,
-      keys.base_fix
-        ? `Known base fix: ${keys.base_fix}`
-        : 'No base fix was recorded for this failure.',
-      `To continue: fix \`${keys.base}\`, remove the \`decision-pending\` label, and run the issue again. It resumes at ship.`,
-    ].join('\n\n')
-  );
-  for (const [what, res] of [
-    ['add the decision-pending label', label],
-    ['post the explanation', note],
-  ] as const) {
-    if (!res.ok) console.error(`⚠️  Could not ${what}: ${snippet(res.error.stderr)}`);
+/**
+ * Tell a person that a wait ran out: the hold label, then ONE comment that is both the expiry
+ * milestone and its explanation. `check` stops escalating once that comment is on the trail,
+ * so it goes last; anything that fails before it is repeated by the next check.
+ *
+ * @returns why it was not posted, or null when it was.
+ */
+function escalate(
+  options: CheckOptions,
+  wait: ParsedMilestone,
+  gen: number,
+  reason: string
+): string | null {
+  const { keys } = wait;
+  const target = [options.issue, ...repoArgs(options.repo)];
+  const label = exec('gh', ['issue', 'edit', ...target, '--add-label', DECISION_PENDING_LABEL]);
+  if (!label.ok) {
+    console.error(
+      `⚠️  Could not add the ${DECISION_PENDING_LABEL} label: ${snippet(label.error.stderr)}`
+    );
   }
-  return true;
+  const milestone = blockedBody(wait.run, gen, [
+    ['reason', BASE_WAIT_EXPIRED_REASON],
+    ...fieldsOf(wait, [...WAIT_FIELDS, 'ci_fix_attempts']),
+  ]);
+  const body = [
+    milestone,
+    `**This run stopped waiting for its base branch.** PR #${keys.pr} is blocked by \`${keys.check}\`, which failed the same way on \`${keys.base}\` (\`${keys.base_sha}\`, cause \`${keys.cause}\`). It has waited since ${keys.since}: ${reason}.`,
+    keys.base_fix
+      ? `Known base fix: ${keys.base_fix}`
+      : 'No base fix was recorded for this failure.',
+    `To continue: fix \`${keys.base}\`, remove the \`${DECISION_PENDING_LABEL}\` label, and run the issue again. It resumes at ship.`,
+  ].join('\n\n');
+  const posted = exec('gh', ['issue', 'comment', ...target, '--body', publishableText(body)]);
+  return posted.ok ? null : snippet(posted.error.stderr);
 }
 
 function check(options: CheckOptions, host: BaseWaitHost): void {
   requireIssueTarget(options);
-  const milestones = host.trustedMilestones(options.issue, options.repo);
-  const status = checkBaseWait(createGhReader(options.repo), milestones, new Date());
-  const { wait } = status;
-  let verdict = status.verdict;
-  let reason = status.reason;
-  // `wait` is absent once the expiry milestone is on the trail, which is what makes this once.
-  if (verdict === 'expired' && wait && options.escalate) {
-    if (!escalate(options, wait, fenceGeneration(milestones, wait.run), reason)) {
-      verdict = 'unknown';
-      reason = 'the wait reached its limit but the escalation could not be posted';
+  const gh = createGhReader(options.repo);
+  let milestones = host.trustedMilestones(options.issue, options.repo);
+  let status: BaseWaitStatus = checkBaseWait(gh, milestones, new Date());
+  // `wait` is absent once the expiry is on the trail, which is what makes this once.
+  if (status.verdict === 'expired' && status.wait && options.escalate) {
+    // The reads above can take a minute. Someone may have resumed or escalated meanwhile, so
+    // look again right before posting; two checks within the same second can still both post.
+    milestones = host.trustedMilestones(options.issue, options.repo);
+    const now = withoutFences(milestones).pop();
+    if (now?.at !== status.wait.at || now.run !== status.wait.run) {
+      status = checkBaseWait(gh, milestones, new Date());
+    } else {
+      const gen = fenceGeneration(milestones, status.wait.run);
+      const failed = escalate(options, status.wait, gen, snippet(status.reason));
+      if (failed !== null) {
+        const reason = `the wait is over but could not be escalated: ${failed}`;
+        status = { ...status, verdict: 'unknown', reason };
+      }
     }
   }
-  const keys = ['check', 'cause', 'base', 'base_sha', 'base_fix', 'since', 'pr', 'head'];
-  const result = {
-    verdict,
-    reason: snippet(reason),
-    resuming: status.resuming,
-    ...(wait ? { run: wait.run } : {}),
-    ...Object.fromEntries(
-      keys.flatMap((k) => (wait?.keys[k] === undefined ? [] : [[k, asString(wait.keys[k])]]))
-    ),
-  };
-  if (options.json) console.log(JSON.stringify(result, null, 2));
-  else for (const [k, v] of Object.entries(result)) console.log(`${k}=${v}`);
+  const { verdict, reason, resuming, wait } = status;
+  printResult(
+    {
+      verdict,
+      reason: explain(verdict, reason, gh),
+      resuming,
+      ...(wait ? { run: wait.run, ...Object.fromEntries(fieldsOf(wait, WAIT_FIELDS)) } : {}),
+    },
+    options.json
+  );
 }
 
 export function registerBaseWaitSubcommand(runstateCmd: Command, host: BaseWaitHost): void {
@@ -326,14 +350,14 @@ export function registerBaseWaitSubcommand(runstateCmd: Command, host: BaseWaitH
   cmd
     .command('record')
     .description(
-      `Prove the PR's CI failure is the base branch's, and post ship/blocked reason=${BASE_WAIT_REASON}. Posts nothing without proof; read the verdict (exit 0 either way)`
+      `Prove the PR's CI failure is the base branch's, and post ship/blocked reason=${BASE_WAIT_REASON}. Posts nothing without proof; use --json and read the verdict`
     )
     .requiredOption('--issue <number>', 'GitHub issue number')
     .requiredOption('--run <id>', 'Run id (r-<issue>-<hex>)')
     .requiredOption('--pr <number>', 'The blocked pull request')
     .option('--base-fix <pr>', 'PR number or URL that fixes the base branch, if one exists')
     .option('--ci-fix-attempts <n>', "CI fix attempts used so far (default: the trail's)")
-    .option('--gen <n>', 'Run generation this agent owns (default 0)')
+    .option('--gen <n>', 'Run generation this agent owns (default 0); a takeover must pass it')
     .option('--repo <owner/name>', 'Target repository (defaults to the current one)')
     .option('--dry-run', 'Print the comment body without posting it')
     .option('--json', 'Output the result as JSON')

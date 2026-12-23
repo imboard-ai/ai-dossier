@@ -636,7 +636,7 @@ function requirePostableBody(body: string, pairs: Array<[string, string]>): void
  * caller should act on by aborting quietly, not a usage error to be retried. A shell
  * `if ! ai-dossier runstate check …` can tell the two apart — as can a supervisor
  * distinguishing "you were replaced" from "you called this wrong". Both `check` and a
- * refused `post` use it, so one exit code means one thing everywhere.
+ * refused `post` or `base-wait record` use it, so one exit code means one thing everywhere.
  */
 export const FENCED_EXIT_CODE = 3;
 

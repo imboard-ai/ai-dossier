@@ -503,6 +503,10 @@ function validateQueueEntry(data: unknown, where: (n: number) => string): void {
   if (waitCheckedAt !== null && Number.isNaN(Date.parse(String(waitCheckedAt)))) {
     throw new Error(`${label}: base_wait_checked_at must be a timestamp or null`);
   }
+  const unanswered = entry.base_wait_unanswered ?? 0;
+  if (!Number.isInteger(unanswered) || (unanswered as number) < 0) {
+    throw new Error(`${label}: base_wait_unanswered must be a non-negative integer`);
+  }
   if (entry.failure_evidence !== null && entry.failure_evidence !== undefined) {
     const evidence = entry.failure_evidence;
     if (typeof evidence !== 'object' || Array.isArray(evidence)) {
@@ -1568,6 +1572,7 @@ export const CLEARED_ENTRY_DEDUP_MARKERS = {
   stale_closed_at: null,
   stale_closed_ticks: 0,
   base_wait_checked_at: null,
+  base_wait_unanswered: 0,
 } as const;
 
 /** The `BatchEntry` `anchor-close-failed` dedup marker (#768), zeroed. */

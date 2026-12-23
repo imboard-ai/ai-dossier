@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { prepareDispatchLog } from '../dispatch';
 import {
   BASE_WAIT_CHECK_INTERVAL_MS,
+  BASE_WAIT_GIVE_UP_MS,
   type BaseWaitCheck,
   buildStatusReport,
   createExecGroundTruth,
@@ -23,6 +24,7 @@ import {
   SchedStore,
   tick,
 } from '../index';
+import { stubGroundTruth } from './helpers/ground-truth';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -54,6 +56,10 @@ function harness(maxSlots = 1) {
   const closed = new Set<number>();
   const labels = new Map<number, string[]>();
   const checks: number[] = [];
+  const history = new Map<number, GroundTruthMilestone[]>();
+  let down = false;
+  let stopping = false;
+  let onCheck: (() => void) | undefined;
   let pr: PrTruth = openPr();
   let answer: BaseWaitCheck | undefined = { verdict: 'waiting', reason: 'still red' };
   const store = new SchedStore(dir);
@@ -61,19 +67,19 @@ function harness(maxSlots = 1) {
   const deps: EngineDeps = {
     store,
     journal,
-    groundTruth: {
-      latestMilestone: (i) => milestones.get(i) ?? null,
+    groundTruth: stubGroundTruth({
+      latestMilestone: (i) => (down ? undefined : (milestones.get(i) ?? null)),
+      milestonesSince: (i) => history.get(i),
       issueClosed: (i) => closed.has(i),
-      branchHead: () => null,
       prState: () => pr,
-      openPrForBranch: () => null,
-      setupInfo: () => null,
       issueLabels: (i) => labels.get(i) ?? [],
       baseWait: (i) => {
         checks.push(i);
+        onCheck?.();
         return answer;
       },
-    },
+    }),
+    stopRequested: () => stopping,
     spawnDeps: {
       prepareLog: prepareDispatchLog,
       spawn: () => {
@@ -98,6 +104,22 @@ function harness(maxSlots = 1) {
     closed,
     checks,
     milestones,
+    history,
+    setDown: (value: boolean) => {
+      down = value;
+    },
+    setStopping: (value: boolean) => {
+      stopping = value;
+    },
+    onCheck: (fn: () => void) => {
+      onCheck = fn;
+    },
+    enqueue: (issue: number) =>
+      store.withLock((s) => ({
+        state: enqueueEntries(s, [{ issue, mode: 'full', tier: 'mid' }], new Date(clock)),
+        result: undefined,
+      })),
+    entryOf: (issue: number) => store.load().entries.find((x) => x.issue === issue),
     tick: () => tick(deps, config),
     minutes: (n: number) => {
       clock += n * 60_000;
@@ -238,13 +260,84 @@ describe('#1418 AC3/AC4: waiting for the base branch', () => {
     expect(h.checks).toHaveLength(2);
   });
 
-  it('becomes an ordinary parked PR when the trail has moved on', () => {
+  it('keeps watching when someone runs the issue by hand', () => {
     const h = harness();
     h.exitWaiting();
     h.tick();
     h.answer('none');
     nextCheck(h);
-    expect(h.entry()).toMatchObject({ status: 'parked', reason: null, base_wait_checked_at: null });
+    expect(h.entry().status).toBe('parked');
+    expect(resume(h).spawned).toEqual([`issue:${ISSUE}`]);
+  });
+
+  it('ends a wait whose check never answers, and does not flood the journal', () => {
+    const h = harness();
+    h.exitWaiting();
+    h.tick();
+    h.answer(undefined);
+    const asked = 22;
+    for (let i = 0; i < asked; i++) nextCheck(h);
+    expect(h.checks).toHaveLength(asked);
+    expect(h.events('ground-truth-unreachable')).toHaveLength(2);
+    expect(h.entry().status).toBe('parked');
+    h.minutes(BASE_WAIT_GIVE_UP_MS / 60_000);
+    nextCheck(h);
+    expect(h.entry()).toMatchObject({ status: 'failed', reason: 'base-wait-expired' });
+  });
+
+  it('spends no retry when the exit could only be read behind the release fence', () => {
+    const h = harness();
+    h.exitWaiting();
+    h.setDown(true);
+    h.tick();
+    // The engine's own release is now the latest milestone.
+    const wait = h.milestones.get(ISSUE) as GroundTruthMilestone;
+    h.history.set(ISSUE, [wait]);
+    h.milestones.set(ISSUE, {
+      ...wait,
+      status: 'superseded',
+      keys: { gen: '2', released: 'true' },
+    });
+    h.setDown(false);
+    h.minutes(1);
+    expect(h.tick().parked).toEqual([`issue:${ISSUE}`]);
+    expect(h.entry().tier).toBe('mid');
+    expect(h.events('unverified-exit')).toEqual([]);
+  });
+
+  it('reads other units after a slow check, so one that finished meanwhile is not respawned', () => {
+    const h = harness(2);
+    h.exitWaiting();
+    h.tick();
+    h.enqueue(7);
+    h.minutes(1);
+    h.tick();
+    expect(h.entryOf(7)?.status).toBe('dispatched');
+    h.onCheck(() => {
+      h.milestones.set(7, {
+        phase: 'ship',
+        status: 'awaiting-merge',
+        run: 'r-7-ab12',
+        at: h.at(),
+        keys: { pr: '9' },
+      });
+      h.alive.clear();
+    });
+    const result = nextCheck(h);
+    expect(result.parked).toEqual(['issue:7']);
+    expect(result.redispatched).toEqual([]);
+  });
+
+  it('starts no check while the engine is stopping', () => {
+    const h = harness();
+    h.exitWaiting();
+    h.tick();
+    h.setStopping(true);
+    nextCheck(h);
+    expect(h.checks).toEqual([]);
+    h.setStopping(false);
+    h.tick();
+    expect(h.checks).toEqual([ISSUE]);
   });
 });
 
