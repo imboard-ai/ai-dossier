@@ -1,5 +1,5 @@
 name: npm advisories
-description: Fail a pull request only for the npm advisories it introduces, or track a branch's advisories in one issue
+description: Fail a pull request only for vulnerable npm versions its base doesn't have, or track a branch's advisories in one issue
 inputs:
   mode:
     description: 'pr: compare a pull request with its base. full: audit the whole lockfile and keep one tracking issue'

@@ -7,6 +7,7 @@ This document describes all GitHub Actions workflows in the Dossier project, the
 - [Workflow Overview](#workflow-overview)
 - [1. Sign Workflow](#1-sign-workflow-signyml)
 - [2. Publish Packages Workflow](#2-publish-packages-workflow-publish-packagesyml)
+- [3. Daily npm Advisories Workflow](#3-daily-npm-advisories-workflow-npm-advisoriesyml)
 - [Best Practices](#best-practices)
 - [Troubleshooting](#troubleshooting)
 
@@ -16,7 +17,7 @@ This document describes all GitHub Actions workflows in the Dossier project, the
 
 | Workflow | File | Trigger | Purpose |
 |----------|------|---------|---------|
-| CI | `ci.yml` | Pull request to main | Lint, build, test, fail on npm advisories the PR introduces, and enforce version bumps on publishable packages |
+| CI | `ci.yml` | Pull request to main | Lint, build, test, fail on vulnerable npm versions the base doesn't have, and enforce version bumps on publishable packages |
 | Daily npm Advisories | `npm-advisories.yml` | Daily / Manual | Keep a tracking issue for the npm advisories on main, one per audited lockfile |
 | Sign | `sign.yml` | Manual | Test AWS KMS signing for dossier authentication |
 | Publish Packages | `publish-packages.yml` | Push to main / Manual | Publish npm packages to the public npm registry |
@@ -192,6 +193,30 @@ Merge a change to `main` after satisfying the package version-bump check. The au
 
 ---
 
+## 3. Daily npm Advisories Workflow (`npm-advisories.yml`)
+
+### Motivation
+
+CI fails a pull request only for a vulnerable version its base doesn't have (#1421). This workflow reports the advisories that are already on `main`.
+
+### Triggers
+
+Daily at 05:30 UTC, or by hand: Actions → Daily npm Advisories → Run workflow. It always scans `main`.
+
+### Flow
+
+One job per audited lockfile (the root and `website/`) runs `npm audit` for production dependencies, high severity and above. Each lockfile has its own tracking issue, which the job opens, updates, and closes after a complete clean scan.
+
+### Configuration
+
+It needs `issues: write` and no secrets. To add a lockfile, add its folder here and in `ci.yml`; `scripts/npm-advisories.test.mjs` fails when one is missing. The rule, the inputs and the known limits are in the [action's README](../../.github/actions/npm-advisories/README.md).
+
+### Outputs
+
+The tracking issues. A red run means that the scan broke, not that it found something.
+
+---
+
 ## Best Practices
 
 ### For Workflow Maintainers
@@ -288,6 +313,11 @@ needs no release:
 cd cli
 npm version patch --no-git-tag-version
 ```
+
+### CI Fails: "Security audit"
+
+- **"npm advisories added by this pull request"**: the pull request's lockfile has a vulnerable version that the base doesn't have. Use a fixed version, or go back to the base's.
+- **"The advisory scan is broken"**: nothing was decided. Run the job again. If it repeats, the error line gives the reason.
 
 ### Workflow Fails: "Permission denied" (Publishing)
 

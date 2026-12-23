@@ -5,6 +5,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -20,19 +21,36 @@ import { parse } from 'yaml';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const script = join(root, '.github/actions/npm-advisories/audit.mjs');
-const SEMVER = dirname(createRequire(import.meta.url).resolve('semver/package.json'));
+// zero-trust is the workspace that declares semver.
+const zeroTrust = new URL('../packages/zero-trust/package.json', import.meta.url);
+const SEMVER = dirname(createRequire(zeroTrust).resolve('semver/package.json'));
 const TITLE = 'npm audit: advisories in production dependencies (.)';
 
 // Reports as npm does: an entry per package name (not folder name), with the advisories that apply
 // to at least one production copy, and one list of affected copies for all of them. Also adds a
-// dependent that only names the package. FAIL is `<side>:<kind>`; the base is the side outside REPO.
+// dependent that only names the package. FAIL is `<side>:<kind>`, for a side of the pull request;
+// the daily scan is `current`. Like npm, it obeys --omit, --no-workspaces and the offline setting.
+// It needs --prefix, and writes what it was given to CALLS.
 const FAKE_NPM = `#!/usr/bin/env node
-const { readFileSync } = require('node:fs');
+const { appendFileSync, existsSync, readFileSync } = require('node:fs');
 const semver = require('semver');
 const arg = (name, or) => process.argv.find((a) => a.startsWith(name + '='))?.split('=')[1] ?? or;
 const dir = arg('--prefix', process.cwd());
 const [side, kind] = (process.env.FAIL ?? '').split(':');
-if (side === (dir.startsWith(process.env.REPO) ? 'current' : 'base')) {
+const has = (name) => process.argv.includes(name);
+const call = {
+  side: /npm-advisories-[^/]+.base(.|$)/.test(dir) ? 'base' : 'current',
+  npmrc: existsSync(dir + '/.npmrc') ? readFileSync(dir + '/.npmrc', 'utf8') : null,
+  cache: arg('--cache'),
+  token: Object.entries(process.env).filter(([, v]) => v === 't0ken').map(([k]) => k),
+};
+appendFileSync(process.env.CALLS, JSON.stringify(call) + '\\n');
+if (has('--json') && !arg('--prefix')) process.exit(3);
+if (process.env.npm_config_offline === 'true' && !has('--no-offline')) {
+  process.stdout.write('{"auditReportVersion":2,"vulnerabilities":{},"metadata":{}}');
+  process.exit(0);
+}
+if (side === call.side) {
   const [status, out] = JSON.parse(process.env.FAILURES)[kind];
   process.stderr.write('npm error ::error::from npm\\n');
   process.stdout.write(out);
@@ -42,7 +60,8 @@ const levels = ['info', 'low', 'moderate', 'high', 'critical'];
 const known = JSON.parse(process.env.ADVISORIES);
 const copies = {};
 for (const [path, entry] of Object.entries(JSON.parse(readFileSync(dir + '/package-lock.json')).packages)) {
-  if (!path || entry.dev || entry.link) continue;
+  if (!path || entry.link || has('--no-workspaces')) continue;
+  if (entry.dev && has('--omit=dev')) continue;
   (copies[entry.name ?? path.split('node_modules/').at(-1)] ??= []).push([path, entry.version]);
 }
 const vulnerabilities = {};
@@ -60,7 +79,7 @@ for (const [name, list] of Object.entries(copies)) {
 process.stdout.write(JSON.stringify({ auditReportVersion: 2, vulnerabilities, metadata: {} }));
 process.exitCode = worst >= levels.indexOf(arg('--audit-level', 'low')) ? 1 : 0;
 `;
-/** A report that names `old` once: `via` and `nodes` as given. */
+/** A report with one high advisory on `old`, with the given `range` and `nodes`. */
 const report = (range, nodes) => [
   1,
   JSON.stringify({
@@ -181,7 +200,7 @@ beforeEach(() => {
     PATH: [join(temp, 'bin'), dirname(process.execPath), process.env.PATH].join(delimiter),
     HOME: temp,
     TMPDIR: temp,
-    REPO: repo,
+    CALLS: join(temp, 'calls'),
     ADVISORIES: JSON.stringify(ADVISORIES),
     FAILURES: JSON.stringify(FAILURES),
     MODE: 'pr',
@@ -193,6 +212,11 @@ beforeEach(() => {
   git('config', 'user.email', 't@example.com');
 });
 afterEach(() => rmSync(temp, { recursive: true, force: true }));
+const npmCalls = () =>
+  readFileSync(join(temp, 'calls'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
 
 describe('mode pr', () => {
   it('passes an advisory that is already on the base, where plain npm audit fails', async () => {
@@ -288,6 +312,185 @@ describe('mode pr', () => {
     });
   }
 
+  // npm lists an affected and a fixed prerelease together when the releases around them are
+  // affected. Seen with npm 10 and storybook 11.0.0-alpha.1 and 11.0.0-alpha.9.
+  describe('a listed copy outside every range', () => {
+    const before = { old: '1.0.0-beta.1', [nested]: '1.0.0-beta.9' };
+    const both = ['node_modules/old', `node_modules/${nested}`];
+    const FAIL = 'current:custom';
+    const custom = (vulnerabilities) =>
+      JSON.stringify({ custom: [1, JSON.stringify({ auditReportVersion: 2, vulnerabilities })] });
+    const prerelease = {
+      FAIL,
+      FAILURES: JSON.stringify({ custom: report('<1.0.0-beta.6', both) }),
+    };
+
+    it('is ignored, and named in the log', async () => {
+      pullRequest(
+        () => lock(before),
+        () => write('README.md', 'docs only')
+      );
+      const { status, out } = await run(prerelease);
+      expect(status, out).toBe(0);
+      expect(out).toMatch(/^Not counted, current side: npm lists old@1\.0\.0-beta\.9, but/m);
+      expect(out).toContain(`${OLD} old@1.0.0-beta.1 (high)`);
+    });
+
+    it('does not hide an affected copy that the pull request adds', async () => {
+      pullRequest(
+        () => lock({}),
+        () => lock(before)
+      );
+      const { status, out } = await run(prerelease);
+      expect(status, out).toBe(1);
+      expect(out).toMatch(
+        new RegExp(`added by this pull request: 1\\..*\\n +${OLD} old@1.0.0-beta.1 `)
+      );
+    });
+
+    it('is not a broken scan when a dependency explains the rating', async () => {
+      pullRequest(
+        () => lock({ old: '3.0.0', new: '1.0.0' }),
+        () => write('README.md', 'docs only')
+      );
+      const high = (name, via) => ({ severity: 'high', via, nodes: [`node_modules/${name}`] });
+      const FAILURES = custom({
+        old: high('old', [advisory('aaaa', '<2.0.0'), 'new']),
+        new: high('new', [advisory('bbbb', '<2.0.0')]),
+      });
+      const { status, out } = await run({ FAIL, FAILURES });
+      expect(status, out).toBe(0);
+      expect(out).toContain('npm lists old@3.0.0, but');
+    });
+
+    it('is a broken scan when nothing explains the rating, beside a real finding', async () => {
+      pullRequest(
+        () => lock({ old: '3.0.0', new: '1.0.0' }),
+        () => write('README.md', 'docs only')
+      );
+      const high = (name, via) => ({ severity: 'high', via, nodes: [`node_modules/${name}`] });
+      const FAILURES = custom({
+        old: high('old', [advisory('aaaa', '<2.0.0')]),
+        new: high('new', [advisory('bbbb', '<2.0.0')]),
+      });
+      const { status, out } = await run({ FAIL, FAILURES });
+      expect(status, out).toBe(2);
+      expect(out).toContain('rates old high, but no locked version');
+    });
+
+    it('is not a broken scan below the threshold', async () => {
+      pullRequest(
+        () => lock({ old: '3.0.0' }),
+        () => write('README.md', 'docs only')
+      );
+      const via = [advisory('dddd', '<2.0.0', 'moderate')];
+      const FAILURES = custom({ old: { severity: 'moderate', via, nodes: ['node_modules/old'] } });
+      const { status, out } = await run({ FAIL, FAILURES });
+      expect(status, out).toBe(0);
+    });
+  });
+
+  // npm 10 lists node_modules/old too, a link that has no version in the lockfile.
+  it('passes a workspace that has the name and version of a vulnerable package', async () => {
+    pullRequest(
+      () => {
+        write('package.json', '{"workspaces":["p/old"]}');
+        write('p/old/package.json', '{"name":"old","version":"1.0.0"}');
+        const packages = {
+          '': {},
+          'node_modules/old': { resolved: 'p/old', link: true },
+          'p/old': { name: 'old', version: '1.0.0' },
+        };
+        write('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages }));
+      },
+      () => write('README.md', 'docs only')
+    );
+    const FAILURES = JSON.stringify({ npm10: report('<2.0.0', ['node_modules/old', 'p/old']) });
+    const { status, out } = await run({ FAIL: 'current:npm10', FAILURES });
+    expect(status, out).toBe(0);
+    expect(out).toContain(`${OLD} old@1.0.0 (high)`);
+  });
+
+  // npm's --no-workspaces would leave this one out.
+  it("fails a vulnerable dependency of a workspace, in the root's lockfile", async () => {
+    pullRequest(
+      () => lock({}),
+      () => {
+        write('packages/a/package.json', '{"name":"a","dependencies":{"new":"1.0.0"}}');
+        const packages = {
+          '': { workspaces: ['packages/a'] },
+          'node_modules/a': { resolved: 'packages/a', link: true },
+          'node_modules/new': { version: '1.0.0' },
+          'packages/a': { dependencies: { new: '1.0.0' } },
+        };
+        write('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages }));
+      }
+    );
+    const { status, out } = await run();
+    expect(status, out).toBe(1);
+    expect(out).toContain(`${NEW} new@1.0.0`);
+  });
+
+  it("uses the base's .npmrc on both sides, also when the base has none", async () => {
+    pullRequest(
+      () => lock({}),
+      () => write('.npmrc', 'workspaces=true')
+    );
+    expect((await run()).status).toBe(0);
+    expect(npmCalls().map((c) => [c.side, c.npmrc])).toEqual([
+      ['current', null],
+      ['base', null],
+    ]);
+
+    pullRequest(
+      () => {},
+      () => write('.npmrc', 'registry=https://example.com')
+    );
+    expect((await run()).status).toBe(0);
+    const second = npmCalls().slice(2);
+    expect(second.map((c) => [c.side, c.npmrc])).toEqual([
+      ['current', 'workspaces=true'],
+      ['base', 'workspaces=true'],
+    ]);
+  });
+
+  it('gives npm a cache of its own for each run, and leaves nothing behind', async () => {
+    pullRequest(
+      () => lock({}),
+      () => write('README.md', 'docs only')
+    );
+    await run();
+    await run();
+    const caches = npmCalls().map((c) => c.cache);
+    expect(caches).toHaveLength(4);
+    expect(caches[0]).toMatch(/npm-advisories-[^/]+\/npm-cache$/);
+    expect(caches[1]).toBe(caches[0]);
+    expect(caches[2]).not.toBe(caches[0]);
+    // `temp` itself also starts with npm-advisories-, but is not inside itself.
+    expect(readdirSync(temp).filter((name) => name.startsWith('npm-advisories-'))).toEqual([]);
+  });
+
+  it('audits online when npm is set to offline', async () => {
+    pullRequest(
+      () => lock({}),
+      () => lock({ new: '1.0.0' })
+    );
+    expect((await run({ npm_config_offline: 'true' })).status).toBe(1);
+  });
+
+  it('counts an advisory with overlapping ranges once, at its highest severity', async () => {
+    pullRequest(
+      () => lock({}),
+      () => lock({ new: '1.0.0' })
+    );
+    const twice = [advisory('bbbb', '<2.0.0', 'critical'), advisory('bbbb', '<3.0.0', 'high')];
+    for (const list of [twice, twice.toReversed()]) {
+      const { out } = await run({ ADVISORIES: JSON.stringify({ new: list }) });
+      expect(out).toContain('added by this pull request: 1.');
+      expect(out).toContain('new@1.0.0 (critical)');
+    }
+  });
+
   it('names the version that is new, not the one the base has', async () => {
     pullRequest(
       () => lock({ old: '1.0.0' }),
@@ -362,9 +565,9 @@ describe('mode pr', () => {
       return path;
     };
     repo = clone('2');
-    expect((await run({ REPO: repo })).status).toBe(0);
+    expect((await run()).status).toBe(0);
     repo = clone('1');
-    const { status, out } = await run({ REPO: repo });
+    const { status, out } = await run();
     expect(status).toBe(2);
     expect(out).toContain('fetch-depth: 2');
   });
@@ -404,7 +607,11 @@ describe('a broken scan', () => {
   }
 
   const cases = {
-    'no base lockfile': [() => write('a', ''), () => lock({ old: '1.0.0' })],
+    'no base lockfile': [
+      () => write('a', ''),
+      () => lock({ old: '1.0.0' }),
+      'the base has no package-lock.json to compare with',
+    ],
     'no current lockfile': [() => lock({}), () => rmSync(join(repo, 'package-lock.json'))],
     'an unreadable base lockfile': [() => write('package-lock.json', '{'), () => lock({})],
     'an unreadable current lockfile': [() => lock({}), () => write('package-lock.json', '{')],
@@ -414,27 +621,15 @@ describe('a broken scan', () => {
       () => write('package-lock.json', '{"packages":{"":{},"packages/a":{}}}'),
     ],
   };
-  for (const [name, [before, after]] of Object.entries(cases)) {
+  for (const [name, [before, after, message = '']] of Object.entries(cases)) {
     it(`fails the pull request step: ${name}`, async () => {
       pullRequest(before, after);
       const { status, out } = await run();
       expect(status, out).toBe(2);
       expect(out).toContain('::error::The advisory scan is broken');
+      expect(out).toContain(message);
     });
   }
-
-  it('fails when a listed copy is outside every range, though another copy is inside', async () => {
-    pullRequest(
-      () => lock({ old: '1.0.0', [nested]: '3.0.0' }),
-      () => write('README.md', 'docs only')
-    );
-    const FAILURES = JSON.stringify({
-      stray: report('<2.0.0', ['node_modules/old', 'node_modules/x/node_modules/old']),
-    });
-    const { status, out } = await run({ FAIL: 'current:stray', FAILURES });
-    expect(status, out).toBe(2);
-    expect(out).toContain('old@3.0.0');
-  });
 
   it("fails when npm's semver cannot be loaded, whatever the project has installed", async () => {
     pullRequest(
@@ -459,9 +654,32 @@ describe('a broken scan', () => {
   });
 
   it('refuses a wrong mode, folder or severity', async () => {
-    expect((await run({ MODE: 'other' })).status).toBe(2);
-    expect((await run({ FOLDER: 'missing' })).status).toBe(2);
-    expect((await run({ SEVERITY: 'hgih' })).status).toBe(2);
+    pullRequest(
+      () => lock({}),
+      () => write('README.md', 'docs only')
+    );
+    expect((await run()).status).toBe(0);
+    for (const [input, message] of [
+      [{ MODE: 'other' }, 'mode must be pr or full'],
+      [{ FOLDER: 'missing' }, 'no folder missing'],
+      [{ SEVERITY: 'hgih' }, 'severity must be one of'],
+    ]) {
+      const { status, out } = await run(input);
+      expect(status, out).toBe(2);
+      expect(out).toContain(message);
+    }
+  });
+
+  it('refuses npm-shrinkwrap.json in both modes', async () => {
+    pullRequest(
+      () => lock({}),
+      () => write('npm-shrinkwrap.json', '{}')
+    );
+    for (const mode of [{}, { MODE: 'full', TOKEN: 't0ken' }]) {
+      const { status, out } = await run(mode);
+      expect(status, out).toBe(2);
+      expect(out).toContain('npm-shrinkwrap.json is not supported');
+    }
   });
 });
 
@@ -598,7 +816,9 @@ describe('mode full', () => {
 
   it('fails when GitHub refuses, or when there is no token', async () => {
     onMain({ old: '1.0.0' });
-    expect((await run({ TOKEN: '' })).status).toBe(2);
+    const noToken = await run({ TOKEN: '' });
+    expect(noToken.status).toBe(2);
+    expect(noToken.out).toContain('needs github-token');
     apiStatus = 403;
     const { status, out } = await run();
     expect(status).toBe(2);
@@ -617,6 +837,21 @@ describe('mode full', () => {
     expect(issues[0].body).toContain(OLD);
   });
 
+  it('does not give npm the token', async () => {
+    onMain({ old: '1.0.0' });
+    expect((await run()).status).toBe(0);
+    expect(npmCalls().map((c) => c.token)).toEqual([[]]);
+  });
+
+  it('cuts a long list, and says so', async () => {
+    const names = Array.from({ length: 101 }, (_, i) => `p${i}`);
+    onMain(Object.fromEntries(names.map((name) => [name, '1.0.0'])));
+    const known = Object.fromEntries(names.map((name) => [name, [advisory('aaaa', '*')]]));
+    await run({ ADVISORIES: JSON.stringify(known) });
+    expect(issues[0].body.match(/^- /gm)).toHaveLength(100);
+    expect(issues[0].body).toContain('Only the first 100 are listed.');
+  });
+
   it('keeps untrusted advisory text inside its code span', async () => {
     onMain({ new: '1.0.0' });
     const hostile = advisory('bbbb', '*', 'high', '`\n\n# Heading @someone `x`');
@@ -631,7 +866,8 @@ describe('the wiring', () => {
   const action = './.github/actions/npm-advisories';
   const expression = (name) => `\${{ ${name} }}`;
 
-  // A folder, or a prefix ending in "/", whose lockfiles are left out, and why.
+  // A folder prefix whose lockfiles are left out, and why. A pull request that adds a folder's
+  // first lockfile lists it here, and a later one audits it: the first has no base to compare with.
   const NOT_AUDITED = {
     'packages/zero-trust/fixtures/': 'test data',
   };
@@ -645,7 +881,7 @@ describe('the wiring', () => {
     const files = execFileSync('git', ['ls-files', '-z', '*package-lock.json'], { cwd: root });
     const tracked = files.toString().split('\0').filter(Boolean).map(dirname);
     const excluded = (folder) =>
-      Object.keys(NOT_AUDITED).some((e) => (e.endsWith('/') ? folder.startsWith(e) : folder === e));
+      Object.keys(NOT_AUDITED).some((prefix) => folder.startsWith(prefix));
     const expected = tracked.filter((folder) => !excluded(folder)).sort();
     expect(expected).toContain('.');
     expect(onPullRequest.map((s) => s.with.folder ?? '.').sort()).toEqual(expected);
@@ -667,7 +903,7 @@ describe('the wiring', () => {
     const daily = load('.github/workflows/npm-advisories.yml');
     expect(Object.keys(daily.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
     expect(daily.permissions).toEqual({ contents: 'read', issues: 'write' });
-    expect(daily.jobs.audit.steps[0].with.ref).toBe('main');
+    expect(daily.jobs.audit.steps[0].with).toEqual({ ref: 'main', 'persist-credentials': false });
     expect(daily.jobs.audit.steps.at(-1)).toMatchObject({ uses: action, with: { mode: 'full' } });
   });
 

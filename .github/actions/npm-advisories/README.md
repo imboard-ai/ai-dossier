@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2 # the merge commit and its parents
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -51,6 +52,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main # your default branch
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -72,9 +74,12 @@ jobs:
 ## Limits
 
 - `mode: pr` works on the `pull_request` event with the default checkout ref, not on `pull_request_target`, `merge_group` or `push`.
-- A pull request that adds a folder's first lockfile has no base to compare with, so it fails as a broken scan.
+- A pull request that adds a folder's first lockfile has no base to compare with, so it fails as a broken scan. Add the audit in a later pull request.
 - `mode: pr` compares versions, not install paths. A pull request passes when it starts to use a vulnerable version that the base already installs somewhere, even as a new direct dependency. npm moves copies when unrelated packages change, so comparing paths would fail pull requests that add nothing. `mode: full` still reports that version.
-- npm sometimes lists a prerelease copy because its neighbouring releases are vulnerable, though it is outside the advisory's range. Such a copy can't be matched to an advisory, so the scan fails as broken.
+- npm sometimes lists a prerelease copy because its neighbouring releases are vulnerable, though it is outside the advisory's range. Such a copy isn't counted, and the log names it. If npm rates a package at the threshold but no locked version is in the range of an advisory that explains it, the scan fails as broken.
+- A lockfile falsified on purpose can hide a package, as it can from plain `npm audit`: for example a wrong `dev` flag or `version`. Run `npm ci` in the same workflow, so that a lockfile that doesn't match `package.json` fails, and review lockfile changes from people you don't trust.
+- `mode: pr` uses the base's `.npmrc` for both sides, so a change to `.npmrc` counts only after it is merged. `mode: full` uses the branch's own. An `.npmrc` that selects workspaces narrows what npm audits.
+- With npm 10, a registry failure can appear as `400 Bad Request ... audits/quick`: npm tried its older endpoint after the first one failed. The lockfile is not the cause.
 - `npm` on the `PATH` must be npm's own launcher, as `actions/setup-node` installs it. With a version manager's shim, `semver` can't be found and the scan fails as broken.
 - `npm-shrinkwrap.json` is not supported.
 

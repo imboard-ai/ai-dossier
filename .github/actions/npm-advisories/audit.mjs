@@ -5,7 +5,6 @@
 // Exit: 0 fine, 1 the pull request must change, 2 the scan is broken and decided nothing.
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -20,7 +19,8 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, posix, resolve } from 'node:path';
 
 const LEVELS = ['info', 'low', 'moderate', 'high', 'critical'];
-// A GitHub issue body holds 65,536 characters. The rows cut are the least severe, and unannounced.
+// A GitHub issue body holds 65,536 characters. The rows cut are the least severe. The issue says
+// that its list is cut, but no comment names them.
 const MAX_ROWS = 100;
 const {
   MODE: mode,
@@ -31,8 +31,11 @@ const {
   GITHUB_SERVER_URL: server = 'https://github.com',
   GITHUB_API_URL: api = 'https://api.github.com',
 } = process.env;
+// npm and git inherit this environment, and an .npmrc can send any variable to a registry.
+delete process.env.TOKEN;
 const dir = resolve(folder);
 const title = `npm audit: advisories in production dependencies (${posix.join(folder, '.')})`;
+const NO_SHRINKWRAP = 'npm-shrinkwrap.json is not supported';
 const scope = `production dependencies, ${severity} and above`;
 
 class BrokenScan extends Error {}
@@ -101,13 +104,15 @@ const manifests = (lock) =>
     .filter((path) => !path.split('/').includes('node_modules'))
     .map((path) => posix.join(path, 'package.json'));
 
-function headSide() {
+/** The checked-out folder itself, for mode full. */
+function checkoutSide(cache) {
   const file = join(dir, 'package-lock.json');
   if (!existsSync(file)) broken(`no package-lock.json in ${folder}`);
-  return { side: 'current', dir, lock: parseLock(readFileSync(file, 'utf8'), 'current') };
+  return { side: 'current', dir, cache, lock: parseLock(readFileSync(file, 'utf8'), 'current') };
 }
 
-function baseSide(work) {
+/** Copies what npm audits, the lockfile and every package.json, from both sides into `work`. */
+function pullRequestSides(work, cache) {
   // Only GitHub's merge commit has the exact base as its first parent. Any other merge commit,
   // such as a branch updated from main, has the branch's own earlier commit there.
   const head = git('rev-parse', 'HEAD').trim();
@@ -116,34 +121,56 @@ function baseSide(work) {
   }
   const parents = git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ').slice(1);
   if (parents.length !== 2) broken('the base is not in this checkout: set fetch-depth: 2');
+  const base = parents[0];
+
   const prefix = git('rev-parse', '--show-prefix').trim();
-  const copy = (path) => {
-    const inRepo = posix.join(prefix, path);
-    if (inRepo.startsWith('../')) broken(`${inRepo} is outside the repository`);
-    const text = git('show', `${parents[0]}:${inRepo}`);
-    mkdirSync(dirname(join(work, inRepo)), { recursive: true });
-    writeFileSync(join(work, inRepo), text);
-    return text;
+  const inRepo = (path) => {
+    const full = posix.join(prefix, path);
+    return full.startsWith('../') ? broken(`${full} is outside the repository`) : full;
   };
-  const lock = parseLock(copy('package-lock.json'), 'base');
-  manifests(lock).forEach(copy);
-  // Both sides must ask the same registry.
-  const settings = join(dir, '.npmrc');
-  if (existsSync(settings)) cpSync(settings, join(work, prefix, '.npmrc'));
-  return { side: 'base', dir: join(work, prefix), lock };
+  const has = (commit, path) =>
+    git('ls-tree', '--name-only', '--full-tree', commit, '--', inRepo(path)) !== '';
+  if (!has(base, 'package-lock.json')) {
+    broken(
+      `the base has no ${inRepo('package-lock.json')} to compare with. Audit this folder from a later pull request, once its lockfile is on the base`
+    );
+  }
+  // Both sides use the base's settings: a pull request must not choose what npm audits, or where.
+  const settings = has(base, '.npmrc') && git('show', `${base}:${inRepo('.npmrc')}`);
+
+  const copySide = (side, commit) => {
+    const copy = (path) => {
+      if (!has(commit, path)) broken(`the ${side} side has no ${inRepo(path)}`);
+      const text = git('show', `${commit}:${inRepo(path)}`);
+      const target = join(work, side, inRepo(path));
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, text);
+      return text;
+    };
+    if (has(commit, 'npm-shrinkwrap.json')) broken(NO_SHRINKWRAP);
+    const lock = parseLock(copy('package-lock.json'), side);
+    manifests(lock).forEach(copy);
+    const copied = join(work, side, prefix);
+    if (settings !== false) writeFileSync(join(copied, '.npmrc'), settings);
+    return { side, dir: copied, cache, lock };
+  };
+  return { current: copySide('current', head), base: copySide('base', base) };
 }
 
 /** Runs npm on one side; returns [package, entry] for each vulnerable package in a complete report. */
-function npmReport({ side, dir: cwd, lock }) {
+function npmReport({ side, dir: cwd, cache, lock }) {
   for (const path of manifests(lock)) {
     if (!existsSync(join(cwd, path))) {
       broken(`the ${side} lockfile names ${path}, which is missing`);
     }
   }
-  if (existsSync(join(cwd, 'npm-shrinkwrap.json'))) broken('npm-shrinkwrap.json is not supported');
+  if (existsSync(join(cwd, 'npm-shrinkwrap.json'))) broken(NO_SHRINKWRAP);
   // --prefix: without it npm audits a parent folder when this one is that parent's workspace.
   // --no-offline: an offline audit reports no advisories and succeeds.
-  const args = ['audit', '--json', '--omit=dev', '--no-offline', `--prefix=${cwd}`];
+  // --cache: npm keeps an advisory's severity in its cache, also after the registry changed it.
+  // Not --no-workspaces: it leaves out the dependencies of the workspaces.
+  const args = ['audit', '--json', '--omit=dev', '--no-offline'];
+  args.push(`--prefix=${cwd}`, `--cache=${cache}`);
   const run = spawnSync(npm, args, {
     cwd,
     encoding: 'utf8',
@@ -196,7 +223,9 @@ const advisoryId = (via) => /GHSA(-[a-z0-9]{4}){3}/i.exec(via?.url)?.[0] ?? via?
 
 /** The locked versions of the copies npm lists for a package. A copy is a path in the lockfile. */
 function lockedVersions({ side, lock }, name, nodes) {
-  const versions = nodes.map((node) => {
+  // npm 10 lists a workspace twice: its folder, and a link to it that has no version of its own.
+  const copies = nodes.filter((node) => !lock[node]?.link);
+  const versions = copies.map((node) => {
     const version = lock[node]?.version;
     if (!semver.valid(version, RANGE_OPTIONS)) {
       broken(`the ${side} lockfile has no readable version for ${node}, a copy of ${name}`);
@@ -215,8 +244,6 @@ function audit(project) {
   const threshold = LEVELS.indexOf(severity);
   const found = new Map();
   let ratedAtThreshold = false;
-  const unexplained = (what) =>
-    broken(`npm audit of the ${project.side} lockfile ${what}, so its findings cannot be matched`);
   for (const [name, entry] of npmReport(project)) {
     const rated = LEVELS.indexOf(entry.severity) >= threshold;
     ratedAtThreshold ||= rated;
@@ -224,25 +251,34 @@ function audit(project) {
     const advisories = entry.via.filter((via) => typeof via !== 'string');
     if (advisories.length === 0) continue;
     const versions = lockedVersions(project, name, entry.nodes);
-    const explained = new Set();
+    const outside = new Set(versions);
+    let matched = false;
     for (const via of advisories) {
       const id = advisoryId(via);
       const level = LEVELS.indexOf(via.severity);
-      const inside = versions.filter((v) => semver.satisfies(v, via.range, RANGE_OPTIONS));
-      for (const version of inside) explained.add(version);
-      if (level < threshold) continue;
-      if (inside.length === 0) unexplained(`lists no copy of ${name} in the range of ${id}`);
-      for (const version of inside) {
+      for (const version of versions) {
+        if (!semver.satisfies(version, via.range, RANGE_OPTIONS)) continue;
+        outside.delete(version);
+        if (level < threshold) continue;
+        matched = true;
         const key = `${id} ${name}@${version}`;
         // npm repeats an advisory that has several ranges.
         if (level <= LEVELS.indexOf(found.get(key)?.severity)) continue;
         found.set(key, { id, name, version, severity: via.severity, title: via.title });
       }
     }
-    // A copy can also be listed only because it depends on another vulnerable package.
-    const stray = versions.find((version) => !explained.has(version));
-    if (rated && stray && advisories.length === entry.via.length) {
-      unexplained(`lists ${name}@${stray}, which is in no advisory's range`);
+    if (!rated) continue;
+    // The rating can also come from a dependency, which a string names.
+    if (!matched && advisories.length === entry.via.length) {
+      broken(
+        `npm audit of the ${project.side} lockfile rates ${name} ${entry.severity}, but no locked version is in the range of such an advisory`
+      );
+    }
+    // npm also lists a prerelease between affected releases, and a copy with an affected dependency.
+    for (const version of outside) {
+      console.log(
+        `Not counted, ${project.side} side: npm lists ${clean(name)}@${clean(version)}, but it is outside the range of every advisory for that package.`
+      );
     }
   }
   if (ratedAtThreshold && found.size === 0) {
@@ -260,34 +296,28 @@ const print = (findings) => {
   for (const finding of findings) console.log(`  ${describe(finding)}`);
 };
 
-function judgePullRequest() {
-  const work = mkdtempSync(join(tmpdir(), 'npm-advisories-'));
-  try {
-    const head = headSide();
-    const base = baseSide(work);
-    const now = audit(head);
-    const before = audit(base);
-    const added = [...now].filter(([key]) => !before.has(key)).map(([, f]) => f);
-    const known = [...now].filter(([key]) => before.has(key)).map(([, f]) => f);
-    console.log(`Findings (${scope}): base ${before.size}, this pull request ${now.size}.`);
-    if (known.length > 0) {
-      const query = encodeURIComponent(`is:issue in:title "${title}"`);
-      console.log('Already on the base, and not for this pull request to fix:');
-      print(known);
-      console.log(`Tracking issue: ${server}/${repo}/issues?q=${query}`);
-    }
-    if (added.length > 0) {
-      annotate(
-        `npm advisories added by this pull request: ${added.length}. The base has no such vulnerable version: use a fixed one, or the base's.`
-      );
-      print(added);
-      return 1;
-    }
-    console.log('This pull request adds no vulnerable version.');
-    return 0;
-  } finally {
-    rmSync(work, { recursive: true, force: true });
+function judgePullRequest(work, cache) {
+  const { current, base } = pullRequestSides(work, cache);
+  const now = audit(current);
+  const before = audit(base);
+  const added = [...now].filter(([key]) => !before.has(key)).map(([, f]) => f);
+  const known = [...now].filter(([key]) => before.has(key)).map(([, f]) => f);
+  console.log(`Findings (${scope}): base ${before.size}, this pull request ${now.size}.`);
+  if (known.length > 0) {
+    const query = encodeURIComponent(`is:issue in:title "${title}"`);
+    console.log('Already on the base, and not for this pull request to fix:');
+    print(known);
+    console.log(`Tracking issue: ${server}/${repo}/issues?q=${query}`);
   }
+  if (added.length > 0) {
+    annotate(
+      `npm advisories added by this pull request: ${added.length}. The base has no such vulnerable version: use a fixed one, or the base's.`
+    );
+    print(added);
+    return 1;
+  }
+  console.log('This pull request adds no vulnerable version.');
+  return 0;
 }
 
 async function github(method, path, body) {
@@ -319,10 +349,10 @@ async function openTrackingIssues() {
   return open;
 }
 
-async function trackAdvisories() {
+async function trackAdvisories(cache) {
   if (!token || !repo) broken('mode full needs github-token');
   const commit = git('rev-parse', 'HEAD').trim();
-  const found = [...audit(headSide()).values()];
+  const found = [...audit(checkoutSide(cache)).values()];
   console.log(`Findings at ${commit} (${scope}): ${found.length}.`);
   print(found);
 
@@ -371,12 +401,14 @@ async function trackAdvisories() {
   return 0;
 }
 
+const work = mkdtempSync(join(tmpdir(), 'npm-advisories-'));
+const cache = join(work, 'npm-cache');
 try {
   if (!LEVELS.includes(severity)) broken(`severity must be one of ${LEVELS.join(', ')}`);
   if (!existsSync(dir)) broken(`no folder ${folder}`);
   loadSemver();
-  if (mode === 'pr') process.exitCode = judgePullRequest();
-  else if (mode === 'full') process.exitCode = await trackAdvisories();
+  if (mode === 'pr') process.exitCode = judgePullRequest(work, cache);
+  else if (mode === 'full') process.exitCode = await trackAdvisories(cache);
   else broken('mode must be pr or full');
 } catch (error) {
   annotate(`The advisory scan is broken, so nothing was decided: ${clean(error.message)}`);
@@ -385,4 +417,6 @@ try {
     for (const line of String(error.stack).split('\n')) console.log(`  ${clean(line)}`);
   }
   process.exitCode = 2;
+} finally {
+  rmSync(work, { recursive: true, force: true });
 }

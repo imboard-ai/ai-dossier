@@ -65,7 +65,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Fails only for advisories this PR introduces. npm-advisories.yml reports those on main.
+      # Fails only for a vulnerable version the base doesn't have. npm-advisories.yml reports main's.
       - name: Security audit
         uses: ./.github/actions/npm-advisories
         with:
