@@ -67,7 +67,7 @@ const editUrl = `https://github.com/imboard-ai/ai-dossier/blob/main/${source}`;
 <script>
   // Diagrams are authored as ```mermaid fences (see plugins/remark-mermaid.mjs). The renderer is
   // bundled from our own dependency but loaded only on pages that have a diagram. If it cannot
-  // load or render, and without JS, the diagram source stays readable.
+  // load, and without JS, the diagram source stays readable.
   const blocks = document.querySelectorAll<HTMLElement>('pre.mermaid');
   if (blocks.length) {
     // The site is dark unless the browser asks for light (see global.css).
