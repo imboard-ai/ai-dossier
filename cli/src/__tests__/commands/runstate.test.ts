@@ -2948,6 +2948,7 @@ describe('runstate base-wait (#1418)', () => {
           name: 'Scan',
           startedAt: '2026-12-22T01:29:36Z',
           completedAt: '2026-12-22T01:29:38Z',
+          sameSecond: 0,
         });
       }
       if (p.includes('commits?sha=main')) return line({ sha: BASE, parent: null });

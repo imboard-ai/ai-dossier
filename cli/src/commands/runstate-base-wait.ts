@@ -117,9 +117,10 @@ export function createGhReader(repo?: string): GhReader {
     failedSteps: (jobId, sha) =>
       rows<FailedStep>(
         `actions/jobs/${jobId}`,
-        `select(.head_sha == "${sha}") | .steps[] | select(.conclusion == "failure") | {name, startedAt: .started_at, completedAt: .completed_at}`,
+        `select(.head_sha == "${sha}") | .steps as $all | $all[] | select(.conclusion == "failure") | . as $f | {name, startedAt: .started_at, completedAt: .completed_at, sameSecond: ([$all[] | select(.number > 1 and .number < $f.number and .conclusion != "skipped" and .started_at == $f.started_at)] | length)}`,
         false
       ),
+    workflowOf: (jobId) => api(`actions/jobs/${jobId}`, '.workflow_name'),
     jobLog: (jobId) => api(`actions/jobs/${jobId}/logs`),
     branchTips: (ref, limit) => {
       const commits = rows<{ sha: string; parent: string | null }>(

@@ -701,9 +701,11 @@ Every verdict exits 0. Posting the milestone can still exit 3 (the run was super
 A failing check is the base's only when all of this holds:
 
 - the check's newest result among the base's last 30 commits is red;
-- every step that failed on the PR also failed there;
-- every line those steps printed on the PR is in the base's log too. Only known noise is left out:
-  timings, passed-test counts, and runner framing.
+- one step failed on the PR, and the same single step failed there;
+- the step's log names a cause: an advisory, or a failure in a named file or with an error code;
+- every line that step printed on the PR is in the base's log too, including the exit code. Only
+  known noise is left out: timings, passed tests, and runner framing;
+- every failure the base's log names is in the PR's log too, except further advisories.
 
 Everything else is `unproven`: a base that never ran the check, a red commit status (Vercel, for
 example), a check that is not a GitHub Actions job, a timeout, and a log that does not name a

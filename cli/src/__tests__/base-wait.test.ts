@@ -73,6 +73,8 @@ class FakeGitHub implements BaseWaitReader {
   /** head -> base commits it contains. */
   contained = new Map<string, Set<string>>();
   mergedAs = new Map<string, number>();
+  /** Workflow of a job, when it is not `CI`. */
+  workflows = new Map<string, string>();
   down = false;
 
   read<T>(value: T): T | null {
@@ -88,8 +90,10 @@ class FakeGitHub implements BaseWaitReader {
       name,
       startedAt: `${job.at}Z`,
       completedAt: `${job.at}Z`,
+      sameSecond: 0,
     }));
   };
+  workflowOf = (id: string) => this.read(this.workflows.get(id) ?? 'CI');
   jobLog = (id: string) => this.read(this.jobs.get(id)?.log ?? null);
   branchTips = () => this.read(this.base);
   contains = (head: string, c: string) =>
@@ -387,6 +391,42 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       ['FAIL src/a.test.ts'],
       ['Error: PR broke this', '##[group]Run more', '##[endgroup]', 'FAIL src/a.test.ts'],
     ],
+    [
+      'the PR fails silently behind a shared warning',
+      ['npm warn deprecated a@1.0.0: see b.js', 'FAIL src/a.test.ts'],
+      ['npm warn deprecated a@1.0.0: see b.js'],
+    ],
+    [
+      'the PR is killed with another exit code',
+      ['FAIL src/a.test.ts'],
+      ['FAIL src/a.test.ts', '##[error]Process completed with exit code 137.'],
+    ],
+    ['the message says only that tests failed', ['Unit tests failed'], ['Unit tests failed']],
+    [
+      'the output above a nested header differs',
+      ['FAIL src/base.test.ts', '##[group]Run y', 'shell: bash', '##[endgroup]', 'Error: a.sh'],
+      ['FAIL src/pr.test.ts', '##[group]Run y', 'shell: bash', '##[endgroup]', 'Error: a.sh'],
+    ],
+    [
+      'a duration under test differs',
+      ['FAIL src/a.test.ts', 'expected 200ms to equal 300ms'],
+      ['FAIL src/a.test.ts', 'expected 100ms to equal 200ms'],
+    ],
+    [
+      'an error count differs',
+      ['src/a.ts(1,2): error TS1: x', 'error: 4 total errors'],
+      ['src/a.ts(1,2): error TS1: x', 'error: 9 total errors'],
+    ],
+    [
+      'a checksum differs',
+      ['error: a.lock is 0123456789abcdef'],
+      ['error: a.lock is fedcba9876543210'],
+    ],
+    [
+      'a new line only looks like a pass',
+      ['FAIL src/a.test.ts'],
+      ['FAIL src/a.test.ts', 'ok but coverage dropped', 'PASS rate 40% is below 90%'],
+    ],
     ['only a package manager wrapper is shared', [ELIFECYCLE], [ELIFECYCLE]],
     ['a line nobody recognises is new', ['FAIL a', 'WRN leaks: 0'], ['FAIL a', 'WRN leaks: 1']],
   ];
@@ -434,6 +474,45 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
     const gh = incident();
     gh.check(HEAD, '2026-12-22T01:20:00', 'x', { conclusion: 'cancelled' });
     expect(proveBaseWait(gh, 5684).verdict).toBe('base-red');
+    // A job of another workflow did not replace it: it was cancelled by its time limit.
+    const cancelled = gh.runs.get(HEAD)?.find((r) => r.conclusion === 'cancelled');
+    gh.workflows.set(cancelled?.jobId ?? '', 'Nightly');
+    expect(proveBaseWait(gh, 5684).verdict).toBe('unproven');
+  });
+
+  it('leaves out the steps around the failed one, composite actions included', () => {
+    const header = ['##[group]Run x', 'shell: bash', '##[endgroup]'];
+    const log = [
+      '##[start-action display=Install;id=__self.__run]',
+      ...header,
+      'tool 2.7.0, from the composite step before',
+      '##[end-action id=__self.__run;outcome=success]',
+      ...header,
+      'src/a.ts:3:5 error',
+      EXIT,
+      '##[group]Run ./.github/actions/notify',
+      '##[endgroup]',
+      'error: from the step after',
+    ].map((l) => `${T_PR}.0Z ${l}`);
+    const step = { name: 's', startedAt: `${T_PR}Z`, completedAt: `${T_PR}Z`, sameSecond: 0 };
+    const lines = [...extractEvidence(log.join('\n'), step).lines.keys()];
+    expect(lines).toEqual(['src/a.ts:3:5 error', EXIT]);
+  });
+
+  it('is unproven when a second failed step may be silent', () => {
+    const gh = incident();
+    for (const job of gh.jobs.values()) job.steps = ['Run OSV-Scanner', 'Generated files'];
+    expect(proveBaseWait(gh, 5684).verdict).toBe('unproven');
+  });
+
+  it('accepts a base that reports further advisories', () => {
+    const gh = incident();
+    gh.runs.delete(BASE_RED);
+    const more = scanLog(T_BASE, [PARSE5, DOMUTILS]).replace(/^.*Total 1 package.*\n/m, '');
+    gh.check(BASE_RED, T_BASE, more);
+    gh.runs.delete(HEAD);
+    gh.check(HEAD, T_PR, scanLog(T_PR, [PARSE5]).replace(/^.*Total 1 package.*\n/m, ''));
+    expect(proveBaseWait(gh, 5684).verdict).toBe('base-red');
   });
 
   it('compares only what the failed step printed', () => {
@@ -441,6 +520,10 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
       [
         '2026-12-22T01:00:00.1Z error: from an earlier step',
         '2026-12-22T01:29:38.0Z Received 3819183 of 20596399 (18.5%), 3.6 MBs/sec',
+        '2026-12-22T01:29:38.0Z ##[group]Run tool --version',
+        '2026-12-22T01:29:38.0Z shell: /usr/bin/bash -e {0}',
+        '2026-12-22T01:29:38.0Z ##[endgroup]',
+        '2026-12-22T01:29:38.0Z tool 2.7.0, printed by a step that started in the same second',
         '2026-12-22T01:29:38.0Z ##[group]Run npx biome ci',
         `2026-12-22T01:29:38.0Z ${ESC}[36;1mnpx biome ci || echo error${ESC}[0m`,
         '2026-12-22T01:29:38.0Z shell: /usr/bin/bash -e {0}',
@@ -451,9 +534,9 @@ describe('#1418 AC1/AC6: without proof there is no wait', () => {
         '2026-12-22T01:29:38.1Z Post job cleanup.',
         '2026-12-22T01:29:38.1Z error: from cleanup',
       ].join('\n'),
-      [{ name: 's', startedAt: `${T_PR}Z`, completedAt: `${T_PR}Z` }]
+      { name: 's', startedAt: `${T_PR}Z`, completedAt: `${T_PR}Z`, sameSecond: 1 }
     );
-    expect([...e.lines.keys()]).toEqual(['src/a.ts:3:5 lint/suspicious/noExplicitAny']);
+    expect([...e.lines.keys()]).toEqual(['src/a.ts:3:5 lint/suspicious/noExplicitAny', EXIT]);
   });
 });
 

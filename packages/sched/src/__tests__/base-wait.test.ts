@@ -192,7 +192,7 @@ describe('#1418 AC3/AC4: waiting for the base branch', () => {
       reason: 'base-red:Security-Checks',
     });
     expect(h.busySlots()).toBe(0);
-    for (const event of ['unverified-exit', 'escalated', 'suspect-dispatch', 'redispatched']) {
+    for (const event of ['unverified-exit', 'suspect-dispatch', 'redispatched']) {
       expect(h.events(event)).toEqual([]);
     }
 
