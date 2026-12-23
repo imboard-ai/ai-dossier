@@ -11,7 +11,7 @@ cd website
 npm ci
 npm run dev        # http://localhost:4321
 npm run build      # -> dist/
-npm test           # link-rewriting, heading-anchor and registry parsing unit tests
+npm test           # unit tests, plus a check that src/ loads no script, style or font from another host
 npm run check:links  # after a build: every internal link/anchor in dist/ resolves, and every
                      # GitHub link to a repo file points at a file that exists
 ```
@@ -49,7 +49,12 @@ defaults to `https://ai-dossier.dev`; `npm run check:canonical` fails the build 
 | Node.js version | taken from `engines.node`, which overrides the project setting; a `>=` range gets Vercel's latest major |
 | Include files outside Root Directory | enabled (the default): the build reads `../docs` |
 
-No analytics, cookies or third-party requests.
+No analytics, cookies or third-party requests. Browser code is never loaded from a CDN: it would be
+missing from `package-lock.json`, so `npm audit` would not cover it. Mermaid, for example, is a normal
+dependency that Vite bundles; only docs pages with a diagram download it.
+
+Images in `../docs` are not checked. There are none today, and adding one would break the rule: a relative
+image is rewritten to `raw.githubusercontent.com`.
 
 ## Design system
 

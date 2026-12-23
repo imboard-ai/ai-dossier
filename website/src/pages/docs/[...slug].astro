@@ -65,18 +65,34 @@ const editUrl = `https://github.com/imboard-ai/ai-dossier/blob/main/${source}`;
 </Base>
 
 <script>
-  // Diagrams are authored as ```mermaid fences (see plugins/remark-mermaid.mjs); load the
-  // renderer only on pages that have one. Without JS the diagram source stays readable.
+  // Diagrams are authored as ```mermaid fences (see plugins/remark-mermaid.mjs). The renderer is
+  // bundled from our own dependency but loaded only on pages that have a diagram. If it cannot
+  // load or render, and without JS, the diagram source stays readable.
   const blocks = document.querySelectorAll<HTMLElement>('pre.mermaid');
   if (blocks.length) {
+    const sources = [...blocks].map((block) => block.textContent);
     // The site is dark unless the browser asks for light (see global.css).
     const dark = !matchMedia('(prefers-color-scheme: light)').matches;
-    import('https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs' as string)
+    import('mermaid')
       .then(({ default: mermaid }) => {
-        mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict' });
+        mermaid.initialize({
+          startOnLoad: false,
+          suppressErrorRendering: true,
+          theme: dark ? 'dark' : 'default',
+          securityLevel: 'strict',
+          // Since v12 Mermaid defaults to the 1.5 MB ELK layout engine and a new look.
+          layout: 'dagre',
+          look: 'classic',
+        });
         return mermaid.run({ nodes: blocks });
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.error('Mermaid could not draw a diagram:', err);
+        // Mermaid empties a block before drawing it, and loads more chunks in between.
+        blocks.forEach((block, i) => {
+          if (!block.querySelector('svg')) block.textContent = sources[i];
+        });
+      });
   }
 </script>
 
