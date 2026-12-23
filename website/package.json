@@ -8,18 +8,26 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "test": "node --test \"src/lib/*.test.mjs\"",
+    "test": "node --test \"src/lib/*.test.mjs\" \"src/plugins/*.test.mjs\"",
     "check:links": "node scripts/check-links.mjs",
     "check:canonical": "node scripts/check-canonical.mjs",
     "check:discovery": "node scripts/check-discovery.mjs"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.23.4"
   },
   "dependencies": {
-    "@astrojs/sitemap": "^3.6.0",
-    "astro": "^5.14.0",
+    "@astrojs/markdown-remark": "^7.4.0",
+    "@astrojs/sitemap": "^3.7.8",
+    "@shikijs/themes": "^3.23.0",
+    "astro": "^7.5.3",
     "js-yaml": "^4.3.2",
     "unist-util-visit": "^5.0.0"
+  },
+  "overrides": {
+    "svgo": {
+      "css-select": "^7.0.0",
+      "css-what": "^8.1.0"
+    }
   }
 }
