@@ -9,7 +9,9 @@ const SRC = fileURLToPath(new URL('..', import.meta.url));
 // Scripts, styles and fonts fetched from another host: they are in no lockfile, so `npm audit`
 // never sees them (#1423), and they break the README's "no third-party requests".
 const REMOTE_ASSET = [
-  /\b(?:import|from)\s*\(?\s*['"`](?:https?:)?\/\//,
+  /\b(?:import|from)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)*['"`](?:https?:)?\/\//,
+  // An asset URL in any other string: a constant passed to import(), script.src = ..., new Worker(...)
+  /['"`](?:https?:)?\/\/[^'"`\s]+?(?:\.(?:m?js|css|woff2?|ttf|otf)\b|\/\+esm)[^'"`\s]*['"`]/i,
   /<script\b[^>]*\bsrc=\{?['"`](?:https?:)?\/\//i,
   /<link\b(?=[^>]*\brel=['"](?:stylesheet|(?:module)?preload)['"])[^>]*\bhref=\{?['"`](?:https?:)?\/\//i,
   /(?:@import\s+|\burl\(\s*)['"]?(?:https?:)?\/\//,
@@ -20,6 +22,9 @@ test('detects remote scripts, styles and fonts, but not links', () => {
   for (const remote of [
     "import('https://cdn.example/x.mjs' as string)",
     "import x from 'https://cdn.example/x.mjs'",
+    "import(/* @vite-ignore */ 'https://cdn.example/x')",
+    "const URL_X = 'https://cdn.example/npm/x@1/+esm'; import(URL_X)",
+    "script.src = 'https://cdn.example/x.js'",
     '<script is:inline src="https://cdn.example/x.js">',
     '<link rel="stylesheet" href="//cdn.example/x.css">',
     '@import "https://cdn.example/x.css";',
