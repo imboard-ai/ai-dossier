@@ -217,12 +217,12 @@ function judgePullRequest() {
       console.log(`Tracking issue: ${server}/${repo}/issues?q=${query}`);
     }
     if (added.length > 0) {
-      annotate(`This pull request adds ${added.length} npm advisories. Use a fixed version.`);
+      annotate(`npm advisories added by this pull request: ${added.length}. Use a fixed version.`);
       print(added);
     }
     if (left.length > 0) {
       annotate(
-        `This pull request changes the version of a package but leaves ${left.length} npm advisories on it. Move it to a fixed version, or leave its version alone.`
+        `npm advisories left on a package whose version this pull request changes: ${left.length}. Move it to a fixed version, or leave its version alone.`
       );
       print(left);
     }
@@ -262,7 +262,7 @@ async function trackAdvisories() {
   if (!token || !repo) broken('mode full needs github-token');
   const commit = git('rev-parse', 'HEAD').trim();
   const found = [...audit(headSide()).values()];
-  console.log(`${commit}: ${found.length} advisories (${scope}).`);
+  console.log(`Advisories at ${commit} (${scope}): ${found.length}.`);
   print(found);
 
   const open = await openTrackingIssues();
@@ -284,7 +284,7 @@ async function trackAdvisories() {
   });
   const list = (some) => some.map((row) => row.text).join('\n');
   const body = [
-    `\`npm audit\` finds ${found.length} advisories in \`${clean(folder)}\` (${scope}). Pull requests that don't touch these packages still pass.`,
+    `Advisories that \`npm audit\` finds in \`${clean(folder)}\` (${scope}): ${found.length}. Pull requests that don't touch these packages still pass.`,
     list(rows),
     found.length > MAX_ROWS ? `Only the first ${MAX_ROWS} are listed.` : '',
     `Fix them on the default branch. To reproduce, run \`npm audit --omit=dev --audit-level=${severity}\` in that folder.`,

@@ -187,7 +187,9 @@ describe('mode pr', () => {
     );
     const { status, out } = await run();
     expect(status, out).toBe(1);
-    expect(out).toMatch(new RegExp(`::error::This pull request adds 1 .*\\n +${NEW} new@1.0.0`));
+    expect(out).toMatch(
+      new RegExp(`::error::npm advisories added by this pull request: 1.*\\n +${NEW} new@1.0.0`)
+    );
   });
 
   it('fails an advisory left on a package whose version the pull request changes', async () => {
@@ -197,7 +199,7 @@ describe('mode pr', () => {
     );
     const { status, out } = await run();
     expect(status, out).toBe(1);
-    expect(out).toMatch(new RegExp(`leaves 1 npm advisories on it.*\\n +${OLD} old@1.1.0`));
+    expect(out).toMatch(new RegExp(`npm advisories left on a package.*: 1.*\\n +${OLD} old@1.1.0`));
   });
 
   it('fails a second vulnerable copy of a package the base already has', async () => {
@@ -225,7 +227,7 @@ describe('mode pr', () => {
     );
     const { status, out } = await run();
     expect(status, out).toBe(1);
-    expect(out).toContain('adds 1 npm');
+    expect(out).toContain('added by this pull request: 1');
   });
 
   it('ignores advisories below the threshold, and lets the caller move the threshold', async () => {
