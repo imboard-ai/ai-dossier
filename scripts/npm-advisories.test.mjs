@@ -522,8 +522,6 @@ describe('the wiring', () => {
 
   // A folder, or a prefix ending in "/", whose lockfiles are left out, and why.
   const NOT_AUDITED = {
-    'mcp-server': 'unused: the root lockfile installs this workspace (removed by #1422)',
-    registry: 'unused: the root lockfile installs this workspace (removed by #1422)',
     'packages/zero-trust/fixtures/': 'test data',
   };
 
