@@ -52,6 +52,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          # The merge commit and its parents: `Security audit` compares with the base.
+          fetch-depth: 2
 
       - name: Setup Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v4
@@ -62,8 +65,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Fails only for advisories this PR introduces. npm-advisories.yml reports those on main.
       - name: Security audit
-        run: npm audit --omit=dev --audit-level=high
+        uses: ./.github/actions/npm-advisories
+        with:
+          mode: pr
 
       - name: Build
         run: make build-all

@@ -1,0 +1,520 @@
+// Runs the real action script against a throwaway Git repository, a fake `npm` that prints reports
+// in npm's own shape, and a local stand-in for the GitHub API. Nothing leaves this machine.
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const script = join(root, '.github/actions/npm-advisories/audit.mjs');
+const TITLE = 'npm audit: advisories in production dependencies (.)';
+
+// Reports every `<package>@<version>` that ADVISORIES names, plus a dependent that only names the
+// package, as npm does. FAIL is `<side>:<kind>`; the base is the side outside REPO.
+const FAKE_NPM = `#!/usr/bin/env node
+const { readFileSync } = require('node:fs');
+const arg = (name, or) => process.argv.find((a) => a.startsWith(name + '='))?.split('=')[1] ?? or;
+const dir = arg('--prefix', process.cwd());
+const [side, kind] = (process.env.FAIL ?? '').split(':');
+if (side === (dir.startsWith(process.env.REPO) ? 'current' : 'base')) {
+  const [status, out] = JSON.parse(process.env.FAILURES)[kind];
+  process.stderr.write('npm error ::error::from npm\\n');
+  process.stdout.write(out);
+  process.exit(status);
+}
+const levels = ['info', 'low', 'moderate', 'high', 'critical'];
+const known = JSON.parse(process.env.ADVISORIES);
+const vulnerabilities = {};
+let worst = -1;
+for (const [path, entry] of Object.entries(JSON.parse(readFileSync(dir + '/package-lock.json')).packages)) {
+  const name = path.split('node_modules/').at(-1);
+  const via = known[name + '@' + entry.version];
+  if (!via || entry.dev) continue;
+  const level = Math.max(...via.map((a) => levels.indexOf(a.severity)));
+  worst = Math.max(worst, level);
+  const old = vulnerabilities[name] ?? { via: [], nodes: [] };
+  vulnerabilities[name] = { name, severity: levels[level], via: [...old.via, ...via], nodes: [...old.nodes, path] };
+  vulnerabilities['uses-' + name] = { name: 'uses-' + name, severity: levels[level], via: [name], nodes: [] };
+}
+process.stdout.write(JSON.stringify({ auditReportVersion: 2, vulnerabilities, metadata: {} }));
+process.exitCode = worst >= levels.indexOf(arg('--audit-level', 'low')) ? 1 : 0;
+`;
+const FAILURES = {
+  'npm error': [1, '{"error":{"code":"ENOLOCK","summary":"no lockfile"}}'],
+  'unreachable registry': [1, '{"message":"request failed, reason: ECONNREFUSED","error":{}}'],
+  'no output': [1, ''],
+  'output that is not JSON': [0, '<html>'],
+  'an unknown report version': [0, '{"auditReportVersion":3,"vulnerabilities":{}}'],
+  'an unreadable entry': [
+    1,
+    '{"auditReportVersion":2,"vulnerabilities":{"a":{"severity":"high"}}}',
+  ],
+  'an unnamed advisory': [
+    1,
+    '{"auditReportVersion":2,"vulnerabilities":{"a":{"severity":"high","via":[{"severity":"high"}],"nodes":[]}}}',
+  ],
+  'a severity without its advisory': [
+    1,
+    '{"auditReportVersion":2,"vulnerabilities":{"a":{"severity":"high","via":["a"],"nodes":[]}}}',
+  ],
+  'a failure with an empty report': [1, '{"auditReportVersion":2,"vulnerabilities":{}}'],
+};
+
+const advisory = (id, severity = 'high', title = `${id} title`) => ({
+  source: 1,
+  title,
+  url: `https://github.com/advisories/GHSA-${id}-${id}-${id}`,
+  severity,
+});
+const ADVISORIES = {
+  'old@1.0.0': [advisory('aaaa')],
+  'old@1.1.0': [advisory('aaaa')],
+  'new@1.0.0': [advisory('bbbb', 'critical')],
+  'mild@1.0.0': [advisory('cccc', 'moderate')],
+  'mild@2.0.0': [advisory('cccc', 'high')],
+};
+const OLD = 'GHSA-aaaa-aaaa-aaaa';
+const NEW = 'GHSA-bbbb-bbbb-bbbb';
+
+let temp;
+let repo;
+let env;
+
+const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+function write(path, content) {
+  mkdirSync(dirname(join(repo, path)), { recursive: true });
+  writeFileSync(join(repo, path), content);
+}
+/** `packages` maps a package name, or a path inside node_modules, to a version or a lock entry. */
+function lock(packages, folder = '.') {
+  const entries = Object.entries(packages).map(([name, entry]) => [
+    `node_modules/${name}`,
+    typeof entry === 'string' ? { version: entry } : entry,
+  ]);
+  write(`${folder}/package.json`, '{}');
+  write(
+    `${folder}/package-lock.json`,
+    JSON.stringify({ lockfileVersion: 3, packages: { '': {}, ...Object.fromEntries(entries) } })
+  );
+}
+function commit(message) {
+  git('add', '-A');
+  git('commit', '-q', '--allow-empty', '-m', message);
+}
+/** Leaves the checkout on the merge commit that GitHub makes for a pull request. */
+function pullRequest(before, after) {
+  before();
+  commit('base');
+  git('checkout', '-q', '-b', 'pr');
+  after();
+  commit('change');
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--no-ff', '-m', 'merge', 'pr');
+  env.GITHUB_SHA = git('rev-parse', 'HEAD');
+}
+function run(extra = {}) {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [script], { cwd: repo, env: { ...env, ...extra } });
+    let out = '';
+    const collect = (data) => {
+      out += data;
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    child.on('close', (status) => done({ status, out }));
+  });
+}
+
+beforeEach(() => {
+  temp = mkdtempSync(join(tmpdir(), 'npm-advisories-test-'));
+  repo = join(temp, 'repo');
+  mkdirSync(join(temp, 'bin'));
+  mkdirSync(repo);
+  writeFileSync(join(temp, 'bin/npm'), FAKE_NPM);
+  chmodSync(join(temp, 'bin/npm'), 0o755);
+  env = {
+    PATH: [join(temp, 'bin'), dirname(process.execPath), process.env.PATH].join(delimiter),
+    HOME: temp,
+    TMPDIR: temp,
+    REPO: repo,
+    ADVISORIES: JSON.stringify(ADVISORIES),
+    FAILURES: JSON.stringify(FAILURES),
+    MODE: 'pr',
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_REPOSITORY: 'o/r',
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 't');
+  git('config', 'user.email', 't@example.com');
+});
+afterEach(() => rmSync(temp, { recursive: true, force: true }));
+
+describe('mode pr', () => {
+  it('passes an advisory that is already on the base, where plain npm audit fails', async () => {
+    pullRequest(
+      () => lock({ old: '1.0.0' }),
+      () => write('README.md', 'docs only')
+    );
+    const plain = spawnSync('npm', ['audit', '--omit=dev', '--audit-level=high'], {
+      cwd: repo,
+      env,
+    });
+    expect(plain.status).toBe(1);
+
+    const { status, out } = await run();
+    expect(status, out).toBe(0);
+    expect(out).toContain(`${OLD} old@1.0.0 (high)`);
+    expect(out).toContain('https://github.com/o/r/issues?q=is%3Aissue%20in%3Atitle');
+    expect(out).not.toContain('::error::');
+  });
+
+  it('fails an advisory the pull request adds, and names only that one as added', async () => {
+    pullRequest(
+      () => lock({ old: '1.0.0' }),
+      () => lock({ old: '1.0.0', new: '1.0.0' })
+    );
+    const { status, out } = await run();
+    expect(status, out).toBe(1);
+    expect(out).toMatch(new RegExp(`::error::This pull request adds 1 .*\\n +${NEW} new@1.0.0`));
+  });
+
+  it('fails an advisory left on a package whose version the pull request changes', async () => {
+    pullRequest(
+      () => lock({ old: '1.0.0' }),
+      () => lock({ old: '1.1.0' })
+    );
+    const { status, out } = await run();
+    expect(status, out).toBe(1);
+    expect(out).toMatch(new RegExp(`leaves 1 npm advisories on it.*\\n +${OLD} old@1.1.0`));
+  });
+
+  it('fails a second vulnerable copy of a package the base already has', async () => {
+    pullRequest(
+      () => lock({ old: '1.0.0' }),
+      () => lock({ old: '1.0.0', 'x/node_modules/old': '1.1.0' })
+    );
+    expect((await run()).status).toBe(1);
+  });
+
+  it('passes when the pull request removes the advisory', async () => {
+    pullRequest(
+      () => lock({ old: '1.0.0' }),
+      () => lock({ old: '2.0.0' })
+    );
+    const { status, out } = await run();
+    expect(status, out).toBe(0);
+    expect(out).toContain('base 1, this pull request 0');
+  });
+
+  it('counts an advisory that crosses the threshold only on the pull request side as added', async () => {
+    pullRequest(
+      () => lock({ mild: '1.0.0' }),
+      () => lock({ mild: '2.0.0' })
+    );
+    const { status, out } = await run();
+    expect(status, out).toBe(1);
+    expect(out).toContain('adds 1 npm');
+  });
+
+  it('ignores advisories below the threshold, and lets the caller move the threshold', async () => {
+    pullRequest(
+      () => lock({}),
+      () => lock({ mild: '1.0.0' })
+    );
+    expect((await run()).status).toBe(0);
+    expect((await run({ SEVERITY: 'moderate' })).status).toBe(1);
+  });
+
+  it('ignores dev dependencies, until one becomes a production dependency', async () => {
+    const dev = (version) => ({ version, dev: true });
+    pullRequest(
+      () => lock({ old: '1.0.0' }),
+      () => lock({ old: '1.0.0', new: dev('1.0.0'), 'x/node_modules/old': dev('1.1.0') })
+    );
+    expect((await run()).status).toBe(0);
+    git('checkout', '-q', '-b', 'pr2');
+    lock({ old: '1.0.0', new: '1.0.0' });
+    commit('promote');
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', 'merge', 'pr2');
+    expect((await run({ GITHUB_SHA: git('rev-parse', 'HEAD') })).status).toBe(1);
+  });
+
+  it('judges the lockfile of the folder it is given', async () => {
+    pullRequest(
+      () => lock({}, 'app'),
+      () => lock({ new: '1.0.0' }, 'app')
+    );
+    const { status, out } = await run({ FOLDER: 'app' });
+    expect(status, out).toBe(1);
+    expect(out).toContain(NEW);
+  });
+
+  it('works in the shallow checkout that ci.yml makes', async () => {
+    pullRequest(
+      () => lock({ old: '1.0.0' }),
+      () => write('README.md', 'docs only')
+    );
+    const clone = (depth) => {
+      const path = join(temp, `depth-${depth}`);
+      execFileSync('git', ['clone', '-q', '--depth', depth, `file://${repo}`, path]);
+      return path;
+    };
+    const full = repo;
+    repo = clone('2');
+    expect((await run({ REPO: repo })).status).toBe(0);
+    repo = clone('1');
+    const { status, out } = await run({ REPO: repo });
+    expect(status).toBe(2);
+    expect(out).toContain('fetch-depth: 2');
+    repo = full;
+  });
+
+  it('keeps untrusted advisory text on its own line', async () => {
+    const hostile = advisory('bbbb', 'high', 'x\n::error::forged\r\n::stop-commands::y ##[error]z');
+    pullRequest(
+      () => lock({}),
+      () => lock({ new: '1.0.0' })
+    );
+    const { out } = await run({ ADVISORIES: JSON.stringify({ 'new@1.0.0': [hostile] }) });
+    expect(out).not.toMatch(/^::error::forged|^::stop-commands|##\[/m);
+    expect(out).toContain(NEW);
+  });
+});
+
+describe('a broken scan', () => {
+  for (const side of ['current', 'base']) {
+    for (const kind of Object.keys(FAILURES)) {
+      it(`fails the pull request step: ${kind}, ${side} side`, async () => {
+        pullRequest(
+          () => lock({ old: '1.0.0' }),
+          () => write('README.md', 'docs only')
+        );
+        const { status, out } = await run({ FAIL: `${side}:${kind}` });
+        expect(status, out).toBe(2);
+        expect(out).toContain('::error::The advisory scan is broken');
+        expect(out).toContain(`the ${side} lockfile`);
+        expect(out).not.toMatch(/introduces no advisory|^::error::from npm/m);
+      });
+    }
+  }
+
+  const cases = {
+    'no base lockfile': [() => write('a', ''), () => lock({ old: '1.0.0' })],
+    'no current lockfile': [() => lock({}), () => rmSync(join(repo, 'package-lock.json'))],
+    'an unreadable base lockfile': [() => write('package-lock.json', '{'), () => lock({})],
+    'an unreadable current lockfile': [() => lock({}), () => write('package-lock.json', '{')],
+    // npm would rate the workspace's dependencies "dev" and report nothing.
+    'a workspace without package.json': [
+      () => lock({}),
+      () => write('package-lock.json', '{"packages":{"":{},"packages/a":{}}}'),
+    ],
+  };
+  for (const [name, [before, after]] of Object.entries(cases)) {
+    it(`fails the pull request step: ${name}`, async () => {
+      pullRequest(before, after);
+      const { status, out } = await run();
+      expect(status, out).toBe(2);
+      expect(out).toContain('::error::The advisory scan is broken');
+    });
+  }
+
+  it('refuses a checkout whose first parent is not the base', async () => {
+    pullRequest(
+      () => lock({}),
+      () => lock({ new: '1.0.0' })
+    );
+    expect((await run({ GITHUB_EVENT_NAME: 'push' })).status).toBe(2);
+    expect((await run({ GITHUB_SHA: git('rev-parse', 'HEAD^2') })).status).toBe(2);
+  });
+
+  it('refuses a wrong mode, folder or severity', async () => {
+    expect((await run({ MODE: 'other' })).status).toBe(2);
+    expect((await run({ FOLDER: 'missing' })).status).toBe(2);
+    expect((await run({ SEVERITY: 'hgih' })).status).toBe(2);
+  });
+});
+
+describe('mode full', () => {
+  let api;
+  let issues;
+  let comments;
+  let calls;
+  let apiStatus;
+
+  beforeEach(async () => {
+    issues = [];
+    comments = [];
+    calls = 0;
+    apiStatus = 200;
+    api = createServer(async (request, response) => {
+      calls++;
+      let text = '';
+      for await (const chunk of request) text += chunk;
+      const url = new URL(request.url, 'http://localhost');
+      const [, number, sub] = /^\/repos\/o\/r\/issues(?:\/(\d+))?(\/comments)?$/.exec(url.pathname);
+      let result = {};
+      if (apiStatus !== 200 || request.headers.authorization !== 'Bearer t0ken') {
+        response.statusCode = apiStatus === 200 ? 401 : apiStatus;
+      } else if (request.method === 'GET') {
+        const page = Number(url.searchParams.get('page'));
+        result = issues
+          .filter((i) => i.state === 'open' && i.creator === url.searchParams.get('creator'))
+          .slice((page - 1) * 100, page * 100);
+      } else if (sub) {
+        comments.push([Number(number), JSON.parse(text).body]);
+      } else if (number) {
+        result = Object.assign(
+          issues.find((i) => i.number === Number(number)),
+          JSON.parse(text)
+        );
+      } else {
+        result = issue(JSON.parse(text));
+      }
+      response.end(JSON.stringify(result));
+    });
+    await new Promise((listening) => api.listen(0, '127.0.0.1', listening));
+    env = {
+      ...env,
+      MODE: 'full',
+      TOKEN: 't0ken',
+      GITHUB_EVENT_NAME: 'schedule',
+      GITHUB_RUN_ID: '7',
+      GITHUB_API_URL: `http://127.0.0.1:${api.address().port}`,
+    };
+  });
+  afterEach(() => new Promise((closed) => api.close(closed)));
+
+  function issue(fields) {
+    const created = {
+      number: issues.length + 1,
+      state: 'open',
+      creator: 'github-actions[bot]',
+      ...fields,
+    };
+    issues.push(created);
+    return created;
+  }
+  function onMain(packages) {
+    lock(packages);
+    commit('main');
+  }
+
+  it('opens one issue, updates it, comments on a new advisory, and closes it when clean', async () => {
+    onMain({ old: '1.0.0' });
+    expect((await run()).status).toBe(0);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({ title: TITLE, state: 'open' });
+    expect(issues[0].body).toContain(`${OLD} in \`old\` \`1.0.0\`, high`);
+    expect(issues[0].body).toContain('https://github.com/o/r/actions/runs/7');
+
+    onMain({ old: '1.0.0' });
+    expect((await run()).status).toBe(0);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].body).toContain(git('rev-parse', 'HEAD'));
+    expect(comments).toEqual([]);
+
+    onMain({ old: '1.0.0', new: '1.0.0' });
+    expect((await run()).status).toBe(0);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].body).toContain(NEW);
+    expect(comments).toHaveLength(1);
+    expect(comments[0][1]).toContain(NEW);
+    expect(comments[0][1]).not.toContain(OLD);
+
+    onMain({ old: '2.0.0' });
+    expect((await run()).status).toBe(0);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].state).toBe('closed');
+    expect(comments).toHaveLength(2);
+  });
+
+  it('opens nothing when the lockfile is clean', async () => {
+    onMain({ mild: '1.0.0' });
+    expect((await run()).status).toBe(0);
+    expect(issues).toEqual([]);
+  });
+
+  for (const kind of Object.keys(FAILURES)) {
+    it(`a broken scan fails and leaves the open issue alone: ${kind}`, async () => {
+      issue({ title: TITLE, body: 'as it was' });
+      onMain({});
+      const { status, out } = await run({ FAIL: `current:${kind}` });
+      expect(status, out).toBe(2);
+      expect(calls).toBe(0);
+      expect(issues[0]).toMatchObject({ state: 'open', body: 'as it was' });
+    });
+  }
+
+  it('finds the tracking issue behind a page of others, and never touches a lookalike', async () => {
+    issue({ title: TITLE, creator: 'someone', body: 'theirs' });
+    for (let i = 0; i < 100; i++) issue({ title: `other ${i}` });
+    const tracking = issue({ title: TITLE, body: '' });
+    onMain({ old: '1.0.0' });
+    await run();
+    expect(issues).toHaveLength(102);
+    expect(tracking.body).toContain(OLD);
+    onMain({});
+    await run();
+    expect(tracking.state).toBe('closed');
+    expect(issues[0]).toMatchObject({ state: 'open', body: 'theirs' });
+  });
+
+  it('fails when GitHub refuses, or when there is no token', async () => {
+    onMain({ old: '1.0.0' });
+    expect((await run({ TOKEN: '' })).status).toBe(2);
+    apiStatus = 403;
+    const { status, out } = await run();
+    expect(status).toBe(2);
+    expect(out).toContain('GitHub answered 403');
+  });
+
+  it('keeps untrusted advisory text inside its code span', async () => {
+    onMain({ new: '1.0.0' });
+    const hostile = advisory('bbbb', 'high', '`\n\n# Heading @someone `x`');
+    await run({ ADVISORIES: JSON.stringify({ 'new@1.0.0': [hostile] }) });
+    const row = issues[0].body.split('\n').find((line) => line.startsWith('- '));
+    expect(row).toMatch(/, high: `[^`]*# Heading @someone[^`]*`$/);
+  });
+});
+
+describe('the wiring', () => {
+  const load = (path) => parse(readFileSync(join(root, path), 'utf8'));
+  const action = './.github/actions/npm-advisories';
+
+  it('gives the pull request check a deep enough checkout and no write access or token', () => {
+    const ci = load('.github/workflows/ci.yml');
+    const { steps, permissions } = ci.jobs.test;
+    const step = steps.find((s) => s.name === 'Security audit');
+    expect(step).toEqual({ name: 'Security audit', uses: action, with: { mode: 'pr' } });
+    expect(steps[0].with['fetch-depth']).toBe(2);
+    expect(permissions ?? ci.permissions).toEqual({ contents: 'read' });
+  });
+
+  it('runs the full scan daily and by hand, on main only', () => {
+    const daily = load('.github/workflows/npm-advisories.yml');
+    expect(Object.keys(daily.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+    expect(daily.permissions).toEqual({ contents: 'read', issues: 'write' });
+    expect(daily.jobs.audit.steps[0].with.ref).toBe('main');
+    expect(daily.jobs.audit.steps.at(-1)).toMatchObject({ uses: action, with: { mode: 'full' } });
+  });
+
+  it('passes inputs through the environment, never into the shell script', () => {
+    const { inputs, runs } = load('.github/actions/npm-advisories/action.yml');
+    expect(Object.keys(inputs)).toEqual(['mode', 'folder', 'severity', 'github-token']);
+    for (const step of runs.steps) expect(step.run).not.toContain('${{');
+    expect(existsSync(script)).toBe(true);
+  });
+});

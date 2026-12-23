@@ -1,0 +1,36 @@
+name: Daily npm Advisories
+
+# ci.yml fails a pull request only for the advisories it introduces (#1421), so this scan is what
+# reports an advisory published against a dependency already on main.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 5 * * *'
+
+permissions:
+  contents: read
+  issues: write
+
+# Two runs at once could both find no tracking issue and open one each.
+concurrency:
+  group: npm-advisories
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Always main, also when dispatched from another branch: the issue tracks main.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.4'
+      - name: Audit main and update the tracking issue
+        uses: ./.github/actions/npm-advisories
+        with:
+          mode: full
+          github-token: ${{ github.token }}

@@ -1,0 +1,24 @@
+name: npm advisories
+description: Fail a pull request only for the npm advisories it introduces, or track a branch's advisories in one issue
+inputs:
+  mode:
+    description: 'pr: compare a pull request with its base. full: audit the whole lockfile and keep one tracking issue'
+    required: true
+  folder:
+    description: Folder that holds package.json and package-lock.json
+    default: '.'
+  severity:
+    description: Lowest severity that counts (info, low, moderate, high or critical)
+    default: high
+  github-token:
+    description: 'mode full only: the GITHUB_TOKEN of a workflow with issues: write'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        FOLDER: ${{ inputs.folder }}
+        SEVERITY: ${{ inputs.severity }}
+        TOKEN: ${{ inputs.github-token }}
+      run: node "$GITHUB_ACTION_PATH/audit.mjs"
