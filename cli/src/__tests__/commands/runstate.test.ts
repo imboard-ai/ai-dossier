@@ -2892,3 +2892,163 @@ describe('allowlisted GitHub App milestones (#1289)', () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+describe('runstate base-wait (#1418)', () => {
+  const HEAD = 'f'.repeat(40);
+  const BASE = 'b'.repeat(40);
+  const LOG =
+    '2026-12-22T01:29:38.1Z | https://osv.dev/GHSA-wp8c-jm64-5g84 | 8.7 | npm | parse5 | 7.3.0 |';
+  const REPO = ['--repo', 'o/r'];
+
+  /** GitHub as `gh` prints it: PR #7 and its base both fail on one advisory. */
+  function github(over: { comments?: string[]; baseLog?: string; pr?: object } = {}): string[][] {
+    const calls: string[][] = [];
+    const line = (v: unknown) => JSON.stringify(v);
+    const run = (job: number) =>
+      line({
+        name: 'Security Checks',
+        status: 'completed',
+        conclusion: 'failure',
+        startedAt: '2026-12-22T01:29:30Z',
+        completedAt: '2026-12-22T01:29:40Z',
+        app: 'github-actions',
+        url: `https://github.com/o/r/actions/runs/1/job/${job}`,
+      });
+    execHandles((_file, args) => {
+      calls.push(args);
+      const p = args.find((a) => a.startsWith('repos/')) ?? '';
+      if (args[0] === 'issue' && args[1] === 'view') return commentsPayload(over.comments ?? []);
+      if (args[0] === 'issue') return 'https://github.com/o/r/issues/1#issuecomment-1';
+      if (p === 'repos/o/r/pulls/7') {
+        return line({
+          state: 'open',
+          merged: false,
+          mergedAt: null,
+          mergeCommit: null,
+          head: HEAD,
+          baseRef: 'main',
+          url: 'https://github.com/o/r/pull/7',
+          ...over.pr,
+        });
+      }
+      if (p.includes(`${HEAD}/check-runs`)) return run(1);
+      if (p.includes(`${BASE}/check-runs`)) return run(2);
+      if (p.includes('/status?')) return '';
+      if (p.endsWith('/jobs/1/logs')) return LOG;
+      if (p.endsWith('/jobs/2/logs')) return over.baseLog ?? LOG;
+      if (p.includes('/jobs/')) {
+        return line({
+          name: 'Scan',
+          startedAt: '2026-12-22T01:29:36Z',
+          completedAt: '2026-12-22T01:29:38Z',
+        });
+      }
+      if (p.includes('commits?sha=main')) return line(BASE);
+      throw new Error(`unexpected gh call: ${args.join(' ')}`);
+    });
+    return calls;
+  }
+
+  const wait = (since: string, extra: Record<string, string> = {}) =>
+    milestoneBody('ship', 'blocked', 'r-1-ab12', since, {
+      reason: 'base-red',
+      check: 'Security-Checks',
+      cause: 'GHSA-wp8c-jm64-5g84',
+      base: 'main',
+      base_sha: BASE,
+      seen_at: '2026-12-22T01:29:40Z',
+      proof: 'base-run',
+      pr: '7',
+      head: HEAD,
+      since,
+      ci_fix_attempts: '1',
+      ...extra,
+    });
+  const comments = () =>
+    mockedExec.mock.calls
+      .map((c) => c[1] as string[])
+      .filter((a) => a[0] === 'issue' && a[1] === 'comment')
+      .map((a) => a[a.indexOf('--body') + 1]);
+
+  it('records a proven base failure, carrying the attempt count and generation', async () => {
+    github({
+      comments: [
+        milestoneBody('ship', 'awaiting-merge', 'r-1-ab12', '2026-12-22T01:25:00Z', {
+          pr: '7',
+          head: HEAD,
+          ci_fix_attempts: '1',
+        }),
+      ],
+    });
+    const args = ['--issue', '1', '--run', 'r-1-ab12', '--pr', '7', '--gen', '2', '--json'];
+    await run(['runstate', 'base-wait', 'record', ...args, ...REPO]);
+    const [body] = comments();
+    expect(body).toContain('phase=ship status=blocked run=r-1-ab12');
+    for (const kv of [
+      'reason=base-red',
+      'check=Security-Checks',
+      'cause=GHSA-wp8c-jm64-5g84',
+      `base_sha=${BASE}`,
+      'ci_fix_attempts=1',
+      'gen=2',
+    ]) {
+      expect(body.split('\n')).toContain(kv);
+    }
+    expect(JSON.parse(logged().join('\n'))).toMatchObject({ posted: true, verdict: 'base-red' });
+  });
+
+  it('posts nothing when the base fails for another cause', async () => {
+    github({ baseLog: LOG.replace('GHSA-wp8c', 'GHSA-aaaa') });
+    const args = ['--issue', '1', '--run', 'r-1-ab12', '--pr', '7', '--json'];
+    await run(['runstate', 'base-wait', 'record', ...args, ...REPO]);
+    expect(comments()).toEqual([]);
+    expect(JSON.parse(logged().join('\n'))).toMatchObject({ posted: false, verdict: 'unproven' });
+  });
+
+  it.each(['base-red', 'base-wait-expired'])('refuses a hand-posted reason=%s', async (reason) => {
+    const args = ['--issue', '1', '--phase', 'ship', '--status', 'blocked', '--run', 'r-1-ab12'];
+    expect(await run(['runstate', 'post', ...args, '--kv', `reason=${reason}`])).toBe(1);
+    expect(errored().join('\n')).toContain('runstate base-wait record');
+    expect(commentCall()).toBeUndefined();
+  });
+
+  it('check reports a wait and its fields', async () => {
+    const since = `${new Date().toISOString().slice(0, 19)}Z`;
+    github({ comments: [wait(since)] });
+    await run(['runstate', 'base-wait', 'check', '--issue', '1', '--escalate', '--json', ...REPO]);
+    expect(JSON.parse(logged().join('\n'))).toMatchObject({
+      verdict: 'waiting',
+      resuming: true,
+      run: 'r-1-ab12',
+      base_sha: BASE,
+    });
+    expect(comments()).toEqual([]);
+  });
+
+  it('check --escalate posts the milestone, label and explanation, then never again', async () => {
+    const old = wait('2026-01-01T00:00:00Z');
+    const calls = github({ comments: [old] });
+    const args = [
+      'runstate',
+      'base-wait',
+      'check',
+      '--issue',
+      '1',
+      '--escalate',
+      '--json',
+      ...REPO,
+    ];
+    await run(args);
+    const [end, note] = comments();
+    expect(end).toContain('reason=base-wait-expired');
+    expect(note).toContain('stopped waiting for its base branch');
+    expect(calls.some((a) => a.includes('--add-label') && a.includes('decision-pending'))).toBe(
+      true
+    );
+
+    mockedExec.mockClear();
+    github({ comments: [old, end] });
+    await run(args);
+    expect(comments()).toEqual([]);
+  });
+});

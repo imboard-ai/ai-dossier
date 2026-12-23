@@ -46,6 +46,8 @@ import {
 } from '../plan-artifact';
 import {
   activeFence,
+  BASE_WAIT_EXPIRED_REASON,
+  BASE_WAIT_REASON,
   BATCH_PHASES,
   buildMilestone,
   computeResume,
@@ -92,6 +94,7 @@ import {
   skewNote,
 } from '../runstate-stats';
 import { type ColumnAlign, renderTable } from '../table';
+import { registerBaseWaitSubcommand } from './runstate-base-wait';
 
 interface PostOptions {
   issue: string;
@@ -992,6 +995,13 @@ function registerPostSubcommand(cmd: Command): void {
       }
       const gen = requireGeneration(options.gen, '--gen');
       const { pairs: rawPairs, errors: kvErrors } = parseKvPairs(options.kv ?? []);
+      // A base wait is a proven claim that a supervisor acts on (#1418), so it cannot be typed.
+      const reason = rawPairs.find(([k]) => k === 'reason')?.[1];
+      if (reason === BASE_WAIT_REASON || reason === BASE_WAIT_EXPIRED_REASON) {
+        fail([
+          `'post --kv reason=${reason}' is not allowed — base waits are written by 'runstate base-wait', which checks the base branch first.\nFix: ai-dossier runstate base-wait record --issue ${options.issue} --run ${options.run} --pr <number>`,
+        ]);
+      }
       const pairs = portablePathPairs(rawPairs);
 
       // A generation above the default is recorded on the milestone itself, so the trail
@@ -1185,6 +1195,7 @@ function registerVerifySubcommand(cmd: Command): void {
               ...(Object.keys(localPaths).length > 0 ? { resolved_paths: localPaths } : {}),
               ...(result.slot_trail ? { slot_trail: true } : {}),
               ...(result.hard_block ? { hard_block: result.hard_block } : {}),
+              ...(result.base_wait ? { base_wait: true } : {}),
               ...(result.note ? { note: result.note } : {}),
               ...(result.prior_run ? { prior_run: result.prior_run } : {}),
               ...(dispatchedAt ? { dispatched_at: dispatchedAt } : {}),
@@ -1205,6 +1216,7 @@ function registerVerifySubcommand(cmd: Command): void {
         }
         if (result.slot_trail) console.log('slot_trail=present');
         if (result.hard_block) console.log(`hard_block=${result.hard_block}`);
+        if (result.base_wait) console.log('base_wait=true');
         if (result.note) console.log(`note=${result.note}`);
         if (result.prior_run) console.log(`prior_run=${result.prior_run}`);
         if (dispatchedAt) console.log(`dispatched_at=${dispatchedAt}`);
@@ -2045,4 +2057,12 @@ export function registerRunstateCommand(program: Command): void {
   registerCheckSubcommand(runstateCmd);
   registerMintSubcommand(runstateCmd);
   registerStatsSubcommand(runstateCmd);
+  registerBaseWaitSubcommand(runstateCmd, {
+    trustedMilestones: fetchTrustedMilestones,
+    generation: (raw) => requireGeneration(raw, '--gen'),
+    post: ({ gen, body, extras, ...target }) => {
+      const options: PostOptions = { ...target, phase: 'ship' };
+      postMilestone(body, options, { ...extras, ...requireNotFenced(options, gen, body) });
+    },
+  });
 }

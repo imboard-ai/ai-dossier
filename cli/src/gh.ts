@@ -395,7 +395,7 @@ function hostArgs(host: string): string[] {
  * rather than through `{owner}/{repo}` placeholders, which on a GitHub Enterprise checkout
  * would read a same-named github.com repository.
  */
-function apiRepo(repo?: string): ApiTarget | null {
+export function apiRepo(repo?: string): ApiTarget | null {
   if (repo !== undefined) {
     const parts = repo.split('/');
     return parts.length === 3

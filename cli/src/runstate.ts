@@ -101,6 +101,58 @@ export interface PhaseSpec {
 export const BLOCKED_REQUIRED = ['reason'] as const;
 
 /**
+ * `reason=` of a ship phase waiting for its base branch to be fixed (#1418). Written only by
+ * `runstate base-wait record`, which proves the failure is the base's before it posts.
+ */
+export const BASE_WAIT_REASON = 'base-red';
+
+/** `reason=` of the one milestone that ends a base wait at its time limit (#1418). */
+export const BASE_WAIT_EXPIRED_REASON = 'base-wait-expired';
+
+/** What a {@link BASE_WAIT_REASON} milestone must carry, and the shape of each value. */
+const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+export const BASE_WAIT_KEYS: Record<string, RegExp> = {
+  check: /^[A-Za-z0-9._/()-]+(?:,[A-Za-z0-9._/()-]+)*$/,
+  cause: /^[A-Za-z0-9-]+(?:,[A-Za-z0-9-]+)*$/,
+  base: /^\S+$/,
+  base_sha: /^[0-9a-f]{40}$/,
+  seen_at: ISO_UTC_RE,
+  since: ISO_UTC_RE,
+  proof: /^(?:base-run|base-input)$/,
+  pr: /^[1-9]\d*$/,
+  head: /^[0-9a-f]{40}$/,
+  ci_fix_attempts: /^\d+$/,
+};
+const BASE_FIX_RE = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
+
+/** Everything wrong with a base-wait milestone's keys; empty when it is well-formed. */
+function baseWaitProblems(phase: string, keys: Map<string, string>): string[] {
+  const errors: string[] = [];
+  if (phase !== 'ship') errors.push(`reason=${BASE_WAIT_REASON} is only valid on phase 'ship'`);
+  for (const [key, shape] of Object.entries(BASE_WAIT_KEYS)) {
+    const value = keys.get(key);
+    if (value === undefined) errors.push(`reason=${BASE_WAIT_REASON} requires ${key}=`);
+    else if (!shape.test(value)) {
+      errors.push(`Key '${key}' has an invalid value '${value}' for reason=${BASE_WAIT_REASON}`);
+    }
+  }
+  const fix = keys.get('base_fix');
+  if (fix !== undefined && !BASE_FIX_RE.test(fix)) {
+    errors.push(`Key 'base_fix' must be a pull request URL, got '${fix}'`);
+  }
+  return errors;
+}
+
+/** Whether a milestone is a well-formed base wait. A malformed one is an ordinary block. */
+export function isBaseWait(m: ParsedMilestone): boolean {
+  return (
+    m.status === 'blocked' &&
+    m.keys.reason === BASE_WAIT_REASON &&
+    baseWaitProblems(m.phase, new Map(Object.entries(m.keys))).length === 0
+  );
+}
+
+/**
  * Keys required on a {@link FENCE_STATUS} milestone, for every phase.
  *
  * `gen` is what actually fences — the escalation ladder deliberately REUSES the run id
@@ -655,6 +707,10 @@ export function validateMilestone(input: MilestoneInput): string[] {
     }
   }
 
+  if (status === 'blocked' && seen.get('reason') === BASE_WAIT_REASON) {
+    errors.push(...baseWaitProblems(phase, seen));
+  }
+
   return errors;
 }
 
@@ -1111,6 +1167,8 @@ export interface ResumeResult {
    * issue) sets no slot_trail — it reports its own note instead.
    */
   slot_trail?: boolean;
+  /** The run stopped to wait for its base branch (#1418); ship updates from the base first. */
+  base_wait?: boolean;
   /** Human-readable note, e.g. "already complete". */
   note?: string;
   /**
@@ -1134,13 +1192,24 @@ export interface ResumeResult {
   local_worktree: 'present' | 'absent' | 'n/a';
 }
 
+/** Whether the newest milestone that is not a fence is a base wait. */
+function baseWaitPending(milestones: ParsedMilestone[]): boolean {
+  const last = milestones.filter((m) => m.status !== FENCE_STATUS).pop();
+  return last !== undefined && isBaseWait(last);
+}
+
 /**
  * True when the last {@link RESUME_LOOP_CAP} milestones are all `blocked` on the same
  * phase — the run is retrying the same wall and needs a human, not another resume.
+ *
+ * Base waits (#1418) are not attempts: they neither extend nor complete a streak, and have
+ * their own time limit.
  */
 export function hitLoopCap(milestones: ParsedMilestone[]): boolean {
-  if (milestones.length < RESUME_LOOP_CAP) return false;
-  const streak = milestones.slice(-RESUME_LOOP_CAP);
+  if (milestones.length > 0 && isBaseWait(milestones[milestones.length - 1])) return false;
+  const attempts = milestones.filter((m) => !isBaseWait(m));
+  if (attempts.length < RESUME_LOOP_CAP) return false;
+  const streak = attempts.slice(-RESUME_LOOP_CAP);
   return (
     streak.every((m) => m.status === 'blocked') &&
     streak.every((m) => m.phase === streak[0].phase) &&
@@ -1406,6 +1475,8 @@ export function computeResume(
     last,
     local_worktree,
     generation: fenceGeneration(milestones, last.run),
+    // The scheduler's release fence lands after the wait it releases, so look behind fences.
+    ...(baseWaitPending(milestones) ? { base_wait: true } : {}),
   };
 
   if (hitLoopCap(milestones)) {
