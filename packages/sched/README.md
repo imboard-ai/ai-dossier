@@ -416,6 +416,30 @@ This applies to `issue:<n>` unit dispatch (`dispatchAssignments`). `batch:<id>` 
 through a separate pass with its own claim/reconcile logic — see
 [Batch dispatch (#523)](#batch-dispatch-523) below.
 
+### Waiting for a red base branch (#1418)
+
+A unit whose agent exits on `ship blocked reason=base-red` is parked, not recovered: the CLI
+proved that its PR is blocked only by a failure on the base branch
+([how](../../cli/README.md#waiting-for-a-red-base-branch-1418)). It holds no slot and spends no
+retry or escalation. The entry carries `reason: base-red:<check>` and `base_wait_checked_at`, and
+`sched status` lists it as "waiting for its base branch".
+
+Every 10 minutes (`BASE_WAIT_CHECK_INTERVAL_MS`), and for one unit per tick, the engine runs
+`ai-dossier runstate base-wait check --escalate`:
+
+- `ready`: the unit goes back to `queued`. The next tick reads its hold labels and dispatches it;
+  the run resumes at ship. A second base failure starts a new wait.
+- `expired` (72 hours): the unit fails with `base-wait-expired`, and its dependents block. The CLI
+  has told the issue, once.
+- `none`: someone moved the run on by hand, so it is watched as an ordinary parked PR.
+- anything else, or no answer: keep waiting.
+
+The PR watch still accepts a merge and fails on a closed PR. It ignores conflicts and
+`auto-merge-blocked` during the wait, because resuming is what deals with them.
+
+If GitHub is unreachable at the moment the agent exits, the release fence can hide the milestone.
+The unit then takes the ordinary recovery path, and its next run records the wait again.
+
 ### Supervised deployment (#679, #945)
 
 **The way to run the engine is `ai-dossier sched service install`** (run it from the project's

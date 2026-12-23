@@ -77,7 +77,8 @@ const ISSUE_BASE_TRANSITIONS: Record<IssueStatus, IssueStatus[]> = {
   // unshipped member whatever state it reached, and an unmodelled edge there
   // would throw mid-eviction, after the reverts already landed.
   dispatched: ['shipped', 'parked', 'evicted'],
-  parked: ['shipped', 'evicted'],
+  // #1418: parked → queued resumes a unit whose base branch was fixed.
+  parked: ['shipped', 'evicted', 'queued'],
   shipped: ['done'],
   // batched/waiting/validated also carry `evicted`: RFC-0001 §D.2 dissolving
   // removes members at ANY batch stage, not just mid-member (F.8).
@@ -497,6 +498,10 @@ function validateQueueEntry(data: unknown, where: (n: number) => string): void {
   }
   if (entry.cleanup !== null && entry.cleanup !== undefined && typeof entry.cleanup !== 'string') {
     throw new Error(`${label}: cleanup must be a string or null`);
+  }
+  const waitCheckedAt = entry.base_wait_checked_at ?? null;
+  if (waitCheckedAt !== null && Number.isNaN(Date.parse(String(waitCheckedAt)))) {
+    throw new Error(`${label}: base_wait_checked_at must be a timestamp or null`);
   }
   if (entry.failure_evidence !== null && entry.failure_evidence !== undefined) {
     const evidence = entry.failure_evidence;
@@ -1562,6 +1567,7 @@ export const CLEARED_ENTRY_DEDUP_MARKERS = {
   // the previous dispatch's recovery, not to the new one.
   stale_closed_at: null,
   stale_closed_ticks: 0,
+  base_wait_checked_at: null,
 } as const;
 
 /** The `BatchEntry` `anchor-close-failed` dedup marker (#768), zeroed. */

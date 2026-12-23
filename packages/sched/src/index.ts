@@ -205,6 +205,8 @@ export {
   gateResultFresh,
 } from './gate-checkpoint';
 export {
+  BASE_WAIT_VERDICTS,
+  type BaseWaitCheck,
   type BatchPrCandidateVerdict,
   type BatchPrCheck,
   batchPhaseBlockedReason,
@@ -215,6 +217,7 @@ export {
   type GroundTruthMilestone,
   groundTruthExec,
   type IssueCloseTruth,
+  isBaseWaitMilestone,
   isBatchPhaseDone,
   isBatchTailParked,
   isMemberBlocked,
@@ -227,6 +230,7 @@ export {
   type MergedPrLookup,
   memberBlockedReason,
   type PrTruth,
+  parseBaseWaitJson,
   parseIssueCloseTruthJson,
   parseIssueLabelsJson,
   parseMergedPrListJson,
@@ -479,6 +483,7 @@ export {
 } from './teardown';
 export {
   type AttributionMethod,
+  BASE_WAIT_CHECK_INTERVAL_MS,
   BATCH_PHASES,
   type BatchAgentExits,
   type BatchAgentPhase,

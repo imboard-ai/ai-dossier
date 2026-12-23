@@ -110,8 +110,10 @@ import { worktreesDirFor } from './dossier-root';
 import type { RunFenceBinder, RunFenceReleaser, RunFencer } from './fence';
 import { takeoverLabelFor } from './fence';
 import {
+  type BaseWaitCheck,
   type GroundTruth,
   type GroundTruthMilestone,
+  isBaseWaitMilestone,
   isParkedMilestone,
   isVerifiedComplete,
   type PrTruth,
@@ -163,6 +165,7 @@ import {
 } from './state';
 import { runTeardown, type TeardownResult } from './teardown';
 import {
+  BASE_WAIT_CHECK_INTERVAL_MS,
   DISPATCH_UNHEALTHY_THRESHOLD,
   ESCALATION_CAP,
   JOURNAL_DEDUP_REANNOUNCE_TICKS,
@@ -655,6 +658,32 @@ function pollParkedPrs(deps: EngineDeps, state: SchedState, dispatch: ResolvedDi
     closed.set(entry.issue, deps.groundTruth.issueClosed(entry.issue));
   }
   return { ran: true, truths, closed };
+}
+
+/** Whether a parked entry is waiting for its base branch, not for its own merge (#1418). */
+function isBaseWaiting(e: QueueEntry): e is QueueEntry & { base_wait_checked_at: string } {
+  return e.status === 'parked' && (e.base_wait_checked_at ?? null) !== null;
+}
+
+interface BaseWaitPoll {
+  issue: number;
+  check: BaseWaitCheck | undefined;
+}
+
+/**
+ * Ask whether ONE unit waiting for its base branch can resume (#1418), outside the lock: the
+ * one checked longest ago, once its interval has passed. One per tick, because a check makes
+ * dozens of GitHub reads.
+ */
+function pollBaseWait(deps: EngineDeps, state: SchedState): BaseWaitPoll | null {
+  if (!deps.groundTruth.baseWait) return null;
+  const due = deps.now().getTime() - BASE_WAIT_CHECK_INTERVAL_MS;
+  const [entry] = state.entries
+    .filter(isBaseWaiting)
+    .filter((e) => Date.parse(e.base_wait_checked_at) <= due)
+    .sort((a, b) => Date.parse(a.base_wait_checked_at) - Date.parse(b.base_wait_checked_at));
+  if (!entry) return null;
+  return { issue: entry.issue, check: deps.groundTruth.baseWait(entry.issue) };
 }
 
 /**
@@ -1920,7 +1949,9 @@ function parkUnit(
   state: SchedState,
   unit: string,
   pr: number,
-  extra: { detail?: string; branch?: string } = {}
+  extra: { detail?: string; branch?: string } = {},
+  /** #1418: the check that fails on the base branch, when that is what the unit waits for. */
+  baseCheck: string | null = null
 ): SchedState {
   const issue = issueOfUnit(unit);
   if (issue === null) return state;
@@ -1929,7 +1960,17 @@ function parkUnit(
   const walked = walkSlotToIdle(state, unit, now, stepVerifiedExitToIdle);
   let next = walked.state;
 
-  next = transitionIssue(next, issue, 'parked', { pr }, now);
+  next = transitionIssue(
+    next,
+    issue,
+    'parked',
+    {
+      pr,
+      base_wait_checked_at: baseCheck === null ? null : now.toISOString(),
+      ...(baseCheck === null ? {} : { reason: `base-red:${baseCheck}` }),
+    },
+    now
+  );
   journal(ctx, 'pr-parked', unit, { pr, ...extra });
   ctx.result.parked.push(unit);
   journalSlotReleased(ctx, unit, walked.releasedSlotId, 'parked');
@@ -2837,6 +2878,28 @@ function completeUnitOrRecover(
     return parkUnit(ctx, clearCondition(parked, unit, 'ground-truth-unreachable', now), unit, pr);
   }
 
+  // #1418: blocked only by the base branch, proven by the CLI. Same shape as a park (healthy
+  // dispatch, slot freed, no retry spent); `reconcileBaseWait` resumes it.
+  const waitPr = prOfMilestone(truth.milestone);
+  if (
+    entry?.status === 'dispatched' &&
+    waitPr !== null &&
+    isBaseWaitMilestone(truth.milestone, slot.spawned_at)
+  ) {
+    const healthy = resetDispatchApiErrorStreak(
+      recordDispatchOutcome(ctx, next, unit, slot, false)
+    );
+    const check = truth.milestone.keys.check ?? 'unknown';
+    return parkUnit(
+      ctx,
+      clearCondition(healthy, unit, 'ground-truth-unreachable', now),
+      unit,
+      waitPr,
+      { detail: `waiting for the base branch: ${check} also fails there` },
+      check
+    );
+  }
+
   // #632: truth answered this tick and this unit isn't stuck on the
   // missing-pr= edge above — any streak recorded against a PREVIOUS tick
   // (either flavor) is over.
@@ -3243,6 +3306,12 @@ function reconcileParked(ctx: TickCtx, state: SchedState, prPoll: PrPoll): Sched
       ctx.result.mergeAccepted.push(unit);
       continue;
     }
+    // #1418: a PR waiting for its base is expected to be red, conflicting or without a merger;
+    // resuming it is what deals with those. Only its end (merged above, closed below) counts.
+    if (isBaseWaiting(entry) && truth.state !== 'CLOSED') {
+      next = clearCondition(next, unit, 'pr-watch-waiting', ctx.deps.now());
+      continue;
+    }
     if (truth.blocked) {
       next = failWatch(AUTO_MERGE_BLOCKED_REASON);
       continue;
@@ -3275,6 +3344,58 @@ function reconcileParked(ctx: TickCtx, state: SchedState, prPoll: PrPoll): Sched
     }
   }
   return next;
+}
+
+/**
+ * Act on one base-wait check (#1418). `ready` puts the unit back in the queue, so it resumes
+ * through the ordinary dispatch, hard-block label gate included. A merged or closed PR is left
+ * to `reconcileParked`, which owns those outcomes.
+ */
+function reconcileBaseWait(ctx: TickCtx, state: SchedState, poll: BaseWaitPoll | null): SchedState {
+  if (poll === null) return state;
+  const entry = findEntry(state, poll.issue);
+  if (!entry || !isBaseWaiting(entry)) return state; // changed since the poll
+  const unit = `issue:${poll.issue}`;
+  const now = ctx.deps.now();
+  const { check } = poll;
+
+  if (check?.verdict === 'ready') {
+    journal(ctx, 'requeued', unit, {
+      detail: `base branch recovered, resuming at ship: ${check.reason}`,
+      ...(entry.pr !== null ? { pr: entry.pr } : {}),
+    });
+    return transitionIssue(
+      state,
+      poll.issue,
+      'queued',
+      { reason: null, ...CLEARED_ENTRY_DEDUP_MARKERS },
+      now
+    );
+  }
+  if (check?.verdict === 'expired') {
+    journal(ctx, 'pr-watch-failed', unit, {
+      reason: 'base-wait-expired',
+      detail: check.reason,
+      ...(entry.pr !== null ? { pr: entry.pr } : {}),
+    });
+    return failUnit(ctx, state, unit, 'base-wait-expired');
+  }
+  if (check?.verdict === 'none') {
+    // Someone moved the trail on by hand: from here it is an ordinary parked PR.
+    return patchEntry(state, poll.issue, { base_wait_checked_at: null, reason: null }, now, false);
+  }
+  const next = patchEntry(
+    state,
+    poll.issue,
+    { base_wait_checked_at: now.toISOString() },
+    now,
+    false
+  );
+  return check === undefined || check.verdict === 'unknown'
+    ? journalConditionIfDue(ctx, next, unit, 'ground-truth-unreachable', 'base-wait-paused', {
+        detail: 'base-wait check got no answer; asking again at the next interval',
+      })
+    : next;
 }
 
 /**
@@ -3605,6 +3726,7 @@ export function tick(deps: EngineDeps, config: SchedConfig): TickResult {
   const state0 = deps.store.load();
   const polled = pollUnits(deps, state0);
   const prPoll = pollParkedPrs(deps, state0, dispatch);
+  const baseWaitPoll = pollBaseWait(deps, state0);
   const labelPoll = pollLabels(deps, state0, config, dispatch);
   const labelVerifiedIssues = labelVerified(labelPoll);
   const closedPoll = pollClosed(deps, state0, config);
@@ -3648,6 +3770,9 @@ export function tick(deps: EngineDeps, config: SchedConfig): TickResult {
     if (!stopping('issue dispatch')) {
       next = dispatchAssignments(ctx, next, config, labelVerifiedIssues, closedPoll);
     }
+    // #1418: after the dispatch pass on purpose. This tick read no labels for a parked unit, so
+    // one that resumes is dispatched next tick, once its hold labels have been read.
+    next = reconcileBaseWait(ctx, next, baseWaitPoll);
     return {
       state: next,
       result: { tick: ctx.result, teardownPending: teardownPendingIssues(next) },

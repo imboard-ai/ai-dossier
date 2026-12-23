@@ -661,6 +661,68 @@ batch-report → done. A `blocked` batch milestone is followed by `next=operator
 > but its `verify` derives a bogus `resume_from` from a *blocked* classify/batch
 > milestone — don't point an old CLI at batch anchor issues.
 
+### Waiting for a red base branch (#1418)
+
+A PR can be blocked by a failure it did not cause: an advisory published overnight, or a test
+that broke on `main`. The run then waits for the base branch instead of spending fix attempts.
+
+```bash
+# Ship: is this CI failure the base branch's? Posts a milestone only if that is proven.
+ai-dossier runstate base-wait record --issue 5680 --run r-5680-ab12 --pr 5684 --json
+
+# A supervisor: can the run resume?
+ai-dossier runstate base-wait check --issue 5680 --escalate --json
+```
+
+**`record`** reads the PR head's checks and prints a `verdict` (exit 0 for every verdict):
+
+| Verdict | Meaning | What to do |
+|---|---|---|
+| `base-red` | Every failing check is the base branch's. The milestone was posted | Stop. The run resumes later |
+| `base-fixed` | The base is already fixed and this PR lacks the fix | Update the branch from its base |
+| `unproven` | At least one failure may be the PR's. `reason` says which | The ordinary CI fix loop |
+| `pending` | A check has not finished | Wait for CI, ask again |
+| `passing` | Nothing is failing | Continue |
+| `unknown` | GitHub could not be read | Ask again; do not treat it as proof |
+
+A failing check is proven (`proof=`) in one of two ways:
+
+- `base-run`: the check's newest result on the base branch is red, the PR's failed steps also
+  failed there, and every failure line in the PR's log is in the base's log too.
+- `base-input`: the log reports only security advisories, the base has not been scanned since,
+  and the PR changes no manifest, lockfile, scanner config or `.github/` file.
+
+A red commit status (Vercel, for example), a check that is not a GitHub Actions job, a timeout,
+and a log that does not say why it failed are always `unproven`.
+
+The milestone is `phase=ship status=blocked reason=base-red` with:
+
+| Key | Value |
+|---|---|
+| `check` | Failing checks, comma-separated, spaces as `-` (`Security-Checks`) |
+| `cause` | Advisory ids, or `sig-<hash>` of the failure lines |
+| `base`, `base_sha` | Base branch, and the commit the failure was seen on |
+| `seen_at` | When it was seen there; only a later base result ends the wait |
+| `since` | When the wait began. Kept when the same check and cause are recorded again |
+| `proof` | `base-run` or `base-input` |
+| `pr`, `head`, `ci_fix_attempts` | As on every ship milestone; the count is carried over unchanged |
+| `base_fix` | URL of the PR that fixes the base, from `--base-fix <pr>` (optional) |
+
+`runstate post` refuses `reason=base-red`: only a proven claim may start a wait. These milestones
+do not count toward the `resume-loop` cap, and `verify` reports `base_wait: true`.
+
+**`check`** answers `waiting`, `ready`, `expired`, `merged`, `closed`, `unknown`, or `none` (the
+last milestone is not a base wait). `ready` needs a newer base commit, and either a pass of every
+recorded check there after `seen_at`, or `base_fix` merged with no failure since. When the base
+does not run the check itself, the PR merged as that commit speaks for it. A wait lasts at most
+72 hours; `--escalate` then posts one `reason=base-wait-expired` milestone, the
+`decision-pending` label and a comment. `resuming: true` tells a resumed ship phase to update the
+branch from its base first.
+
+The scheduler runs `check` every 10 minutes for units it dispatched
+([sched README](../packages/sched/README.md#waiting-for-a-red-base-branch-1418)). Batch PRs are
+not covered.
+
 ### Run fencing (#504)
 
 The stall-recovery ladder redispatches the *same* run, so a takeover inherits the run id

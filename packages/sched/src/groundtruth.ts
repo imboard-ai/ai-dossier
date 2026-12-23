@@ -184,6 +184,36 @@ export type MergedPrLookup =
   | { kind: 'none' }
   | { kind: 'ambiguous'; matches: number[] };
 
+/** The answers of `runstate base-wait check` (#1418). */
+export const BASE_WAIT_VERDICTS = [
+  'none',
+  'waiting',
+  'ready',
+  'expired',
+  'merged',
+  'closed',
+  'unknown',
+] as const;
+
+export interface BaseWaitCheck {
+  verdict: (typeof BASE_WAIT_VERDICTS)[number];
+  /** One line for the journal. */
+  reason: string;
+}
+
+/** Parse `runstate base-wait check --json`; anything unexpected is `undefined`, never a verdict. */
+export function parseBaseWaitJson(stdout: string | null): BaseWaitCheck | undefined {
+  if (stdout === null) return undefined;
+  try {
+    const parsed = JSON.parse(stdout) as { verdict?: unknown; reason?: unknown } | null;
+    const verdict = BASE_WAIT_VERDICTS.find((v) => v === parsed?.verdict);
+    if (verdict === undefined) return undefined;
+    return { verdict, reason: typeof parsed?.reason === 'string' ? parsed.reason : '' };
+  } catch {
+    return undefined;
+  }
+}
+
 export interface GroundTruth {
   /**
    * Latest runstate milestone on the issue. **Tri-state (decision 2, option
@@ -228,6 +258,12 @@ export interface GroundTruth {
    * callers treat as "unknown", never as "none".
    */
   mergeMechanism?(): MergeMechanism | undefined;
+  /**
+   * #1418: whether a run waiting for its base branch can resume, from `runstate base-wait
+   * check --escalate` — which also tells a person, once, when the wait reaches its limit.
+   * `undefined` = the check failed; keep waiting.
+   */
+  baseWait?(issue: number): BaseWaitCheck | undefined;
   /**
    * The number of an OPEN pull request the fleet opened from `branch`, or
    * `null` when none exists (#596): the terminal recovery branch's
@@ -312,6 +348,14 @@ export const groundTruthExec: ExecFn = createExecFn(GROUND_TRUTH_TIMEOUT_MS, {
     process.stderr.write(
       `⚠ sched ground truth: '${file} ${args.join(' ')}' failed: ${err.message}\n`
     ),
+});
+
+/** One base-wait check walks up to 30 base commits (#1418); measured at about 10 s. */
+const BASE_WAIT_TIMEOUT_MS = 90_000;
+
+const baseWaitExec: ExecFn = createExecFn(BASE_WAIT_TIMEOUT_MS, {
+  onError: (_file, args, err) =>
+    process.stderr.write(`⚠ sched base wait: '${args.join(' ')}' failed: ${err.message}\n`),
 });
 
 /** Parse the stdout of `ai-dossier runstate last --issue N --json`. */
@@ -497,6 +541,8 @@ export function createExecGroundTruth(
      * be the project's (see `resolveProjectRepo`).
      */
     repo?: string;
+    /** #1418: runs the base-wait check, which makes many GitHub reads. */
+    baseWaitExec?: ExecFn;
   } = {}
 ): GroundTruth {
   const runstateBin = opts.runstateBin ?? 'ai-dossier';
@@ -523,6 +569,16 @@ export function createExecGroundTruth(
         opts.repoDir
       );
       return parseMilestoneListJson(out);
+    },
+    baseWait(issue: number): BaseWaitCheck | undefined {
+      const run = opts.baseWaitExec ?? (exec === groundTruthExec ? baseWaitExec : exec);
+      return parseBaseWaitJson(
+        run(
+          runstateBin,
+          ['runstate', 'base-wait', 'check', '--issue', String(issue), '--escalate', '--json'],
+          opts.repoDir
+        )
+      );
     },
     issueClosed(issue: number): boolean {
       return (
@@ -1316,6 +1372,25 @@ function postdatesDispatch(milestoneAt: string, dispatchedAt: string | null): bo
   const parsedDispatchedAt = Date.parse(dispatchedAt);
   if (Number.isNaN(parsedMilestoneAt) || Number.isNaN(parsedDispatchedAt)) return true;
   return parsedMilestoneAt >= parsedDispatchedAt - DISPATCH_FENCE_TOLERANCE_MS;
+}
+
+/**
+ * #1418: THIS dispatch ended by recording that its PR is blocked only by the base branch
+ * (`runstate base-wait record`, the only writer of `reason=base-red`). An older one belongs
+ * to a wait that already ended, so a resumed run that posted nothing is an unverified exit.
+ */
+export function isBaseWaitMilestone(
+  milestone: GroundTruthMilestone | null,
+  dispatchedAt: string | null
+): milestone is GroundTruthMilestone {
+  return (
+    milestone !== null &&
+    milestone.phase === 'ship' &&
+    milestone.status === 'blocked' &&
+    milestone.keys.reason === 'base-red' &&
+    prOfMilestone(milestone) !== null &&
+    postdatesDispatch(milestone.at, dispatchedAt)
+  );
 }
 
 /**

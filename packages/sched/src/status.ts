@@ -77,6 +77,8 @@ export interface ParkedItem {
   pr: number;
   /** When the unit parked (entry `updated_at`). */
   since: string;
+  /** #1418: when its base-branch wait was last re-checked; absent for an ordinary park. */
+  base_wait_checked_at?: string;
 }
 
 /**
@@ -983,7 +985,12 @@ export function buildStatusReport(
 
   const parked: ParkedItem[] = state.entries
     .filter((e): e is QueueEntry & { pr: number } => e.status === 'parked' && e.pr !== null)
-    .map((e) => ({ issue: e.issue, pr: e.pr, since: e.updated_at }));
+    .map((e) => ({
+      issue: e.issue,
+      pr: e.pr,
+      since: e.updated_at,
+      ...(e.base_wait_checked_at ? { base_wait_checked_at: e.base_wait_checked_at } : {}),
+    }));
 
   return {
     project,

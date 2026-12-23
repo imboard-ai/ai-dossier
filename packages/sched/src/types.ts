@@ -526,6 +526,12 @@ export interface QueueEntry {
    */
   no_merge_mechanism_since?: string | null;
   /**
+   * #1418: set while a `parked` entry waits for its BASE BRANCH to be fixed rather than for
+   * its PR to merge — the time the wait was last re-checked. Absent or `null` = an ordinary
+   * park. Optional, so state files from before it stay valid.
+   */
+  base_wait_checked_at?: string | null;
+  /**
    * #776: ISO time the engine first saw this entry's GitHub issue CLOSED while
    * a cycle slot held it in `recovering` — the "stale-closed" flag. Once set,
    * the recovery rail never respawns the unit (a closed issue is shipped or
@@ -1475,6 +1481,9 @@ export const DEFAULT_RECONCILE_INTERVAL_MS = 60 * 1000;
 
 /** Default parked-PR poll interval: 2.5 min (#468 AC1 "every 2–3 min"). */
 export const DEFAULT_PR_POLL_INTERVAL_MS = 150 * 1000;
+
+/** How often a unit waiting for its base branch asks whether it can resume (#1418): 10 min. */
+export const BASE_WAIT_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 
 /**
  * Default idle-tick hard-block label re-read interval (#544): 10 min. Only a

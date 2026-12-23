@@ -604,7 +604,14 @@ function renderReport(report: StatusReport, staleness?: EngineStalenessCheck): s
     lines.push(`== Parked PRs (watched, zero slots${lastPoll}) ==`);
     lines.push(
       report.parked
-        .map((p) => `#${p.issue} — PR #${p.pr} (parked ${relativeTime(p.since)})`)
+        .map(
+          (p) =>
+            `#${p.issue} — PR #${p.pr} (${
+              p.base_wait_checked_at
+                ? `waiting for its base branch ${relativeTime(p.since)}, checked ${relativeTime(p.base_wait_checked_at)}`
+                : `parked ${relativeTime(p.since)}`
+            })`
+        )
         .join('\n')
     );
     lines.push('');
