@@ -113,7 +113,7 @@ jobs:
         include:
           - { os: ubuntu-latest, asset: ai-dossier-linux-x64 }
           - { os: ubuntu-24.04-arm, asset: ai-dossier-linux-arm64 }
-          - { os: macos-14, asset: ai-dossier-darwin-arm64 }
+          - { os: macos-15, asset: ai-dossier-darwin-arm64 }
           - { os: macos-15-intel, asset: ai-dossier-darwin-x64 }
           - { os: windows-latest, asset: ai-dossier-win32-x64.exe }
     runs-on: ${{ matrix.os }}
