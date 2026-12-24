@@ -99,9 +99,11 @@ function parseLock(text, side) {
 
 // The project's own folders: the root and its workspaces. npm rates a workspace's dependencies as
 // "dev" when its package.json is missing, so an audit without all of them reads as clean.
+// Not an entry marked extraneous: npm leaves one behind for a workspace that was deleted or renamed,
+// and nothing in the project uses it.
 const manifests = (lock) =>
   Object.keys(lock)
-    .filter((path) => !path.split('/').includes('node_modules'))
+    .filter((path) => !path.split('/').includes('node_modules') && !lock[path].extraneous)
     .map((path) => posix.join(path, 'package.json'));
 
 /** The checked-out folder itself, for mode full. */

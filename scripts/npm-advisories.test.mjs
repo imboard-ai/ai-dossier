@@ -411,6 +411,64 @@ describe('mode pr', () => {
     expect(out).toContain(`${OLD} old@1.0.0 (high)`);
   });
 
+  // The lockfiles are what npm 10 writes: the old folder's entry stays, marked extraneous.
+  describe('a workspace', () => {
+    const stale = { version: '1.0.0', extraneous: true, dependencies: { old: '1.0.0' } };
+    const workspaces = (folders, packages) => {
+      const root = { name: 't', version: '1.0.0', workspaces: ['p/*'] };
+      write('package.json', JSON.stringify(root));
+      for (const [folder, name] of Object.entries(folders)) {
+        const manifest = { name, version: '1.0.0', dependencies: { old: '1.0.0' } };
+        write(`${folder}/package.json`, JSON.stringify(manifest));
+        packages[`node_modules/${name}`] = { resolved: folder, link: true };
+        // npm writes the name only when it differs from the folder's.
+        packages[folder] = {
+          ...(folder.endsWith(`/${name}`) ? {} : { name }),
+          version: '1.0.0',
+          dependencies: { old: '1.0.0' },
+        };
+      }
+      const all = { '': root, ...packages };
+      write(
+        'package-lock.json',
+        JSON.stringify({ lockfileVersion: 3, requires: true, packages: all })
+      );
+    };
+    const onBase = () => workspaces({ 'p/a': 'a' }, { 'node_modules/old': { version: '1.0.0' } });
+    const changes = {
+      deletes: (more) => workspaces({}, { 'p/a': stale, ...more }),
+      renames: (more) =>
+        workspaces(
+          { 'p/a2': 'a' },
+          { 'node_modules/old': { version: '1.0.0' }, 'p/a': stale, ...more }
+        ),
+    };
+    for (const [verb, change] of Object.entries(changes)) {
+      it(`passes when the pull request ${verb} it, and still finds a new vulnerable version`, async () => {
+        const inPr = (more) => () => {
+          rmSync(join(repo, 'p/a'), { recursive: true });
+          change(more);
+        };
+        pullRequest(onBase, inPr({}));
+        const { status, out } = await run();
+        expect(status, out).toBe(0);
+        expect(out).toContain('This pull request adds no vulnerable version.');
+
+        pullRequest(onBase, inPr({ 'node_modules/new': { version: '1.0.0' } }));
+        const worse = await run();
+        expect(worse.status, worse.out).toBe(1);
+        expect(worse.out).toContain(`${NEW} new@1.0.0`);
+      });
+    }
+
+    it('is still a broken scan when it is not marked extraneous and has no package.json', async () => {
+      pullRequest(onBase, () => rmSync(join(repo, 'p/a'), { recursive: true }));
+      const { status, out } = await run();
+      expect(status, out).toBe(2);
+      expect(out).toContain('the current side has no p/a/package.json');
+    });
+  });
+
   // npm's --no-workspaces would leave this one out.
   it("fails a vulnerable dependency of a workspace, in the root's lockfile", async () => {
     pullRequest(
