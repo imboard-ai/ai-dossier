@@ -48,6 +48,6 @@
     "@types/jsonwebtoken": "^9.0.9",
     "@vercel/node": "^5.1.8",
     "typescript": "^5.9.3",
-    "vitest": "^4.0.9"
+    "vitest": "^4.1.12"
   }
 }
