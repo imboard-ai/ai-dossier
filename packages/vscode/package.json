@@ -124,10 +124,10 @@
     "@ai-dossier/core": "^1.16.0",
     "@types/node": "^24.10.0",
     "@types/vscode": "^1.85.0",
-    "@vitest/coverage-v8": "^4.0.9",
+    "@vitest/coverage-v8": "^4.1.12",
     "@vscode/vsce": "^3.6.0",
     "esbuild": "^0.27.7",
     "typescript": "^5.9.3",
-    "vitest": "^4.0.9"
+    "vitest": "^4.1.12"
   }
 }
