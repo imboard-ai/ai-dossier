@@ -11,6 +11,7 @@ export const OG_IMAGE_ALT =
   'AI Dossier: signed, versioned agent skills for model-driven orchestration';
 
 // Canonical copy from epic #1030. Do not reword per surface.
+// Exception, by the owner's choice: the home page tagline and meta description state the user value.
 export const CATEGORY_LINE = 'Signed, versioned agent skills for model-driven orchestration';
 export const EXPLAINER =
   "In *model-driven orchestration* the model decides the steps, the tool calls, the retries and when the work is done. A hand-coded DAG doesn't. Dossier makes that safe to share and repeat. Every skill is signed and version-pinned. Multi-step runs sit inside a deterministic scheduler that never calls an LLM.";
