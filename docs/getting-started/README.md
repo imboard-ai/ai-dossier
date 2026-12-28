@@ -1,8 +1,10 @@
 # Getting Started with Dossier
 
-Welcome! A dossier is an agent skill with a version and a signature (a `.ds.md` file), so everyone installs the same thing and can verify who wrote it and that it wasn't changed. This guide gets you running one, then authoring your own.
+Welcome! A dossier is an agent skill with a version and a signature (a `.ds.md` file), so everyone installs the same thing and can verify who wrote it and that it wasn't changed.
 
-## Recommended Learning Path
+**New here? Follow the [Quick Start](quick-start.md).** It takes you from checking a signed skill to using it in Claude Code or Codex. The rest of this page covers setup and further reading.
+
+## Learning Path After the Quick Start
 
 1. **Try it** (2 min) — Inspect the [Hello World example](../../examples/test/hello-world.ds.md) and its signature
 2. **Install the CLI** (2 min) — `npm install -g @ai-dossier/cli`
