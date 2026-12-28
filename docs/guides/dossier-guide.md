@@ -154,7 +154,7 @@ Every dossier declares its risk level and destructive operations. High-risk doss
 ### Trust Model
 
 Like Docker Hub, Dossier uses **decentralized trust**:
-- **Official dossiers**: Signed with AWS KMS by Imboard AI (see [KEYS.txt](../../KEYS.txt))
+- **Official dossiers**: Signed by Imboard AI (Ed25519 key, see [KEYS.txt](../../KEYS.txt))
 - **Community dossiers**: Signed by their authors
 - **You decide**: Which keys to trust in `~/.dossier/trusted-keys.txt`
 

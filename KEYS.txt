@@ -35,9 +35,9 @@ https://github.com/imboard-ai/ai-dossier/blob/main/docs/guides/signing-dossiers.
 
 None.
 
-## Planned
+## AWS KMS
 
-An AWS KMS key (ECDSA-SHA256). It does not exist yet, so do not trust a dossier that
-claims to be signed with one.
+No imboard-ai AWS KMS key is published here yet. Until one is, do not trust a dossier
+that claims to be signed by imboard-ai with a KMS key.
 
 Last updated: 2026-12-28
