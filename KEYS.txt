@@ -1,151 +1,43 @@
 # Dossier Official Public Keys
 
-This file contains the official public keys used to sign dossiers published by the Dossier project.
+This file lists the public keys that sign dossiers and skills published by imboard-ai.
 
-## About Dossier Signatures
+## Active key
 
-Dossiers can be cryptographically signed to verify their authenticity. The project supports a **dual signature system**:
-- **AWS KMS (ECDSA-SHA256)**: Official Imboard AI signatures (HSM-backed, enterprise-grade)
-- **minisign (Ed25519)**: Community signatures and transparent verification
+Key ID:     imboard-ai
+Algorithm:  Ed25519
+Public key: m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=
+Signs:      imboard-ai dossiers and skills in the public registry
 
-**Why signatures matter:**
-- ✅ **Authenticity**: Verify the dossier comes from a trusted source
-- ✅ **Integrity**: Confirm the dossier hasn't been tampered with
-- ✅ **Trust**: Build confidence in executing automation workflows
+## How to use it
 
-## Official Imboard AI Keys
+1. Run or verify an imboard-ai dossier. For an unknown signer, the CLI prints the
+   signer's public key and blocks the dossier.
+2. Compare that key with the one above, character for character. The printed key
+   comes from the dossier itself, so it cannot vouch for itself.
+3. Only if they match and you trust this repository, add the key:
 
-### AWS KMS Key (Planned)
-
-**Status**: To be generated
-**Algorithm**: ECDSA-SHA256 (P-256 curve)
-**Key Type**: AWS KMS (HSM-backed, FIPS 140-2 Level 2)
-**Purpose**: Official Imboard AI dossier signatures
-**Trust Level**: OFFICIAL
-
-The official AWS KMS key will be generated and published here in a future release. This key provides the highest security level with hardware-backed private keys.
-
-### Ed25519 Key (Current)
-
-**Status**: Active. Signs imboard-ai dossiers and skills in the public registry
-**Key ID**: imboard-ai
-**Algorithm**: Ed25519
-**Public Key**: `m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=`
-
-**How to use**: compare this value, character for character, with the key the CLI
-prints for an imboard-ai dossier. Only if they match and you trust this repository:
-```bash
-ai-dossier keys add "m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=" imboard-ai
-```
+   npx @ai-dossier/cli keys add "m97FPrnq/zKlQArLvJl3bTZCUMWWpp/d0UJ/OfUKZeE=" imboard-ai
 
 If they differ, do not add the key and do not run the dossier.
 
-## Community Keys
+A valid signature proves integrity and origin. It does not make a dossier safe to run.
 
-Anyone can sign their own dossiers! If you're publishing dossiers:
+## Dossiers from other publishers
 
-1. **Generate your key**:
-   ```bash
-   # Install minisign
-   brew install minisign  # macOS
-   # or apt-get install minisign  # Linux
+They are signed with the publisher's own key, not this one. Get that key from the
+publisher, from somewhere other than the dossier itself.
 
-   # Generate key pair
-   minisign -G -p your-name-2024.pub -s your-name-2024.key
-   ```
+To sign your own dossiers:
+https://github.com/imboard-ai/ai-dossier/blob/main/docs/guides/signing-dossiers.md
 
-2. **Publish your public key**:
-   - Add it to your dossier repository
-   - Share it in your README
-   - Include it in your project documentation
+## Revoked keys
 
-3. **Sign your dossiers**:
-   ```bash
-   node tools/sign-dossier.js your-dossier.md \\
-     --key your-name-2024.key \\
-     --key-id your-name-2024 \\
-     --signed-by "Your Name <email@example.com>"
-   ```
+None.
 
-## Trust Model
+## Planned
 
-The Dossier project uses a **decentralized trust model** similar to Docker Hub:
+An AWS KMS key (ECDSA-SHA256). It does not exist yet, so do not trust a dossier that
+claims to be signed with one.
 
-- **Official dossiers**: Signed by Imboard AI (this key)
-- **Community dossiers**: Signed by their authors
-- **User choice**: You decide which keys to trust
-
-### How to Trust a Key
-
-1. **Verify the key source**: Get the public key from a trusted source (official website, verified repository)
-
-2. **Add to trusted keys**:
-   ```bash
-   echo "RWT... key-identifier" >> ~/.dossier/trusted-keys.txt
-   ```
-
-3. **Format**: Each line is: `<public-key> <key-identifier>`
-   ```
-   RWTx5V7Kf1KLN8BVF3PqZ... imboard-ai-2024
-   RWAbc123xyz... community-author-2024
-   ```
-
-### Trust Levels
-
-When you execute a dossier, the verification tool will report:
-
-- ✅ **OFFICIAL**: Valid signature from official Imboard AI keys (AWS KMS or minisign)
-- ✅ **TRUSTED**: Valid signature from a community key you explicitly trust
-- ⚠️  **SIGNED_UNKNOWN**: Valid signature, but key not in your trusted list
-- ⚠️  **UNSIGNED**: No signature (integrity still checked via checksum)
-- ❌ **INVALID**: Signature verification failed (DO NOT EXECUTE)
-
-## Verification
-
-### Verify a Dossier
-
-```bash
-# Automated verification
-node tools/verify-dossier.js path/to/dossier.md
-
-# Manual checksum verification
-tail -n +N path/to/dossier.md | shasum -a 256
-# Compare with checksum.hash in frontmatter
-```
-
-### Verify This File
-
-This file itself should be verified through:
-- GitHub commit signatures (GPG)
-- Git tags for releases
-- Official project website
-
-## Key Rotation
-
-Keys should be rotated periodically for security:
-
-- Official keys: Annually or upon compromise
-- Community keys: As needed
-- Old keys: Listed as "REVOKED" below when replaced
-
-## Revoked Keys
-
-**None yet**
-
-When a key is compromised or rotated, it will be listed here:
-```
-# Format: <public-key> <key-identifier> <revoked-date> <reason>
-# RWT... imboard-ai-2023 2024-01-15 "Routine rotation"
-```
-
-## Questions?
-
-- **Documentation**: See [security/ARCHITECTURE.md](./security/ARCHITECTURE.md)
-- **Key Management**: See [security/KEY_MANAGEMENT.md](./security/KEY_MANAGEMENT.md)
-- **Issues**: Report at https://github.com/imboard-ai/ai-dossier/issues
-- **Security concerns**: Email security@imboard.ai (when available)
-
----
-
-**Last Updated**: 2026-12-22
-**Format Version**: 1.1
+Last updated: 2026-12-28

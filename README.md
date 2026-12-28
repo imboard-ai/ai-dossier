@@ -53,6 +53,8 @@ Open a new agent session in a Git repository and type `/today-summary-skill` in 
 
 ## Why Use Dossier?
 
+**A skill tells an agent what to do. A dossier lets you trust it.**
+
 A dossier is an agent skill with a version and a signature (a `.ds.md` file).
 Copying skill files between machines and teammates works, until nobody knows which version is running or who changed it. Dossier gives every skill a pinned version and an Ed25519 signature, so everyone installs the same thing and can verify who wrote it and that it wasn't changed.
 
