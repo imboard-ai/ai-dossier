@@ -15,13 +15,13 @@ This example runs a published skill that summarizes today's Git commits. You don
 Claude Code:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code --dry-run
+npx @ai-dossier/cli@0.111.2 run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code --dry-run
 ```
 
 Codex:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
+npx @ai-dossier/cli@0.111.2 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
 ```
 
 **The first run stops with `BLOCK` on purpose**, because you have not trusted this signer yet. Compare the key it prints with [KEYS.txt](KEYS.txt). If they match and you want to trust the signer, [add the key](docs/getting-started/quick-start.md#2-handle-the-first-time-signer-prompt) and run the check again.
@@ -33,13 +33,13 @@ npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm c
 Claude Code:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for claude
+npx @ai-dossier/cli@0.111.2 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for claude
 ```
 
 Codex:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for codex
+npx @ai-dossier/cli@0.111.2 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for codex
 ```
 
 The two flags differ: `run` takes `--llm claude-code|codex`, the agent to start. `install-skill` takes `--for claude|codex`, the place to install.
