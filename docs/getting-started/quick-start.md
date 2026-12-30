@@ -39,23 +39,23 @@ Review the [pinned skill source](https://dossier-registry.vercel.app/api/v1/doss
 Claude Code:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code --dry-run
+npx @ai-dossier/cli@0.111.2 run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code --dry-run
 ```
 
 Codex:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
+npx @ai-dossier/cli@0.111.2 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
 ```
 
 `--llm` picks the agent that `run` starts: `claude-code` or `codex`. `--dry-run` stops before starting it.
 
 The first `npx` call may ask to download the pinned CLI and can take several
 minutes on a slow connection. If it stalls, press Ctrl+C and retry with
-`npx --loglevel=http @ai-dossier/cli@0.111.1` followed by the same arguments
+`npx --loglevel=http @ai-dossier/cli@0.111.2` followed by the same arguments
 to see npm requests. If npm is unavailable, see the
 [standalone binary](installation.md#standalone-binary-no-nodejs) and use
-`ai-dossier` in place of `npx @ai-dossier/cli@0.111.1`.
+`ai-dossier` in place of `npx @ai-dossier/cli@0.111.2`.
 
 ### Did it download, or was it blocked?
 
@@ -84,7 +84,7 @@ skill asks the agent to do.
    replace `CONFIRMED_PUBLIC_KEY` with the value from KEYS.txt and run:
 
    ```bash
-   npx @ai-dossier/cli@0.111.1 keys add "CONFIRMED_PUBLIC_KEY" imboard-ai
+   npx @ai-dossier/cli@0.111.2 keys add "CONFIRMED_PUBLIC_KEY" imboard-ai
    ```
 
    This adds the signer to your user trust store (`~/.dossier/trusted-keys.txt`).
@@ -117,13 +117,13 @@ After a successful preview, run the same command in the terminal without `--dry-
 Claude Code:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code
+npx @ai-dossier/cli@0.111.2 run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code
 ```
 
 Codex:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex
+npx @ai-dossier/cli@0.111.2 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex
 ```
 
 ### What a finished run looks like
@@ -157,13 +157,13 @@ Continue only after a successful preview, because installation alone can succeed
 Claude Code:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for claude
+npx @ai-dossier/cli@0.111.2 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for claude
 ```
 
 Codex:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for codex
+npx @ai-dossier/cli@0.111.2 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for codex
 ```
 
 `--for` picks where the skill is installed: `claude` or `codex`. It is a different flag from `--llm`, and the Claude Code value is `claude`, not `claude-code`. `--for both` targets Claude Code and opencode, excluding Codex.
@@ -178,18 +178,18 @@ Some other skills call `ai-dossier` while they run. For those, [install the CLI]
 
 ### Remove it
 
-In CLI 0.111.1 the Claude Code command also deletes `~/.config/opencode/skills/today-summary-skill` if present. Skip it if that directory exists or you need either copy.
+In CLI 0.111.2 the Claude Code command also deletes `~/.config/opencode/skills/today-summary-skill` if present. Skip it if that directory exists or you need either copy.
 
 Claude Code:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 install-skill --for claude --remove today-summary-skill
+npx @ai-dossier/cli@0.111.2 install-skill --for claude --remove today-summary-skill
 ```
 
 Codex:
 
 ```bash
-npx @ai-dossier/cli@0.111.1 install-skill --for codex --remove today-summary-skill
+npx @ai-dossier/cli@0.111.2 install-skill --for codex --remove today-summary-skill
 ```
 
 For updates and more options, see [Codex skill management](../how-to/codex-skills.md), [running with Codex](../how-to/codex-run.md) and [using Dossier with Claude Code](../guides/claude-code-integration.md).
