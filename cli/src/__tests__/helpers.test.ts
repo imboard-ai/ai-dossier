@@ -20,6 +20,7 @@ import {
   parseDossierMetadataFromContent,
   parseListSource,
   printRegistryErrors,
+  printRegistryNotFoundError,
   RECOMMENDED_FIELDS,
   REQUIRED_FIELDS,
   VALID_RISK_LEVELS,
@@ -254,6 +255,46 @@ describe('detectLlm', () => {
     expect(detectLlm('auto', true)).toBeNull();
     expect(mockedExecFileSync).toHaveBeenCalledWith('which', ['claude'], { stdio: 'pipe' });
     expect(mockedExecFileSync).toHaveBeenCalledWith('which', ['opencode'], { stdio: 'pipe' });
+  });
+});
+
+describe('detectLlm on Windows', () => {
+  const original = process.platform;
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: original });
+  });
+
+  it('looks agents up with where, because Windows has no which', () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    mockedExecFileSync.mockReset();
+    mockedExecFileSync.mockImplementation((cmd: string) => {
+      if (cmd !== 'where') throw new Error('ENOENT');
+      return Buffer.from('C:\\claude.exe');
+    });
+
+    expect(detectLlm('auto', true)).toBe('claude-code');
+  });
+});
+
+describe('printRegistryNotFoundError', () => {
+  const output = (error: string) => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    printRegistryNotFoundError('org/skill@1.0.0', [{ registry: 'public', error }]);
+    const text = spy.mock.calls.flat().join('\n');
+    spy.mockRestore();
+    return text;
+  };
+
+  it('separates a refused download from a signature block', () => {
+    const text = output('Registry request failed: 403 Forbidden');
+    expect(text).toContain('nothing was verified or run');
+    expect(text).toContain('not a signature BLOCK');
+    expect(text).toContain('on your own computer');
+  });
+
+  it('gives no 403 advice for other failures', () => {
+    expect(output('Registry request failed: 404 Not Found')).not.toContain('403');
+    expect(output('Registry request failed: 500 Server Error')).not.toContain('403');
   });
 });
 

@@ -50,6 +50,25 @@ describe('create command', () => {
     registerCreateCommand(program);
 
     await expect(program.parseAsync(['node', 'dossier', 'create'])).rejects.toThrow();
+
+    const text = vi.mocked(console.error).mock.calls.flat().join('\n');
+    expect(text).toContain('`ai-dossier create` could not start');
+    expect(text).toContain('getting-started/quick-start.md');
+    expect(text).toContain('tutorials/your-first-dossier.md');
+  });
+
+  it.each(['codex', 'opencode'])('should send --llm %s to the same recovery steps', async (llm) => {
+    vi.mocked(detectLlm).mockReturnValue(llm);
+
+    const program = createTestProgram();
+    registerCreateCommand(program);
+
+    await expect(program.parseAsync(['node', 'dossier', 'create', '--llm', llm])).rejects.toThrow();
+
+    const text = vi.mocked(console.error).mock.calls.flat().join('\n');
+    expect(text).toContain(`--llm ${llm} is not supported here`);
+    expect(text).toContain('getting-started/quick-start.md');
+    expect(spawnSync).not.toHaveBeenCalled();
   });
 
   it('should exit 2 when template not found in registry', async () => {

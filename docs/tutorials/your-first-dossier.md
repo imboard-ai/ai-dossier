@@ -1,6 +1,8 @@
 # Your First Dossier
 
-Create, verify, and execute your first dossier in under 10 minutes.
+Write a new dossier, check its format, and run it with your AI assistant.
+
+> **Want to run a skill that already exists?** You don't need this page or `ai-dossier create`. Follow [Run an existing signed skill](../getting-started/quick-start.md#run-an-existing-signed-skill).
 
 ## Prerequisites
 
@@ -22,13 +24,7 @@ ai-dossier --help
 
 ## Step 2: Create a Dossier
 
-Create a file called `hello.ds.md` in your project:
-
-```bash
-ai-dossier create hello.ds.md
-```
-
-Or create it manually with this content:
+In your project, create a file called `hello.ds.md` with this content. This works with any AI assistant:
 
 ```markdown
 ---dossier
@@ -37,10 +33,11 @@ Or create it manually with this content:
   "title": "Hello World",
   "version": "1.0.0",
   "protocol_version": "1.0",
-  "status": "stable",
+  "status": "Stable",
   "objective": "Create a hello.txt file and verify it exists",
   "risk_level": "low",
-  "risk_factors": ["creates_files"],
+  "risk_factors": ["modifies_files"],
+  "requires_approval": false,
   "destructive_operations": []
 }
 ---
@@ -65,6 +62,8 @@ Create a file called `hello.txt` with a greeting message.
 - [ ] File `hello.txt` exists in the current directory
 - [ ] File contains the text "Hello from Dossier!"
 ```
+
+**With Claude Code only**, `ai-dossier create hello.ds.md` can write a file with you instead. It starts Claude Code, so `claude --version` must work in the same terminal. It does not work with Codex or opencode. The steps below use the sample above.
 
 ## Step 3: Validate Your Dossier
 

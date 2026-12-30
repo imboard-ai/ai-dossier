@@ -4,6 +4,11 @@ Install and authenticate the [Codex CLI](https://developers.openai.com/codex/cli
 Check that the `codex` executable is on your `PATH` with `codex --version`.
 Run `ai-dossier` from a terminal in the directory where you want Codex to work.
 
+On Windows, an npm install of Codex adds a `codex.cmd` script, which Dossier
+can't start. If the run reports `Codex executable not found` although
+`codex --version` works, [install the skill](codex-skills.md) and use it inside
+Codex instead.
+
 ```bash
 ai-dossier run ./workflow.ds.md --llm codex
 ai-dossier run ./workflow.ds.md --llm codex --model MODEL_NAME

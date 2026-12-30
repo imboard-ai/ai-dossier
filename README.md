@@ -4,14 +4,23 @@ Dossier adds a version and a signature to agent skills, so when your team shares
 
 ## Get Started
 
-This example uses a skill that summarizes today's Git commits. You need Node.js 22.23.4 or newer.
+### Run an existing signed skill
 
-**1. Check the skill.** This verifies the signature and shows a preview. It does not start the agent.
+This example runs a published skill that summarizes today's Git commits. You don't create any files. You need Node.js 22.23.4 or newer.
+
+**In a terminal:** open PowerShell or Command Prompt (Windows) or Terminal (macOS, Linux) in the Git repository whose commits you want to summarize. Run steps 1 and 2 there, not in a Claude or ChatGPT chat.
+
+**1. Check the skill.** This verifies the signature and shows a preview. It does not start the agent. Run the command for your agent.
+
+Claude Code:
 
 ```bash
-# Claude Code
 npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code --dry-run
-# Codex
+```
+
+Codex:
+
+```bash
 npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
 ```
 
@@ -21,16 +30,23 @@ npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm c
 
 **2. Install it** once the check passes. Installing does not check the signer for you.
 
+Claude Code:
+
 ```bash
-# Claude Code
 npx @ai-dossier/cli@0.111.1 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for claude
-# Codex
+```
+
+Codex:
+
+```bash
 npx @ai-dossier/cli@0.111.1 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for codex
 ```
 
 The two flags differ: `run` takes `--llm claude-code|codex`, the agent to start. `install-skill` takes `--for claude|codex`, the place to install.
 
-Open a new agent session in a Git repository and type `/today-summary-skill` in Claude Code or `$today-summary-skill` in Codex.
+**Inside the agent:**
+
+**3. Use it.** Open a new Claude Code or Codex session in the same repository. Type `/today-summary-skill` in Claude Code or `$today-summary-skill` in Codex. You are done when the summary lists the commits you made today.
 
 **Next: follow the [Quick Start](docs/getting-started/quick-start.md)** for the full steps, expected output, removal and troubleshooting.
 
@@ -78,6 +94,8 @@ Like an npm package, a dossier works wherever it lives (a GitHub repo, your own 
 
 ## Create your own dossier
 
+This section is for writing a new skill. To use one that already exists, [run an existing signed skill](#run-an-existing-signed-skill) instead.
+
 Initialize dossier in your project (sets up `~/.dossier/`, hooks, and MCP config):
 
 ```bash
@@ -90,17 +108,19 @@ Then create a dossier:
 npx @ai-dossier/cli create my-workflow
 ```
 
-This scaffolds a `.ds.md` file you can edit. A dossier is just Markdown with a metadata block on top, which you can write as JSON:
+`create` starts Claude Code to write the file with you, so it needs `claude` on your PATH. With Codex or another agent, copy the sample below into `my-workflow.ds.md` and edit it. A dossier is just Markdown with a metadata block on top, which you can write as JSON:
 
 ```markdown
 ---dossier
 {
+  "dossier_schema_version": "1.0.0",
   "title": "My Workflow",
   "version": "1.0.0",
   "protocol_version": "1.0",
-  "status": "draft",
+  "status": "Draft",
   "objective": "Describe what this automates",
-  "risk_level": "low"
+  "risk_level": "low",
+  "requires_approval": false
 }
 ---
 
@@ -113,6 +133,8 @@ This scaffolds a `.ds.md` file you can edit. A dossier is just Markdown with a m
 ## Validation
 - Expected outcome was achieved
 ```
+
+Check the format with `npx @ai-dossier/cli validate my-workflow.ds.md`.
 
 When you sign it, `ai-dossier sign` rewrites the header as standard `---` YAML in the [Agent Skills](https://agentskills.io/specification) layout (`name` and `description` at the top, the other fields under `metadata` as `dossier.*` strings) and adds a signature that covers it. The signed file passes `skills-ref validate` and installs into Claude Code as is. See [Spec-Shaped Dossiers](docs/reference/spec-shape.md) for the walkthrough.
 

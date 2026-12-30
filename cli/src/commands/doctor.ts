@@ -9,12 +9,12 @@
  *   - Claude Code CLI availability
  */
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { type Command, Option } from 'commander';
 import { CONNECTOR_CAPABILITIES, fleetDoctor, formatFleetDoctor } from '../fleet-doctor';
 import { getPackageVersion } from '../package-info';
+import { isOnPath } from '../path-lookup';
 
 export interface CheckResult {
   name: string;
@@ -155,21 +155,19 @@ function findDsMdFiles(dir: string, maxDepth = 3, currentDepth = 0): string[] {
 }
 
 export function checkClaudeCli(): CheckResult {
-  try {
-    execFileSync('which', ['claude'], { stdio: 'pipe' });
+  if (isOnPath('claude')) {
     return {
       name: 'Claude Code CLI',
       status: 'pass',
       message: 'claude command found on PATH',
     };
-  } catch {
-    return {
-      name: 'Claude Code CLI',
-      status: 'warn',
-      message: 'claude command not found on PATH',
-      detail: 'Install Claude Code: https://docs.anthropic.com/en/docs/claude-code',
-    };
   }
+  return {
+    name: 'Claude Code CLI',
+    status: 'warn',
+    message: 'claude command not found on PATH',
+    detail: 'Install Claude Code: https://docs.anthropic.com/en/docs/claude-code',
+  };
 }
 
 // ── Main runner ──────────────────────────────────────────────────────────────
