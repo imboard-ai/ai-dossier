@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-30T21:41:59.864Z",
+  "generatedAt": "2026-12-30T22:44:40.736Z",
   "windowStart": "2026-11-30",
   "windowEnd": "2026-12-30",
   "windowDays": 30,
@@ -190,54 +190,54 @@
       "model": "<unknown>",
       "repo": "imboard-ai/imboard-monorepo",
       "tier": "<unknown>",
-      "n": 13,
+      "n": 16,
       "coverage": {
         "actualModel": {
           "numerator": 0,
-          "denominator": 13,
+          "denominator": 16,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 13,
+          "missing": 16,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "executor": {
           "numerator": 0,
-          "denominator": 13,
+          "denominator": 16,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 13,
+          "missing": 16,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "tier": {
           "numerator": 0,
-          "denominator": 13,
+          "denominator": 16,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 13,
+          "missing": 16,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "billableUsage": {
           "numerator": 0,
-          "denominator": 13,
+          "denominator": 16,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 13,
+          "missing": 16,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "cost": {
           "numerator": 0,
-          "denominator": 13,
+          "denominator": 16,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 13,
+          "missing": 16,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0,
@@ -249,50 +249,50 @@
       "deliveredCoverage": {
         "actualModel": {
           "numerator": 0,
-          "denominator": 9,
+          "denominator": 11,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "executor": {
           "numerator": 0,
-          "denominator": 9,
+          "denominator": 11,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "tier": {
           "numerator": 0,
-          "denominator": 9,
+          "denominator": 11,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "billableUsage": {
           "numerator": 0,
-          "denominator": 9,
+          "denominator": 11,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "cost": {
           "numerator": 0,
-          "denominator": 9,
+          "denominator": 11,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0,
@@ -302,9 +302,9 @@
         }
       },
       "mixedDispatchIssues": 0,
-      "delivered": 9,
+      "delivered": 11,
       "blocked": 0,
-      "deliveryRate": 0.6923076923076923,
+      "deliveryRate": 0.6875,
       "costPerDeliveredUsd": null,
       "costSamples": 0,
       "costFromRunLogSamples": 0,
@@ -350,11 +350,6 @@
           "medianSeconds": 2879
         },
         {
-          "phase": "plan",
-          "n": 4,
-          "medianSeconds": 1244.5
-        },
-        {
           "phase": "batch-merge-wait",
           "n": 1,
           "medianSeconds": 698
@@ -378,6 +373,16 @@
           "phase": "report",
           "n": 5,
           "medianSeconds": 4
+        },
+        {
+          "phase": "setup",
+          "n": 1,
+          "medianSeconds": 3
+        },
+        {
+          "phase": "plan",
+          "n": 5,
+          "medianSeconds": 3
         }
       ],
       "agentClis": []
@@ -4091,54 +4096,54 @@
   "totals": [
     {
       "model": "<unknown>",
-      "n": 25,
+      "n": 28,
       "coverage": {
         "actualModel": {
           "numerator": 0,
-          "denominator": 25,
+          "denominator": 28,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 25,
+          "missing": 28,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "executor": {
           "numerator": 1,
-          "denominator": 25,
-          "coverage": 0.04,
+          "denominator": 28,
+          "coverage": 0.03571428571428571,
           "knownZero": 0,
-          "missing": 24,
+          "missing": 27,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "tier": {
           "numerator": 1,
-          "denominator": 25,
-          "coverage": 0.04,
+          "denominator": 28,
+          "coverage": 0.03571428571428571,
           "knownZero": 0,
-          "missing": 24,
+          "missing": 27,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "billableUsage": {
           "numerator": 1,
-          "denominator": 25,
-          "coverage": 0.04,
+          "denominator": 28,
+          "coverage": 0.03571428571428571,
           "knownZero": 0,
-          "missing": 24,
+          "missing": 27,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "cost": {
           "numerator": 0,
-          "denominator": 25,
+          "denominator": 28,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 25,
+          "missing": 28,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0,
@@ -4150,50 +4155,50 @@
       "deliveredCoverage": {
         "actualModel": {
           "numerator": 0,
-          "denominator": 20,
+          "denominator": 22,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 20,
+          "missing": 22,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "executor": {
           "numerator": 0,
-          "denominator": 20,
+          "denominator": 22,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 20,
+          "missing": 22,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "tier": {
           "numerator": 0,
-          "denominator": 20,
+          "denominator": 22,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 20,
+          "missing": 22,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "billableUsage": {
           "numerator": 0,
-          "denominator": 20,
+          "denominator": 22,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 20,
+          "missing": 22,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "cost": {
           "numerator": 0,
-          "denominator": 20,
+          "denominator": 22,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 20,
+          "missing": 22,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0,
@@ -4203,9 +4208,9 @@
         }
       },
       "mixedDispatchIssues": 1,
-      "delivered": 20,
+      "delivered": 22,
       "blocked": 0,
-      "deliveryRate": 0.8,
+      "deliveryRate": 0.7857142857142857,
       "costPerDeliveredUsd": null,
       "costSamples": 0,
       "costFromRunLogSamples": 0,
@@ -4271,19 +4276,19 @@
           "medianSeconds": 33
         },
         {
-          "phase": "plan",
-          "n": 15,
-          "medianSeconds": 27
-        },
-        {
           "phase": "report",
           "n": 16,
           "medianSeconds": 27
         },
         {
+          "phase": "plan",
+          "n": 16,
+          "medianSeconds": 26.5
+        },
+        {
           "phase": "setup",
-          "n": 11,
-          "medianSeconds": 13
+          "n": 12,
+          "medianSeconds": 12.5
         }
       ],
       "agentClis": [
@@ -4292,54 +4297,54 @@
       "providers": [
         {
           "provider": "direct",
-          "n": 25,
+          "n": 28,
           "coverage": {
             "actualModel": {
               "numerator": 0,
-              "denominator": 25,
+              "denominator": 28,
               "coverage": 0,
               "knownZero": 0,
-              "missing": 25,
+              "missing": 28,
               "unsupported": 0,
               "estimated": 0,
               "partial": 0
             },
             "executor": {
               "numerator": 1,
-              "denominator": 25,
-              "coverage": 0.04,
+              "denominator": 28,
+              "coverage": 0.03571428571428571,
               "knownZero": 0,
-              "missing": 24,
+              "missing": 27,
               "unsupported": 0,
               "estimated": 0,
               "partial": 0
             },
             "tier": {
               "numerator": 1,
-              "denominator": 25,
-              "coverage": 0.04,
+              "denominator": 28,
+              "coverage": 0.03571428571428571,
               "knownZero": 0,
-              "missing": 24,
+              "missing": 27,
               "unsupported": 0,
               "estimated": 0,
               "partial": 0
             },
             "billableUsage": {
               "numerator": 1,
-              "denominator": 25,
-              "coverage": 0.04,
+              "denominator": 28,
+              "coverage": 0.03571428571428571,
               "knownZero": 0,
-              "missing": 24,
+              "missing": 27,
               "unsupported": 0,
               "estimated": 0,
               "partial": 0
             },
             "cost": {
               "numerator": 0,
-              "denominator": 25,
+              "denominator": 28,
               "coverage": 0,
               "knownZero": 0,
-              "missing": 25,
+              "missing": 28,
               "unsupported": 0,
               "estimated": 0,
               "partial": 0,
@@ -4351,50 +4356,50 @@
           "deliveredCoverage": {
             "actualModel": {
               "numerator": 0,
-              "denominator": 20,
+              "denominator": 22,
               "coverage": 0,
               "knownZero": 0,
-              "missing": 20,
+              "missing": 22,
               "unsupported": 0,
               "estimated": 0,
               "partial": 0
             },
             "executor": {
               "numerator": 0,
-              "denominator": 20,
+              "denominator": 22,
               "coverage": 0,
               "knownZero": 0,
-              "missing": 20,
+              "missing": 22,
               "unsupported": 0,
               "estimated": 0,
               "partial": 0
             },
             "tier": {
               "numerator": 0,
-              "denominator": 20,
+              "denominator": 22,
               "coverage": 0,
               "knownZero": 0,
-              "missing": 20,
+              "missing": 22,
               "unsupported": 0,
               "estimated": 0,
               "partial": 0
             },
             "billableUsage": {
               "numerator": 0,
-              "denominator": 20,
+              "denominator": 22,
               "coverage": 0,
               "knownZero": 0,
-              "missing": 20,
+              "missing": 22,
               "unsupported": 0,
               "estimated": 0,
               "partial": 0
             },
             "cost": {
               "numerator": 0,
-              "denominator": 20,
+              "denominator": 22,
               "coverage": 0,
               "knownZero": 0,
-              "missing": 20,
+              "missing": 22,
               "unsupported": 0,
               "estimated": 0,
               "partial": 0,
@@ -4404,9 +4409,9 @@
             }
           },
           "mixedDispatchIssues": 1,
-          "delivered": 20,
+          "delivered": 22,
           "blocked": 0,
-          "deliveryRate": 0.8,
+          "deliveryRate": 0.7857142857142857,
           "costPerDeliveredUsd": null,
           "costSamples": 0,
           "costFromRunLogSamples": 0,
@@ -4472,19 +4477,19 @@
               "medianSeconds": 33
             },
             {
-              "phase": "plan",
-              "n": 15,
-              "medianSeconds": 27
-            },
-            {
               "phase": "report",
               "n": 16,
               "medianSeconds": 27
             },
             {
+              "phase": "plan",
+              "n": 16,
+              "medianSeconds": 26.5
+            },
+            {
               "phase": "setup",
-              "n": 11,
-              "medianSeconds": 13
+              "n": 12,
+              "medianSeconds": 12.5
             }
           ],
           "agentClis": [
@@ -4492,8 +4497,8 @@
           ]
         }
       ],
-      "deliveryRateDelta": 0.6651685393258427,
-      "deliveryRateBaselineWindowEnd": "2026-10-05"
+      "deliveryRateDelta": -0.014285714285714346,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "claude-haiku-5-5",
@@ -4867,7 +4872,9 @@
             "claude"
           ]
         }
-      ]
+      ],
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "claude-opus-5-5",
@@ -5242,8 +5249,8 @@
           ]
         }
       ],
-      "deliveryRateDelta": -0.27769423558897244,
-      "deliveryRateBaselineWindowEnd": "2026-10-05"
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "claude-opus-5-5,claude-haiku-5-5",
@@ -5607,7 +5614,9 @@
             "claude"
           ]
         }
-      ]
+      ],
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "claude-opus-5-5,claude-haiku-5-5,claude-sonnet-5-5",
@@ -5971,7 +5980,9 @@
             "claude"
           ]
         }
-      ]
+      ],
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "claude-opus-5-6",
@@ -6345,7 +6356,9 @@
             "claude"
           ]
         }
-      ]
+      ],
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "claude-opus-5-6,claude-haiku-5-5",
@@ -6709,7 +6722,9 @@
             "claude"
           ]
         }
-      ]
+      ],
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "claude-sonnet-5-5,claude-opus-5-5",
@@ -7013,7 +7028,9 @@
             "claude"
           ]
         }
-      ]
+      ],
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "codex",
@@ -7373,7 +7390,9 @@
           ],
           "agentClis": []
         }
-      ]
+      ],
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "gpt-5.6-terra",
@@ -7734,8 +7753,8 @@
           "agentClis": []
         }
       ],
-      "deliveryRateDelta": 0.3157894736842105,
-      "deliveryRateBaselineWindowEnd": "2026-10-05"
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "gpt-6",
@@ -8095,7 +8114,9 @@
           ],
           "agentClis": []
         }
-      ]
+      ],
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "gpt-6-astra",
@@ -8460,8 +8481,8 @@
           ]
         }
       ],
-      "deliveryRateDelta": -1,
-      "deliveryRateBaselineWindowEnd": "2026-10-05"
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "gpt-6-luna",
@@ -8782,8 +8803,8 @@
           "agentClis": []
         }
       ],
-      "deliveryRateDelta": -0.8,
-      "deliveryRateBaselineWindowEnd": "2026-10-05"
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "gpt-6.1-sol",
@@ -9072,8 +9093,8 @@
           "agentClis": []
         }
       ],
-      "deliveryRateDelta": -1,
-      "deliveryRateBaselineWindowEnd": "2026-10-05"
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "gpt-6.2-sol",
@@ -9433,7 +9454,9 @@
           ],
           "agentClis": []
         }
-      ]
+      ],
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     },
     {
       "model": "opus",
@@ -9773,7 +9796,9 @@
           ],
           "agentClis": []
         }
-      ]
+      ],
+      "deliveryRateDelta": 0,
+      "deliveryRateBaselineWindowEnd": "2026-12-30"
     }
   ],
   "repoTotals": [
@@ -11040,54 +11065,54 @@
     {
       "repo": "imboard-ai/imboard-monorepo",
       "model": "<unknown>",
-      "n": 14,
+      "n": 17,
       "coverage": {
         "actualModel": {
           "numerator": 0,
-          "denominator": 14,
+          "denominator": 17,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 14,
+          "missing": 17,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "executor": {
           "numerator": 1,
-          "denominator": 14,
-          "coverage": 0.07142857142857142,
+          "denominator": 17,
+          "coverage": 0.058823529411764705,
           "knownZero": 0,
-          "missing": 13,
+          "missing": 16,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "tier": {
           "numerator": 1,
-          "denominator": 14,
-          "coverage": 0.07142857142857142,
+          "denominator": 17,
+          "coverage": 0.058823529411764705,
           "knownZero": 0,
-          "missing": 13,
+          "missing": 16,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "billableUsage": {
           "numerator": 1,
-          "denominator": 14,
-          "coverage": 0.07142857142857142,
+          "denominator": 17,
+          "coverage": 0.058823529411764705,
           "knownZero": 0,
-          "missing": 13,
+          "missing": 16,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "cost": {
           "numerator": 0,
-          "denominator": 14,
+          "denominator": 17,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 14,
+          "missing": 17,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0,
@@ -11099,50 +11124,50 @@
       "deliveredCoverage": {
         "actualModel": {
           "numerator": 0,
-          "denominator": 9,
+          "denominator": 11,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "executor": {
           "numerator": 0,
-          "denominator": 9,
+          "denominator": 11,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "tier": {
           "numerator": 0,
-          "denominator": 9,
+          "denominator": 11,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "billableUsage": {
           "numerator": 0,
-          "denominator": 9,
+          "denominator": 11,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "cost": {
           "numerator": 0,
-          "denominator": 9,
+          "denominator": 11,
           "coverage": 0,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0,
@@ -11152,9 +11177,9 @@
         }
       },
       "mixedDispatchIssues": 1,
-      "delivered": 9,
+      "delivered": 11,
       "blocked": 0,
-      "deliveryRate": 0.6428571428571429,
+      "deliveryRate": 0.6470588235294118,
       "costPerDeliveredUsd": null,
       "costSamples": 0,
       "costFromRunLogSamples": 0,
@@ -11200,11 +11225,6 @@
           "medianSeconds": 2879
         },
         {
-          "phase": "plan",
-          "n": 4,
-          "medianSeconds": 1244.5
-        },
-        {
           "phase": "batch-merge-wait",
           "n": 1,
           "medianSeconds": 698
@@ -11228,6 +11248,16 @@
           "phase": "report",
           "n": 5,
           "medianSeconds": 4
+        },
+        {
+          "phase": "setup",
+          "n": 1,
+          "medianSeconds": 3
+        },
+        {
+          "phase": "plan",
+          "n": 5,
+          "medianSeconds": 3
         }
       ],
       "agentClis": [
@@ -13273,50 +13303,50 @@
       "fields": {
         "actualModel": {
           "numerator": 174,
-          "denominator": 194,
-          "coverage": 0.8969072164948454,
+          "denominator": 197,
+          "coverage": 0.883248730964467,
           "knownZero": 0,
-          "missing": 14,
+          "missing": 17,
           "unsupported": 0,
           "estimated": 0,
           "partial": 6
         },
         "executor": {
           "numerator": 24,
-          "denominator": 194,
-          "coverage": 0.12371134020618557,
+          "denominator": 197,
+          "coverage": 0.1218274111675127,
           "knownZero": 0,
-          "missing": 170,
+          "missing": 173,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "tier": {
           "numerator": 24,
-          "denominator": 194,
-          "coverage": 0.12371134020618557,
+          "denominator": 197,
+          "coverage": 0.1218274111675127,
           "knownZero": 0,
-          "missing": 170,
+          "missing": 173,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "billableUsage": {
           "numerator": 24,
-          "denominator": 194,
-          "coverage": 0.12371134020618557,
+          "denominator": 197,
+          "coverage": 0.1218274111675127,
           "knownZero": 0,
-          "missing": 170,
+          "missing": 173,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "cost": {
           "numerator": 18,
-          "denominator": 194,
-          "coverage": 0.09278350515463918,
+          "denominator": 197,
+          "coverage": 0.09137055837563451,
           "knownZero": 0,
-          "missing": 172,
+          "missing": 175,
           "unsupported": 1,
           "estimated": 0,
           "partial": 3,
@@ -13328,50 +13358,50 @@
       "delivered": {
         "actualModel": {
           "numerator": 136,
-          "denominator": 148,
-          "coverage": 0.918918918918919,
+          "denominator": 150,
+          "coverage": 0.9066666666666666,
           "knownZero": 0,
-          "missing": 9,
+          "missing": 11,
           "unsupported": 0,
           "estimated": 0,
           "partial": 3
         },
         "executor": {
           "numerator": 13,
-          "denominator": 148,
-          "coverage": 0.08783783783783784,
+          "denominator": 150,
+          "coverage": 0.08666666666666667,
           "knownZero": 0,
-          "missing": 135,
+          "missing": 137,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "tier": {
           "numerator": 13,
-          "denominator": 148,
-          "coverage": 0.08783783783783784,
+          "denominator": 150,
+          "coverage": 0.08666666666666667,
           "knownZero": 0,
-          "missing": 135,
+          "missing": 137,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "billableUsage": {
           "numerator": 13,
-          "denominator": 148,
-          "coverage": 0.08783783783783784,
+          "denominator": 150,
+          "coverage": 0.08666666666666667,
           "knownZero": 0,
-          "missing": 135,
+          "missing": 137,
           "unsupported": 0,
           "estimated": 0,
           "partial": 0
         },
         "cost": {
           "numerator": 11,
-          "denominator": 148,
-          "coverage": 0.07432432432432433,
+          "denominator": 150,
+          "coverage": 0.07333333333333333,
           "knownZero": 0,
-          "missing": 135,
+          "missing": 137,
           "unsupported": 0,
           "estimated": 0,
           "partial": 2,
@@ -13388,54 +13418,54 @@
   ],
   "grandTotal": {
     "model": "TOTAL",
-    "n": 252,
+    "n": 255,
     "coverage": {
       "actualModel": {
         "numerator": 221,
-        "denominator": 252,
-        "coverage": 0.876984126984127,
+        "denominator": 255,
+        "coverage": 0.8666666666666667,
         "knownZero": 0,
-        "missing": 25,
+        "missing": 28,
         "unsupported": 0,
         "estimated": 0,
         "partial": 6
       },
       "executor": {
         "numerator": 24,
-        "denominator": 252,
-        "coverage": 0.09523809523809523,
+        "denominator": 255,
+        "coverage": 0.09411764705882353,
         "knownZero": 0,
-        "missing": 228,
+        "missing": 231,
         "unsupported": 0,
         "estimated": 0,
         "partial": 0
       },
       "tier": {
         "numerator": 24,
-        "denominator": 252,
-        "coverage": 0.09523809523809523,
+        "denominator": 255,
+        "coverage": 0.09411764705882353,
         "knownZero": 0,
-        "missing": 228,
+        "missing": 231,
         "unsupported": 0,
         "estimated": 0,
         "partial": 0
       },
       "billableUsage": {
         "numerator": 24,
-        "denominator": 252,
-        "coverage": 0.09523809523809523,
+        "denominator": 255,
+        "coverage": 0.09411764705882353,
         "knownZero": 0,
-        "missing": 228,
+        "missing": 231,
         "unsupported": 0,
         "estimated": 0,
         "partial": 0
       },
       "cost": {
         "numerator": 18,
-        "denominator": 252,
-        "coverage": 0.07142857142857142,
+        "denominator": 255,
+        "coverage": 0.07058823529411765,
         "knownZero": 0,
-        "missing": 230,
+        "missing": 233,
         "unsupported": 1,
         "estimated": 0,
         "partial": 3,
@@ -13447,50 +13477,50 @@
     "deliveredCoverage": {
       "actualModel": {
         "numerator": 180,
-        "denominator": 203,
-        "coverage": 0.8866995073891626,
+        "denominator": 205,
+        "coverage": 0.8780487804878049,
         "knownZero": 0,
-        "missing": 20,
+        "missing": 22,
         "unsupported": 0,
         "estimated": 0,
         "partial": 3
       },
       "executor": {
         "numerator": 13,
-        "denominator": 203,
-        "coverage": 0.06403940886699508,
+        "denominator": 205,
+        "coverage": 0.06341463414634146,
         "knownZero": 0,
-        "missing": 190,
+        "missing": 192,
         "unsupported": 0,
         "estimated": 0,
         "partial": 0
       },
       "tier": {
         "numerator": 13,
-        "denominator": 203,
-        "coverage": 0.06403940886699508,
+        "denominator": 205,
+        "coverage": 0.06341463414634146,
         "knownZero": 0,
-        "missing": 190,
+        "missing": 192,
         "unsupported": 0,
         "estimated": 0,
         "partial": 0
       },
       "billableUsage": {
         "numerator": 13,
-        "denominator": 203,
-        "coverage": 0.06403940886699508,
+        "denominator": 205,
+        "coverage": 0.06341463414634146,
         "knownZero": 0,
-        "missing": 190,
+        "missing": 192,
         "unsupported": 0,
         "estimated": 0,
         "partial": 0
       },
       "cost": {
         "numerator": 11,
-        "denominator": 203,
-        "coverage": 0.054187192118226604,
+        "denominator": 205,
+        "coverage": 0.05365853658536585,
         "knownZero": 0,
-        "missing": 190,
+        "missing": 192,
         "unsupported": 0,
         "estimated": 0,
         "partial": 2,
@@ -13500,9 +13530,9 @@
       }
     },
     "mixedDispatchIssues": 24,
-    "delivered": 203,
+    "delivered": 205,
     "blocked": 8,
-    "deliveryRate": 0.8055555555555556,
+    "deliveryRate": 0.803921568627451,
     "costPerDeliveredUsd": 74.33232188227272,
     "costSamples": 11,
     "costFromRunLogSamples": 0,
@@ -13518,9 +13548,9 @@
     "stalls": 5,
     "escalations": 8,
     "unverifiedExits": 8,
-    "stallsPerIssue": 0.01984126984126984,
-    "escalationsPerIssue": 0.031746031746031744,
-    "unverifiedExitsPerIssue": 0.031746031746031744,
+    "stallsPerIssue": 0.0196078431372549,
+    "escalationsPerIssue": 0.03137254901960784,
+    "unverifiedExitsPerIssue": 0.03137254901960784,
     "reviewFixed": 3110,
     "reviewEscalated": 14,
     "reviewFixedPerIssue": 13.700440528634362,
@@ -13564,7 +13594,7 @@
       },
       {
         "phase": "plan",
-        "n": 228,
+        "n": 229,
         "medianSeconds": 192
       },
       {
@@ -13584,7 +13614,7 @@
       },
       {
         "phase": "setup",
-        "n": 228,
+        "n": 229,
         "medianSeconds": 47
       },
       {
@@ -13636,7 +13666,7 @@
     },
     {
       "phase": "plan",
-      "n": 228,
+      "n": 229,
       "medianSeconds": 192
     },
     {
@@ -13656,7 +13686,7 @@
     },
     {
       "phase": "setup",
-      "n": 228,
+      "n": 229,
       "medianSeconds": 47
     },
     {
@@ -13666,11 +13696,11 @@
     }
   ],
   "outcomes": {
-    "asOf": "2026-12-30T21:41:59.864Z",
+    "asOf": "2026-12-30T22:44:40.736Z",
     "unmatchedRuns": 0,
     "total": {
-      "scoredIssues": 252,
-      "deliveredIssues": 203,
+      "scoredIssues": 255,
+      "deliveredIssues": 205,
       "verifiedOutcomes": 0,
       "knownCostUsd": null,
       "knownCostPerVerifiedOutcomeUsd": null,
@@ -13685,21 +13715,21 @@
           "pending": 0,
           "failed": 0,
           "not-applicable": 0,
-          "unverifiable": 252
+          "unverifiable": 255
         },
         "release": {
           "verified": 0,
           "pending": 0,
           "failed": 0,
           "not-applicable": 0,
-          "unverifiable": 252
+          "unverifiable": 255
         },
         "downstream": {
           "verified": 0,
           "pending": 0,
           "failed": 0,
           "not-applicable": 0,
-          "unverifiable": 252
+          "unverifiable": 255
         }
       }
     },
@@ -13742,8 +13772,8 @@
       },
       {
         "repo": "imboard-ai/imboard-monorepo",
-        "scoredIssues": 194,
-        "deliveredIssues": 148,
+        "scoredIssues": 197,
+        "deliveredIssues": 150,
         "verifiedOutcomes": 0,
         "knownCostUsd": null,
         "knownCostPerVerifiedOutcomeUsd": null,
@@ -13758,21 +13788,21 @@
             "pending": 0,
             "failed": 0,
             "not-applicable": 0,
-            "unverifiable": 194
+            "unverifiable": 197
           },
           "release": {
             "verified": 0,
             "pending": 0,
             "failed": 0,
             "not-applicable": 0,
-            "unverifiable": 194
+            "unverifiable": 197
           },
           "downstream": {
             "verified": 0,
             "pending": 0,
             "failed": 0,
             "not-applicable": 0,
-            "unverifiable": 194
+            "unverifiable": 197
           }
         }
       }
@@ -18265,6 +18295,29 @@
       },
       {
         "repo": "imboard-ai/imboard-monorepo",
+        "issue": 5863,
+        "run": "r-5863-4cef",
+        "delivered": true,
+        "verified": false,
+        "knownCostUsd": null,
+        "expectedReleaseTarget": null,
+        "stages": {
+          "merge": {
+            "status": "unverifiable",
+            "reason": "no-evidence"
+          },
+          "release": {
+            "status": "unverifiable",
+            "reason": "no-evidence"
+          },
+          "downstream": {
+            "status": "unverifiable",
+            "reason": "no-evidence"
+          }
+        }
+      },
+      {
+        "repo": "imboard-ai/imboard-monorepo",
         "issue": 5873,
         "run": "r-5873-66ee",
         "delivered": true,
@@ -19530,6 +19583,29 @@
       },
       {
         "repo": "imboard-ai/imboard-monorepo",
+        "issue": 6067,
+        "run": "r-6067-4fd9",
+        "delivered": true,
+        "verified": false,
+        "knownCostUsd": null,
+        "expectedReleaseTarget": null,
+        "stages": {
+          "merge": {
+            "status": "unverifiable",
+            "reason": "no-evidence"
+          },
+          "release": {
+            "status": "unverifiable",
+            "reason": "no-evidence"
+          },
+          "downstream": {
+            "status": "unverifiable",
+            "reason": "no-evidence"
+          }
+        }
+      },
+      {
+        "repo": "imboard-ai/imboard-monorepo",
         "issue": 6069,
         "run": "r-6069-9579",
         "delivered": false,
@@ -19556,6 +19632,29 @@
         "issue": 6071,
         "run": "r-6071-dedf",
         "delivered": true,
+        "verified": false,
+        "knownCostUsd": null,
+        "expectedReleaseTarget": null,
+        "stages": {
+          "merge": {
+            "status": "unverifiable",
+            "reason": "no-evidence"
+          },
+          "release": {
+            "status": "unverifiable",
+            "reason": "no-evidence"
+          },
+          "downstream": {
+            "status": "unverifiable",
+            "reason": "no-evidence"
+          }
+        }
+      },
+      {
+        "repo": "imboard-ai/imboard-monorepo",
+        "issue": 6073,
+        "run": "r-6073-5a55",
+        "delivered": false,
         "verified": false,
         "knownCostUsd": null,
         "expectedReleaseTarget": null,
@@ -19632,11 +19731,11 @@
         "blockedBatches": null,
         "singleMemberBatches": null,
         "singleMemberShare": null,
-        "membersEnqueued": 187,
-        "membersShipped": 146,
+        "membersEnqueued": 190,
+        "membersShipped": 148,
         "evictions": null,
-        "gateRuns": 175,
-        "issuesPerGateRun": 0.8342857142857143,
+        "gateRuns": 179,
+        "issuesPerGateRun": 0.8268156424581006,
         "medianGateWallClockMinutes": null,
         "wallClockPerShippedIssueMinutes": 206.15856164383564,
         "billableTokensPerShippedIssue": 140930767.84615386,
@@ -19760,10 +19859,9 @@
     "imboard-ai/imboard-monorepo: issue imboard-ai/imboard-monorepo#5795 run r-5795-562d: review milestone has escalated='not-counted' — expected a non-negative integer of at most 10000, so this run is left out of the escalation figures",
     "imboard-ai/imboard-monorepo: issue imboard-ai/imboard-monorepo#5543 run r-5543-2d5d: review ended before it started (2026-12-11T10:58:06Z → 2026-12-11T10:57:34Z) — reported as a negative duration; the milestones were stamped by clocks that disagree",
     "imboard-ai/imboard-monorepo: aggregate for phase 'review' includes 1 negative sample(s) from clock skew — its median and min are not meaningful",
-    "imboard-ai/imboard-monorepo: 16 run(s) recorded no model= — their row is bucketed as <unknown>, and its outcome columns are not attributable to any model",
-    "imboard-ai/imboard-monorepo: 12 of 207 run(s) are classifier dispatches (classify milestones only) — excluded from the by-model and by-class tables, since they record no model= and never ship",
-    "imboard-ai/imboard-monorepo: 186 of 195 run(s) (95%) carry no classifier risk= verdict — they are bucketed as <unclassified>, so the class rows describe only the classified remainder",
-    "week-over-week baseline is the 2026-10-05 snapshot (86 days old, window is 30) — the previous scorecard PR may not have merged; read the Δ column and the drop line accordingly.",
+    "imboard-ai/imboard-monorepo: 19 run(s) recorded no model= — their row is bucketed as <unknown>, and its outcome columns are not attributable to any model",
+    "imboard-ai/imboard-monorepo: 12 of 210 run(s) are classifier dispatches (classify milestones only) — excluded from the by-model and by-class tables, since they record no model= and never ship",
+    "imboard-ai/imboard-monorepo: 189 of 198 run(s) (95%) carry no classifier risk= verdict — they are bucketed as <unclassified>, so the class rows describe only the classified remainder",
     "imboard-ai/ai-dossier: attribution is incomplete; see covered and total issues before comparing models.",
     "imboard-ai/imboard-monorepo: attribution is incomplete; see covered and total issues before comparing models."
   ]
