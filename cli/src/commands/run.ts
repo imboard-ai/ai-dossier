@@ -695,6 +695,13 @@ export function registerRunCommand(program: Command): void {
               if (code === 'ENOENT') {
                 spawnError =
                   'Codex executable not found. Install the Codex CLI and put codex on PATH.';
+                if (process.platform === 'win32') {
+                  // Node cannot spawn the codex.cmd script that npm installs on Windows.
+                  spawnError +=
+                    '\n   If `codex --version` works in this terminal, Codex is installed as a .cmd' +
+                    ' script,\n   which Dossier cannot start. Install the skill and run it inside' +
+                    ' Codex instead:\n   ai-dossier install-skill <name> --for codex';
+                }
               } else if (code === 'E2BIG') {
                 spawnError = 'The Codex prompt exceeds the operating system argument size limit.';
               }

@@ -16,6 +16,24 @@ import { parseNameVersion } from '../registry-client';
 
 const DEFAULT_CREATE_TEMPLATE = 'imboard-ai/meta/create-dossier-and-skill';
 
+const DOCS_URL = 'https://github.com/imboard-ai/ai-dossier/blob/main/docs';
+
+/** `create` launches Claude Code only, so a user of another agent needs a way on. */
+function printCreateNeedsClaude(llmOption: string): void {
+  console.error('\n❌ `ai-dossier create` could not start');
+  console.error(
+    llmOption === 'auto'
+      ? '   It writes a new skill with Claude Code, and `claude` was not found on your PATH.'
+      : `   It writes a new skill with Claude Code only; --llm ${llmOption} is not supported here.`
+  );
+  console.error('\n   Want to run a skill that already exists? You do not need `create`.');
+  console.error('   Claude Code and Codex steps:');
+  console.error(`   ${DOCS_URL}/getting-started/quick-start.md`);
+  console.error('\n   Want to write a new skill without Claude Code? Copy the sample file:');
+  console.error(`   ${DOCS_URL}/tutorials/your-first-dossier.md#step-2-create-a-dossier`);
+  console.error('\n   Have Claude Code? Check that `claude --version` works in this terminal.\n');
+}
+
 export function registerCreateCommand(program: Command): void {
   program
     .command('create')
@@ -51,15 +69,10 @@ export function registerCreateCommand(program: Command): void {
         try {
           const llmOption =
             options.llm || (config.getConfig('defaultLlm') as string | undefined) || 'auto';
-          const llm = detectLlm(llmOption, false);
-
-          if (!llm) {
-            process.exit(2);
-          }
+          const llm = detectLlm(llmOption, true);
 
           if (llm !== 'claude-code') {
-            console.error(`❌ Unknown LLM: ${llm}\n`);
-            console.error('Supported: claude-code, auto\n');
+            printCreateNeedsClaude(llmOption);
             process.exit(2);
           }
 

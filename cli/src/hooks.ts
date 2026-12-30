@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CONFIG_DIR } from './config';
+import { isOnPath } from './path-lookup';
 
 export interface DossierEntry {
   name: string;
@@ -204,12 +205,7 @@ interface McpConfig {
  * Check whether the `claude` CLI is available on PATH.
  */
 function isClaudeCliAvailable(): boolean {
-  try {
-    execFileSync('which', ['claude'], { stdio: 'pipe' });
-    return true;
-  } catch {
-    return false;
-  }
+  return isOnPath('claude');
 }
 
 /**

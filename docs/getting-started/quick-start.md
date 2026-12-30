@@ -2,25 +2,49 @@
 
 A dossier is an agent skill with a version and a signature (a `.ds.md` file), so everyone installs the same thing and can verify who wrote it and that it wasn't changed.
 
-In this guide you check a signed skill, run it once, then install it. The skill, Today's Work Summary, turns today's Git commits into a short report. The steps are the same for Claude Code and Codex. Use the command for your agent.
+## Run an existing signed skill
+
+In this guide you check a published skill, run it once, then install it. You don't create any files. The skill, Today's Work Summary, turns today's Git commits into a short report. The steps are the same for Claude Code and Codex. Use the command for your agent.
+
+To write a new skill instead, see [Your First Dossier](../tutorials/your-first-dossier.md).
 
 <a id="start-with-codex"></a><a id="agent-skills"></a>
 
 ## Before you start
 
-- Pick a Git repository with a commit from today, so you can check the result against `git log`.
-- Open a regular terminal in that repository, not an agent session.
-- Check that `node --version` reports 22.23.4 or newer. You don't need a global Dossier install.
-- For steps 3 and 4, install and sign in to [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or the [Codex CLI](https://developers.openai.com/codex/cli/). Check `claude --version` or `codex --version` in the same terminal.
+**Steps 1 to 4 are terminal commands.** Open PowerShell or Command Prompt (Windows) or Terminal (macOS, Linux) in the Git repository whose commits you want to summarize. Don't paste them into a Claude or ChatGPT chat. You type inside the agent only in [step 5](#5-use-the-installed-skill).
+
+Run these checks one at a time in that terminal. They work the same on Windows, macOS and Linux.
+
+| Run | You need to see | If not |
+|-----|-----------------|--------|
+| `node --version` | `v22.23.4` or newer | [Install Node.js](https://nodejs.org/) and open a new terminal |
+| `git log --since=midnight --oneline --all` | At least one commit | Go to a repository with a commit from today, or commit something |
+| `claude --version` or `codex --version` | A version number | See below |
+
+The agent check matters because the desktop app and the command-line tool are separate. Having the Codex or Claude desktop app does not mean `codex` or `claude` works in your terminal.
+
+- **Steps 1 and 2** only check the skill. They don't need an agent.
+- **Step 3** starts the agent from the terminal, so `claude` or `codex` must work there. Install and sign in to [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or the [Codex CLI](https://developers.openai.com/codex/cli/).
+- **Steps 4 and 5** install the skill for an agent you open yourself. If the check failed, skip step 3 and continue there.
+
+**On Windows:** if PowerShell says that running scripts is disabled, use Command Prompt. If step 3 reports `Codex executable not found` although `codex --version` works, npm installed Codex as a `.cmd` script that Dossier can't start. Use steps 4 and 5 instead.
+
+You don't need a global Dossier install.
 
 ## 1. Preview the skill
 
-Review the [pinned skill source](https://dossier-registry.vercel.app/api/v1/dossiers/imboard-ai/git/today-summary-skill/content?version=1.0.3). It instructs the agent to read Git history and summarize the changes. Then verify and preview it:
+Review the [pinned skill source](https://dossier-registry.vercel.app/api/v1/dossiers/imboard-ai/git/today-summary-skill/content?version=1.0.3). It instructs the agent to read Git history and summarize the changes. Then, in the terminal, verify and preview it.
+
+Claude Code:
 
 ```bash
-# Claude Code
 npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code --dry-run
-# Codex
+```
+
+Codex:
+
+```bash
 npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex --dry-run
 ```
 
@@ -32,6 +56,16 @@ minutes on a slow connection. If it stalls, press Ctrl+C and retry with
 to see npm requests. If npm is unavailable, see the
 [standalone binary](installation.md#standalone-binary-no-nodejs) and use
 `ai-dossier` in place of `npx @ai-dossier/cli@0.111.1`.
+
+### Did it download, or was it blocked?
+
+These two failures need different fixes:
+
+| The output says | What happened | What to do |
+|-----------------|---------------|------------|
+| `All registries failed` or an HTTP `403` | The skill was **not downloaded**. Nothing was checked. | If you ran it in a hosted chat or sandbox, its network rules may block the registry. Run the same command in a terminal on your own computer. Trusting a key won't help. |
+| `Recommendation: BLOCK` and `key is not in trusted list` | The skill was **downloaded and its signature is valid**, but you don't trust the signer yet. | Expected on the first run. Continue with step 2. |
+| `BLOCK` with an invalid checksum or signature | The file does not match what was signed. | Stop. Don't add a key to get past it. |
 
 ## 2. Handle the first-time signer prompt
 
@@ -56,40 +90,89 @@ skill asks the agent to do.
    This adds the signer to your user trust store (`~/.dossier/trusted-keys.txt`).
    To practice with temporary trust instead, use the
    [verification exercise](../how-to/verify-signed-skill.md).
-3. Rerun the preview. Look for `All verifications passed` and a `Would run:` line
-   that starts with `claude` or `codex`. `DRY RUN MODE - No execution` means the
-   preview stopped before starting the agent.
+   It stays trusted for later runs, until you remove that line from the file.
+   On Windows the file is `%USERPROFILE%\.dossier\trusted-keys.txt`.
+3. Rerun the preview from step 1, with the same pinned version. A passing Codex
+   preview includes these lines (shortened):
+
+   ```text
+   ✅ Checksum VALID - content has not been tampered with
+   ✅ Signature VERIFIED - from trusted author
+   Recommendation: ALLOW
+   🧪 DRY RUN MODE - No execution
+   Would run: codex -- "<prompt from 1.0.3.ds.md>"
+   ✅ All verifications passed - ready to execute
+   ```
+
+   For Claude Code, `Would run:` starts with `claude`. It names the command and
+   does not check that the agent is installed. `DRY RUN MODE` means the preview
+   stopped before starting the agent.
 
 A valid signature proves integrity and origin. It does not make a skill safe to run.
 
 ## 3. Get your first summary
 
-After a successful preview, run the same command without `--dry-run`. Do this only for a skill you trust. It needs no skill installation.
+After a successful preview, run the same command in the terminal without `--dry-run`. Dossier verifies the skill again, then starts the agent. Do this only for a skill you trust. It needs no skill installation.
+
+Claude Code:
 
 ```bash
-# Claude Code
 npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm claude-code
-# Codex
+```
+
+Codex:
+
+```bash
 npx @ai-dossier/cli@0.111.1 run imboard-ai/git/today-summary-skill@1.0.3 --llm codex
 ```
 
-Expect a **Today's Work Summary** with the commits it found and a summary of
-the changes. Compare the result with `git log --since=midnight --oneline --all`.
+### What a finished run looks like
+
+You are done when the report lists the same commits as
+`git log --since=midnight --oneline --all`. For example, in a test repository
+where that command printed:
+
+```text
+ba7680e fix: ignore blank todo items
+65f9d85 feat: add items to the todo list
+91ee1a4 docs: add project README
+```
+
+the pinned skill, run with `--llm claude-code`, produced this report (excerpt):
+
+> **Today you made 3 commits, all at 10:33**
+>
+> | Category | Commit | Change |
+> |---|---|---|
+> | Feature | `65f9d85` | Add items to the todo list (`todo.js`) |
+> | Fix | `ba7680e` | Ignore blank todo items (`todo.js`) |
+> | Docs | `91ee1a4` | Add project README (`README.md`) |
+
+The wording and layout vary between runs and agents. The commits should not.
 
 ## 4. Install it for reuse
 
-Continue only after a successful preview, because installation alone can succeed with an unknown signer. Check for an existing skill with the same name and local edits first.
+Continue only after a successful preview, because installation alone can succeed with an unknown signer. Check for an existing skill with the same name and local edits first. Then run this in the terminal.
+
+Claude Code:
 
 ```bash
-# Claude Code
 npx @ai-dossier/cli@0.111.1 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for claude
-# Codex
+```
+
+Codex:
+
+```bash
 npx @ai-dossier/cli@0.111.1 install-skill imboard-ai/git/today-summary-skill@1.0.3 --for codex
 ```
 
 `--for` picks where the skill is installed: `claude` or `codex`. It is a different flag from `--llm`, and the Claude Code value is `claude`, not `claude-code`. `--for both` targets Claude Code and opencode, excluding Codex.
 
-Open a new agent session in your repository and find the skill in the menu: type `/today-summary-skill` in Claude Code or `$today-summary-skill` in Codex.
+## 5. Use the installed skill
+
+**This step happens inside the agent, not in the terminal prompt.** Open a new Claude Code or Codex session in your repository and find the skill in the menu: type `/today-summary-skill` in Claude Code or `$today-summary-skill` in Codex. Compare the report with your commits, as in step 3.
+
+**When is the signature checked?** `ai-dossier run` verifies the skill every time. An installed skill is a local file that the agent loads directly, so Dossier does not check it again when you use it.
 
 Some other skills call `ai-dossier` while they run. For those, [install the CLI](installation.md#install-the-cli) so it is on your PATH.
 
@@ -97,10 +180,15 @@ Some other skills call `ai-dossier` while they run. For those, [install the CLI]
 
 In CLI 0.111.1 the Claude Code command also deletes `~/.config/opencode/skills/today-summary-skill` if present. Skip it if that directory exists or you need either copy.
 
+Claude Code:
+
 ```bash
-# Claude Code
 npx @ai-dossier/cli@0.111.1 install-skill --for claude --remove today-summary-skill
-# Codex
+```
+
+Codex:
+
+```bash
 npx @ai-dossier/cli@0.111.1 install-skill --for codex --remove today-summary-skill
 ```
 

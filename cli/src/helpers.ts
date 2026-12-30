@@ -3,7 +3,7 @@
  * Extracted from the monolithic bin/dossier entry point.
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -23,6 +23,7 @@ import {
 } from '@ai-dossier/core';
 
 import { convertGitHubBlobToRaw } from './github-url';
+import { isOnPath } from './path-lookup';
 import { verifyDossier as verifyDossierModule } from './verify-dossier';
 import { recheckCommand, type VerifySource } from './verify-guidance';
 
@@ -276,20 +277,18 @@ export function detectLlm(llmOption: string, silent = false): string | null {
     { bin: 'opencode', id: 'opencode', label: 'opencode' },
   ];
   for (const candidate of candidates) {
-    try {
-      execFileSync('which', [candidate.bin], { stdio: 'pipe' });
+    if (isOnPath(candidate.bin)) {
       if (!silent) console.log(`   Detected: ${candidate.label}`);
       return candidate.id;
-    } catch {
-      // Try the next candidate.
     }
   }
   if (!silent) {
     console.log('❌ No supported LLM detected\n');
     console.log('Supported LLMs:');
     console.log('  - Claude Code (install from https://claude.com/claude-code)');
-    console.log('  - opencode (install from https://opencode.ai)\n');
-    console.log('Or specify manually: --llm claude-code | --llm opencode\n');
+    console.log('  - opencode (install from https://opencode.ai)');
+    console.log('  - Codex CLI (never auto-detected: pass --llm codex)\n');
+    console.log('Or specify manually: --llm claude-code | --llm opencode | --llm codex\n');
   }
   return null;
 }
@@ -933,6 +932,12 @@ export function printRegistryNotFoundError(
     console.error('   Not a local file and not found in any registry');
   }
   printRegistryErrors(errors);
+  if (errors.some((e) => /\b403\b/.test(e.error))) {
+    console.error('\n   HTTP 403: the download was refused, so nothing was verified or run.');
+    console.error('   This is not a signature BLOCK, and trusting a key will not fix it.');
+    console.error('   In a hosted chat or sandbox, network rules may block the registry:');
+    console.error('   run the same command in a terminal on your own computer.');
+  }
   console.error('');
 }
 
