@@ -16,7 +16,9 @@
 # This repo has no auto-merge watcher (see AGENTS.md), so this script only opens or
 # updates the PR — it never merges. A human or an agent run merges it.
 set -u
-export PATH="$HOME/.local/bin:$HOME/.nvm/versions/node/v24.20.0/bin:/usr/local/bin:/usr/bin:/bin"
+# agent-bin first: where `gh` is only signed in through an agent wrapper, the wrapper lives
+# there. Harmless on a host without that directory.
+export PATH="$HOME/.local/agent-bin:$HOME/.local/bin:$HOME/.nvm/versions/node/v24.20.0/bin:/usr/local/bin:/usr/bin:/bin"
 D="${SCHED_FLEET_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 
 REPO="${SCORECARD_REPO:-$HOME/projects/ai-dossier/main}"
@@ -30,15 +32,20 @@ DIGEST_FILE="$D/scorecard-weekly-digest.txt"
 if [ -f "$LOG" ] && [ "$(wc -c <"$LOG")" -gt 10485760 ]; then mv "$LOG" "$LOG.1"; fi
 log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" >>"$LOG"; }
 
-# Telegram is this script's ONLY channel: without the env file, `set -u` would kill the run
-# at the first token expansion with no message and nothing in the log. Say so on stderr,
-# which cron mails, instead of exiting silently.
-if [ ! -f "$D/telegram.env" ]; then
-  echo "scorecard-weekly: missing $D/telegram.env (copy telegram.env.example)" >&2
+# Telegram is this script's ONLY channel. A caller may supply TELEGRAM_BOT_TOKEN and
+# TELEGRAM_CHAT_ID (e.g. a wrapper that reads a secret store); otherwise telegram.env must.
+# With neither, `set -u` would kill the run at the first token expansion with no message and
+# nothing in the log, so say so on stderr, which cron mails.
+if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+  HANEST_TELEGRAM_BOT_TOKEN="$TELEGRAM_BOT_TOKEN"
+  HANEST_TELEGRAM_CHAT_ID="$TELEGRAM_CHAT_ID"
+elif [ -f "$D/telegram.env" ]; then
+  # shellcheck source=/dev/null
+  source "$D/telegram.env"
+else
+  echo "scorecard-weekly: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID, or create $D/telegram.env (copy telegram.env.example)" >&2
   exit 1
 fi
-# shellcheck source=/dev/null
-source "$D/telegram.env"
 : "${HANEST_TELEGRAM_BOT_TOKEN:?scorecard-weekly: HANEST_TELEGRAM_BOT_TOKEN unset in telegram.env}"
 : "${HANEST_TELEGRAM_CHAT_ID:?scorecard-weekly: HANEST_TELEGRAM_CHAT_ID unset in telegram.env}"
 
