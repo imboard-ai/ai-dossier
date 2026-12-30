@@ -1,6 +1,6 @@
 # Model Scorecard
 
-Generated: 2026-10-05T05:00:54.191Z | Window: 2026-09-05 → 2026-10-05
+Generated: 2026-12-30T21:41:59.864Z | Window: 2026-11-30 → 2026-12-30
 
 Cost, quality, and speed per LLM, joined from runstate trails (GitHub), `runs.jsonl`
 (token/cost telemetry), and `events.jsonl` (dispatch tier, stall/escalation counts).
@@ -13,46 +13,29 @@ a trend. Read `cost/delivered` and `delivery rate` alongside `n`, never alone.
 
 | Model | Repo | Tier | Agent CLI | n | Delivered | Delivery rate | AC met | Cost/delivered | Median API-min | Median wall-clock-min | Review fixed/issue | Stalls | Escalations | Unverified exits |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `<unknown>` | imboard-ai/ai-dossier | <unknown> | unknown | 19 | 6 | 32% | 98% (n=6) | N/A | N/A | 104.4 | 17.4 (n=8) | 0 | 0 | 0 |
-| `<unknown>` | imboard-ai/ai-dossier | mid | claude | 9 | 0 | 0% | N/A | N/A | N/A | N/A | 0.5 (n=8) | 0 | 0 | 0 |
-| `<unknown>` | imboard-ai/imboard-monorepo | <unknown> | unknown | 54 | 6 | 11% | 98% (n=10) | N/A | N/A | 176.5 | 8.9 (n=19) | 0 | 0 | 0 |
-| `<unknown>` | imboard-ai/imboard-monorepo | mechanical | opencode | 1 | 0 | 0% | N/A | N/A | N/A | N/A | 0.0 (n=1) | 0 | 0 | 0 |
-| `<unknown>` | imboard-ai/imboard-monorepo | mid | claude,opencode | 6 | 0 | 0% | N/A | N/A | N/A | N/A | 1.0 (n=6) | 0 | 0 | 0 |
-| `claude-fable-5-1` | imboard-ai/imboard-monorepo | <unknown> | unknown | 7 | 7 | 100% | 100% (n=4) | N/A | N/A | 182.1 | 16.2 (n=6) | 0 | 0 | 0 |
-| `claude-haiku-4-5-20251001` | imboard-ai/imboard-monorepo | mechanical | claude | 1 | 1 | 100% | N/A | $1.564 (n=1) | 86.1 | 1075.6 | 1.0 (n=1) | 0 | 0 | 0 |
-| `claude-opus-5` | imboard-ai/ai-dossier | <unknown> | unknown | 4 | 3 | 75% | 100% (n=3) | N/A | N/A | 57.1 | 34.0 (n=3) | 0 | 0 | 0 |
-| `claude-opus-5` | imboard-ai/ai-dossier | strong | unknown | 1 | 1 | 100% | N/A | $45.562 (n=1) | 198.0 | 196.5 | 21.0 (n=1) | 0 | 0 | 0 |
-| `claude-opus-5` | imboard-ai/imboard-monorepo | <unknown> | unknown | 16 | 12 | 75% | 99% (n=7) | N/A | N/A | 210.4 | 22.2 (n=13) | 0 | 0 | 0 |
-| `claude-opus-5` | imboard-ai/imboard-monorepo | mechanical | claude | 5 | 5 | 100% | 100% (n=4) | $29.145 (n=5) | 154.8 | 646.5 | 18.8 (n=5) | 0 | 2 (0.40/issue) | 4 (0.80/issue) |
-| `claude-opus-5` | imboard-ai/imboard-monorepo | mid,strong | unknown | 1 | 0 | 0% | 75% (n=1) | N/A | N/A | N/A | 35.0 (n=1) | 0 | 0 | 0 |
-| `claude-opus-5-5` | imboard-ai/ai-dossier | <unknown> | unknown | 26 | 25 | 96% | 98% (n=11) | N/A | N/A | 35.2 | 14.6 (n=26) | 0 | 0 | 0 |
-| `claude-opus-5-5` | imboard-ai/ai-dossier | mid,strong | unknown | 1 | 1 | 100% | 100% (n=1) | $29.941 (n=1) | 98.0 | 89.0 | 4.0 (n=1) | 0 | 0 | 0 |
-| `claude-opus-5-5` | imboard-ai/imboard-monorepo | <unknown> | unknown | 77 | 74 | 96% | 91% (n=47) | N/A | N/A | 107.9 | 14.1 (n=76) | 0 | 0 | 0 |
-| `claude-opus-5-5` | imboard-ai/imboard-monorepo | mid | claude | 1 | 1 | 100% | 100% (n=1) | $4.933 (n=1) | 38.6 | 68.3 | 14.0 (n=1) | 0 | 0 | 0 |
-| `claude-sonnet-5` | imboard-ai/ai-dossier | <unknown> | unknown | 23 | 23 | 100% | 97% (n=18) | N/A | N/A | 54.3 | 8.1 (n=23) | 0 | 0 | 0 |
-| `claude-sonnet-5` | imboard-ai/ai-dossier | mid | claude | 1 | 0 | 0% | N/A | N/A | N/A | N/A | 0.0 (n=1) | 0 | 0 | 0 |
-| `claude-sonnet-5` | imboard-ai/ai-dossier | strong | claude | 1 | 0 | 0% | 100% (n=1) | N/A | N/A | N/A | 27.0 (n=1) | 0 | 1 (1.00/issue) | 1 (1.00/issue) |
-| `claude-sonnet-5` | imboard-ai/imboard-monorepo | <unknown> | unknown | 36 | 34 | 94% | 98% (n=26) | N/A | N/A | 171.7 | 8.6 (n=34) | 0 | 0 | 0 |
-| `claude-sonnet-5` | imboard-ai/imboard-monorepo | mechanical | claude | 5 | 5 | 100% | 100% (n=4) | $50.413 (n=5) | 228.4 | 1188.3 | 18.4 (n=5) | 0 | 6 (1.20/issue) | 6 (1.20/issue) |
-| `claude-sonnet-5` | imboard-ai/imboard-monorepo | mid | claude | 1 | 0 | 0% | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
-| `claude-sonnet-5` | imboard-ai/imboard-monorepo | mid,strong | unknown | 1 | 0 | 0% | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
-| `claude-sonnet-5` | imboard-ai/imboard-monorepo | strong | claude | 1 | 0 | 0% | N/A | N/A | N/A | N/A | N/A | 0 | 1 (1.00/issue) | 1 (1.00/issue) |
-| `claude-sonnet-5-5` | imboard-ai/ai-dossier | <unknown> | unknown | 2 | 1 | 50% | N/A | N/A | N/A | 18.6 | 24.0 (n=1) | 0 | 0 | 0 |
-| `claude-sonnet-5-5` | imboard-ai/imboard-monorepo | <unknown> | unknown | 1 | 1 | 100% | N/A | N/A | N/A | 42.3 | 0.0 (n=1) | 0 | 0 | 0 |
-| `fable` | imboard-ai/imboard-monorepo | <unknown> | unknown | 1 | 0 | 0% | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
-| `glm-5.3` | imboard-ai/imboard-monorepo | <unknown> | unknown | 4 | 3 | 75% | 89% (n=3) | N/A | N/A | 233.5 | 10.0 (n=3) | 0 | 0 | 0 |
-| `glm-5.3-flash` | imboard-ai/ai-dossier | <unknown> | unknown | 14 | 13 | 93% | 100% (n=9) | N/A | N/A | 57.6 | 5.0 (n=13) | 0 | 0 | 0 |
-| `glm-5.3-flash` | imboard-ai/imboard-monorepo | <unknown> | unknown | 13 | 13 | 100% | 93% (n=12) | N/A | N/A | 227.9 | 11.1 (n=13) | 0 | 0 | 0 |
-| `gpt-5.6-luna` | imboard-ai/ai-dossier | <unknown> | unknown | 1 | 0 | 0% | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
-| `gpt-5.6-luna` | imboard-ai/imboard-monorepo | <unknown> | unknown | 5 | 2 | 40% | 100% (n=2) | N/A | N/A | 2416.4 | 29.0 (n=2) | 0 | 0 | 0 |
-| `gpt-5.6-terra` | imboard-ai/ai-dossier | <unknown> | unknown | 21 | 16 | 76% | 99% (n=16) | N/A | N/A | 36.2 | 2.4 (n=17) | 0 | 0 | 0 |
-| `gpt-5.6-terra` | imboard-ai/imboard-monorepo | <unknown> | unknown | 16 | 9 | 56% | 100% (n=2) | N/A | N/A | 102.1 | 6.0 (n=10) | 0 | 0 | 0 |
-| `gpt-5.6-terra` | imboard-ai/imboard-monorepo | mechanical | opencode | 1 | 1 | 100% | 100% (n=1) | N/A | 78.1 | 886.8 | 2.0 (n=1) | 0 | 0 | 0 |
-| `gpt-6-astra` | imboard-ai/imboard-monorepo | <unknown> | unknown | 2 | 2 | 100% | 92% (n=2) | N/A | N/A | 384.4 | 10.0 (n=2) | 0 | 0 | 0 |
-| `gpt-6-luna` | imboard-ai/ai-dossier | <unknown> | unknown | 3 | 3 | 100% | 93% (n=3) | N/A | N/A | 176.3 | 2.0 (n=3) | 0 | 0 | 0 |
-| `gpt-6-luna` | imboard-ai/imboard-monorepo | <unknown> | unknown | 2 | 1 | 50% | 29% (n=2) | N/A | N/A | 842.8 | 1.0 (n=2) | 0 | 0 | 0 |
-| `gpt-6.1-sol` | imboard-ai/imboard-monorepo | <unknown> | unknown | 1 | 1 | 100% | 75% (n=1) | N/A | N/A | 236.7 | 8.0 (n=1) | 0 | 0 | 0 |
-| `kimi-k3` | imboard-ai/imboard-monorepo | <unknown> | unknown | 1 | 0 | 0% | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
+| `<unknown>` | imboard-ai/ai-dossier | <unknown> | unknown | 11 | 11 | 100% | 100% (n=10) | N/A | N/A | 24.9 | 5.1 (n=10) | 0 | 0 | 0 |
+| `<unknown>` | imboard-ai/imboard-monorepo | <unknown> | unknown | 13 | 9 | 69% | 100% (n=1) | N/A | N/A | 92.7 | 5.0 (n=6) | 0 | 0 | 0 |
+| `<unknown>` | imboard-ai/imboard-monorepo | strong | claude | 1 | 0 | 0% | 100% (n=1) | N/A | N/A | N/A | 51.0 (n=1) | 0 | 0 | 0 |
+| `claude-haiku-5-5` | imboard-ai/imboard-monorepo | mechanical | claude | 2 | 2 | 100% | 100% (n=2) | $84.783 (n=1) | 249.0 | 248.5 | 52.0 (n=2) | 1 (0.50/issue) | 1 (0.50/issue) | 1 (0.50/issue) |
+| `claude-opus-5-5` | imboard-ai/ai-dossier | <unknown> | unknown | 12 | 11 | 92% | 100% (n=9) | N/A | N/A | 79.3 | 19.9 (n=12) | 0 | 0 | 0 |
+| `claude-opus-5-5` | imboard-ai/imboard-monorepo | <unknown> | unknown | 58 | 40 | 69% | 97% (n=20) | N/A | N/A | 135.6 | 13.8 (n=56) | 0 | 0 | 0 |
+| `claude-opus-5-5` | imboard-ai/imboard-monorepo | strong | claude | 6 | 1 | 17% | 96% (n=6) | $46.101 (n=1) | 134.1 | 132.0 | 29.8 (n=6) | 0 | 0 | 0 |
+| `claude-opus-5-5,claude-haiku-5-5` | imboard-ai/imboard-monorepo | mechanical | claude | 7 | 7 | 100% | 100% (n=7) | $78.117 (n=7) | 209.0 | 208.2 | 27.9 (n=7) | 0 | 0 | 0 |
+| `claude-opus-5-5,claude-haiku-5-5` | imboard-ai/imboard-monorepo | strong | claude | 2 | 1 | 50% | 80% (n=2) | $101.221 (n=1) | 365.6 | 497.9 | 15.0 (n=2) | 0 | 0 | 0 |
+| `claude-opus-5-5,claude-haiku-5-5,claude-sonnet-5-5` | imboard-ai/imboard-monorepo | strong | claude | 1 | 1 | 100% | 100% (n=1) | $38.729 (n=1) | 376.1 | 373.2 | 19.0 (n=1) | 0 | 0 | 0 |
+| `claude-opus-5-6` | imboard-ai/ai-dossier | <unknown> | unknown | 4 | 2 | 50% | 69% (n=4) | N/A | N/A | 596.2 | 17.8 (n=4) | 0 | 0 | 0 |
+| `claude-opus-5-6` | imboard-ai/imboard-monorepo | <unknown> | unknown | 96 | 85 | 89% | 94% (n=55) | N/A | N/A | 152.4 | 12.1 (n=83) | 0 | 0 | 0 |
+| `claude-opus-5-6` | imboard-ai/imboard-monorepo | strong | claude | 2 | 0 | 0% | 100% (n=2) | N/A | N/A | N/A | 66.0 (n=2) | 1 (0.50/issue) | 2 (1.00/issue) | 2 (1.00/issue) |
+| `claude-opus-5-6,claude-haiku-5-5` | imboard-ai/imboard-monorepo | mechanical | claude | 1 | 1 | 100% | 100% (n=1) | N/A | 274.7 | 1155.2 | 30.0 (n=1) | 1 (1.00/issue) | 2 (2.00/issue) | 2 (2.00/issue) |
+| `claude-sonnet-5-5,claude-opus-5-5` | imboard-ai/imboard-monorepo | mid | claude | 1 | 0 | 0% | N/A | N/A | N/A | N/A | 6.0 (n=1) | 0 | 0 | 0 |
+| `codex` | imboard-ai/ai-dossier | <unknown> | unknown | 7 | 7 | 100% | 100% (n=5) | N/A | N/A | 23.0 | 11.1 (n=7) | 0 | 0 | 0 |
+| `gpt-5.6-terra` | imboard-ai/ai-dossier | <unknown> | unknown | 1 | 1 | 100% | 100% (n=1) | N/A | N/A | 17.1 | 2.0 (n=1) | 0 | 0 | 0 |
+| `gpt-6` | imboard-ai/ai-dossier | <unknown> | unknown | 10 | 10 | 100% | 100% (n=10) | N/A | N/A | 24.6 | 6.3 (n=10) | 0 | 0 | 0 |
+| `gpt-6-astra` | imboard-ai/imboard-monorepo | strong | opencode | 1 | 0 | 0% | 100% (n=1) | N/A | N/A | N/A | 14.0 (n=1) | 2 (2.00/issue) | 3 (3.00/issue) | 3 (3.00/issue) |
+| `gpt-6-luna` | imboard-ai/imboard-monorepo | <unknown> | unknown | 1 | 0 | 0% | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
+| `gpt-6.1-sol` | imboard-ai/imboard-monorepo | <unknown> | unknown | 1 | 0 | 0% | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
+| `gpt-6.2-sol` | imboard-ai/ai-dossier | <unknown> | unknown | 13 | 13 | 100% | N/A | N/A | N/A | 69.9 | 2.1 (n=13) | 0 | 0 | 0 |
+| `opus` | imboard-ai/imboard-monorepo | <unknown> | unknown | 1 | 1 | 100% | 100% (n=1) | N/A | N/A | 40.3 | 8.0 (n=1) | 0 | 0 | 0 |
 
 ## Totals per model (all repos/tiers)
 
@@ -66,33 +49,73 @@ reads are billed and, on this fleet, are the dominant term (issue #540: 262 unca
 
 | Model | Provider | Agent CLI | n | Delivered | Delivery rate | Δ vs prev | AC met | Cost/delivered | Billable tokens/delivered | Median API-min | Median wall-clock-min | Review fixed/issue | Stalls | Escalations | Unverified exits |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `<unknown>` | direct | claude,opencode | 89 | 12 | 13% | +4pt | 98% (n=16) | N/A | N/A | N/A | 130.3 | 7.6 (n=42) | 0 | 0 | 0 |
-| `claude-fable-5-1` | direct | unknown | 7 | 7 | 100% | +0pt | 100% (n=4) | N/A | N/A | N/A | 182.1 | 16.2 (n=6) | 0 | 0 | 0 |
-| `claude-haiku-4-5-20251001` | direct | claude | 1 | 1 | 100% | +0pt | N/A | $1.564 (n=1) | 7,602,537 (n=1) | 86.1 | 1075.6 | 1.0 (n=1) | 0 | 0 | 0 |
-| `claude-opus-5` | direct | claude | 27 | 21 | 78% | -1pt | 98% (n=15) | $31.881 (n=6) | 42,098,134 (n=6) | 176.4 | 196.5 | 23.5 (n=23) | 0 | 2 (0.07/issue) | 4 (0.15/issue) |
-| `claude-opus-5-5` | direct | claude | 105 | 101 | 96% | -2pt | 92% (n=60) | $17.437 (n=2) | 20,329,788 (n=2) | 68.3 | 81.2 | 14.1 (n=104) | 0 | 0 | 0 |
-| `claude-sonnet-5` | direct | claude | 69 | 62 | 90% | +1pt | 98% (n=49) | $50.413 (n=5) | 113,302,920 (n=5) | 228.4 | 119.8 | 9.4 (n=64) | 0 | 8 (0.12/issue) | 8 (0.12/issue) |
-| `claude-sonnet-5-5` | direct | unknown | 3 | 2 | 67% | — | N/A | N/A | N/A | N/A | 30.5 | 12.0 (n=2) | 0 | 0 | 0 |
-| `fable` | direct | unknown | 1 | 0 | 0% | +0pt | N/A | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
-| `glm-5.3` | 2 providers ↓ | unknown | 4 | 3 | 75% | -14pt | 89% (n=3) | N/A | N/A | N/A | 233.5 | 10.0 (n=3) | 0 | 0 | 0 |
-| ↳ | direct | unknown | 3 | 3 | 100% | — | 89% (n=3) | N/A | N/A | N/A | 233.5 | 10.0 (n=3) | 0 | 0 | 0 |
-| ↳ | z-ai | unknown | 1 | 0 | 0% | — | N/A | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
-| `glm-5.3-flash` | 2 providers ↓ | unknown | 27 | 26 | 96% | -1pt | 96% (n=21) | N/A | N/A | N/A | 125.2 | 8.0 (n=26) | 0 | 0 | 0 |
-| ↳ | direct | unknown | 19 | 19 | 100% | — | 95% (n=18) | N/A | N/A | N/A | 105.2 | 6.4 (n=19) | 0 | 0 | 0 |
-| ↳ | zai-coding-plan | unknown | 8 | 7 | 88% | — | 100% (n=3) | N/A | N/A | N/A | 137.3 | 12.6 (n=7) | 0 | 0 | 0 |
-| `gpt-5.6-luna` | 2 providers ↓ | unknown | 6 | 2 | 33% | +0pt | 100% (n=2) | N/A | N/A | N/A | 2416.4 | 29.0 (n=2) | 0 | 0 | 0 |
-| ↳ | direct | unknown | 1 | 0 | 0% | — | N/A | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
-| ↳ | openai | unknown | 5 | 2 | 40% | — | 100% (n=2) | N/A | N/A | N/A | 2416.4 | 29.0 (n=2) | 0 | 0 | 0 |
-| `gpt-5.6-terra` | 2 providers ↓ | opencode | 38 | 26 | 68% | +4pt | 99% (n=19) | N/A | 23,354,866 (n=1) | 78.1 | 78.0 | 3.7 (n=28) | 0 | 0 | 0 |
-| ↳ | llmgateway | unknown | 1 | 0 | 0% | — | N/A | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
-| ↳ | openai | opencode | 37 | 26 | 70% | — | 99% (n=19) | N/A | 23,354,866 (n=1) | 78.1 | 78.0 | 3.7 (n=28) | 0 | 0 | 0 |
-| `gpt-6-astra` | openai | unknown | 2 | 2 | 100% | +0pt | 92% (n=2) | N/A | N/A | N/A | 384.4 | 10.0 (n=2) | 0 | 0 | 0 |
-| `gpt-6-luna` | 2 providers ↓ | unknown | 5 | 4 | 80% | — | 73% (n=5) | N/A | N/A | N/A | 304.8 | 1.6 (n=5) | 0 | 0 | 0 |
-| ↳ | direct | unknown | 1 | 0 | 0% | — | 0% (n=1) | N/A | N/A | N/A | N/A | 2.0 (n=1) | 0 | 0 | 0 |
-| ↳ | openai | unknown | 4 | 4 | 100% | — | 89% (n=4) | N/A | N/A | N/A | 304.8 | 1.5 (n=4) | 0 | 0 | 0 |
-| `gpt-6.1-sol` | openai | unknown | 1 | 1 | 100% | — | 75% (n=1) | N/A | N/A | N/A | 236.7 | 8.0 (n=1) | 0 | 0 | 0 |
-| `kimi-k3` | direct | unknown | 1 | 0 | 0% | +0pt | N/A | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
-| **TOTAL** | — | claude,opencode | 386 | 270 | 70% | — | 96% (n=197) | $34.271 (n=14) | 59,381,359 (n=15) | 148.0 | 107.5 | 11.3 (n=309) | 0 | 10 (0.03/issue) | 12 (0.03/issue) |
+| `<unknown>` | direct | claude | 25 | 20 | 80% | +67pt | 100% (n=12) | N/A | N/A | N/A | 47.3 | 7.8 (n=17) | 0 | 0 | 0 |
+| `claude-haiku-5-5` | direct | claude | 2 | 2 | 100% | — | 100% (n=2) | $84.783 (n=1) | 199,351,837 (n=2) | 249.0 | 248.5 | 52.0 (n=2) | 1 (0.50/issue) | 1 (0.50/issue) | 1 (0.50/issue) |
+| `claude-opus-5-5` | direct | claude | 76 | 52 | 68% | -28pt | 98% (n=35) | $46.101 (n=1) | 81,089,013 (n=1) | 134.1 | 115.0 | 16.1 (n=74) | 0 | 0 | 0 |
+| `claude-opus-5-5,claude-haiku-5-5` | direct | claude | 9 | 8 | 89% | — | 97% (n=9) | $81.005 (n=8) | 125,595,594 (n=8) | 214.2 | 226.7 | 25.0 (n=9) | 0 | 0 | 0 |
+| `claude-opus-5-5,claude-haiku-5-5,claude-sonnet-5-5` | direct | claude | 1 | 1 | 100% | — | 100% (n=1) | $38.729 (n=1) | 96,228,665 (n=1) | 376.1 | 373.2 | 19.0 (n=1) | 0 | 0 | 0 |
+| `claude-opus-5-6` | direct | claude | 102 | 87 | 85% | — | 92% (n=61) | N/A | N/A | N/A | 152.4 | 13.6 (n=89) | 1 (0.01/issue) | 2 (0.02/issue) | 2 (0.02/issue) |
+| `claude-opus-5-6,claude-haiku-5-5` | direct | claude | 1 | 1 | 100% | — | 100% (n=1) | N/A | 251,313,878 (n=1) | 274.7 | 1155.2 | 30.0 (n=1) | 1 (1.00/issue) | 2 (2.00/issue) | 2 (2.00/issue) |
+| `claude-sonnet-5-5,claude-opus-5-5` | direct | claude | 1 | 0 | 0% | — | N/A | N/A | N/A | N/A | N/A | 6.0 (n=1) | 0 | 0 | 0 |
+| `codex` | direct | unknown | 7 | 7 | 100% | — | 100% (n=5) | N/A | N/A | N/A | 23.0 | 11.1 (n=7) | 0 | 0 | 0 |
+| `gpt-5.6-terra` | openai | unknown | 1 | 1 | 100% | +32pt | 100% (n=1) | N/A | N/A | N/A | 17.1 | 2.0 (n=1) | 0 | 0 | 0 |
+| `gpt-6` | direct | unknown | 10 | 10 | 100% | — | 100% (n=10) | N/A | N/A | N/A | 24.6 | 6.3 (n=10) | 0 | 0 | 0 |
+| `gpt-6-astra` | openai | opencode | 1 | 0 | 0% | -100pt | 100% (n=1) | N/A | N/A | N/A | N/A | 14.0 (n=1) | 2 (2.00/issue) | 3 (3.00/issue) | 3 (3.00/issue) |
+| `gpt-6-luna` | openai | unknown | 1 | 0 | 0% | -80pt | N/A | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
+| `gpt-6.1-sol` | openai | unknown | 1 | 0 | 0% | -100pt | N/A | N/A | N/A | N/A | N/A | N/A | 0 | 0 | 0 |
+| `gpt-6.2-sol` | direct | unknown | 13 | 13 | 100% | — | N/A | N/A | N/A | N/A | 69.9 | 2.1 (n=13) | 0 | 0 | 0 |
+| `opus` | direct | unknown | 1 | 1 | 100% | — | 100% (n=1) | N/A | N/A | N/A | 40.3 | 8.0 (n=1) | 0 | 0 | 0 |
+| **TOTAL** | — | claude,opencode | 252 | 203 | 81% | — | 95% (n=139) | $74.332 (n=11) | 140,930,768 (n=13) | 233.4 | 126.9 | 13.7 (n=227) | 5 (0.02/issue) | 8 (0.03/issue) | 8 (0.03/issue) |
+
+## Attribution coverage by repository
+
+The denominator is scored issues in the selected window. Each issue counts once,
+including resumed runs. The issue’s dispatch history through the snapshot contributes
+to its coverage. Actual models come from agent results, with a milestone as evidence
+for one attempt. Executor and tier require recorded labels. Each evidenced dispatch
+must have a label or measurement for an issue to count as covered for that field.
+Billable usage requires all four token counters for every evidenced dispatch.
+
+| Repository | Actual model | Executor | Tier | Billable usage | Reported cost | Comparison |
+|---|---|---|---|---|---|---|
+| imboard-ai/ai-dossier | 47/58 (81%) | 0/58 (0%) | 0/58 (0%) | 0/58 (0%) | 0/58 (0%) | Incomplete |
+| imboard-ai/imboard-monorepo | 174/194 (90%) | 24/194 (12%) | 24/194 (12%) | 24/194 (12%) | 18/194 (9%) | Incomplete |
+
+| Repository | Known zero USD | Missing USD | Unsupported USD | Estimated USD only | Partial USD | Reported USD subtotal | Estimated USD subtotal |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| imboard-ai/ai-dossier | 0 | 58 | 0 | 0 | 0 | N/A | N/A |
+| imboard-ai/imboard-monorepo | 0 | 172 | 1 | 0 | 3 | $1387.886 | N/A |
+
+A partial issue has mixed or incomplete measurements across dispatches. Subtotals
+include only the measured portions and may be incomplete. Reported USD is telemetry
+from the executor, independent of invoiced spend. Estimated USD stays separate.
+Subscription quota never supplies a USD amount. Model rankings remain provisional
+where coverage is incomplete or multiple dispatch routes contributed to an issue.
+Cost and tokens per delivered issue use complete measurements only. The JSON sidecar
+also gives coverage for delivered issues alone and counts mixed routes and suspected
+replays. When separate attempts cannot be corroborated, ambiguous rows are excluded
+from monetary and token subtotals.
+
+## Verified outcomes
+
+A verified outcome has explicit merge proof and matching release and downstream evidence.
+A stage can be explicitly not applicable. The legacy delivered count is unchanged.
+Cost uses only verified outcomes with complete reported issue-wide USD measurements.
+
+| Repository | Scored issues | Delivered | Verified outcomes | Known cost per verified outcome | Cost coverage |
+|---|---:|---:|---:|---:|---:|
+| imboard-ai/ai-dossier | 58 | 55 | 0 | N/A | 0/0 (N/A) |
+| imboard-ai/imboard-monorepo | 194 | 148 | 0 | N/A | 0/0 (N/A) |
+| **TOTAL** | 252 | 203 | 0 | N/A | 0/0 (N/A) |
+
+| Stage | Verified | Pending | Failed | Not applicable | Unverifiable |
+|---|---:|---:|---:|---:|---:|
+| merge | 0 | 0 | 0 | 0 | 252 |
+| release | 0 | 0 | 0 | 0 | 252 |
+| downstream | 0 | 0 | 0 | 0 | 252 |
+
+The JSON sidecar records each issue’s stage status, target, observation time, and proof
+reference when available. See [outcome evidence](model-scorecard-outcomes.md).
 
 ## Batch amortization
 
@@ -104,41 +127,16 @@ and recovered by hand never posts `batch-ship`, so its trail alone reads it as u
 
 | Repo | Kind | Batches | Single-member | Shipped / dissolved / blocked | Enqueued | Shipped issues | Evictions | Gate runs | **Issues/gate run** | Median gate wall-clock | Wall-clock/shipped issue | Billable tokens/shipped issue (excl. prep) | Prep tokens/shipped issue (separate) | Cost/shipped issue |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| imboard-ai/ai-dossier | scheduler batches | 8 | 0 (0%) | 5 / 2 / 0 | 20 | 12 | 8 | 5 | **2.40** | 4 min | 61 min | 31.4M (n=4) | N/A | $17.415 (n=4) |
-| imboard-ai/ai-dossier | full-cycle (1 PR per issue) | — | — | — | 104 | 87 | — | 95 | **0.92** | N/A | 89 min | 52.7M (n=2) | N/A | $37.752 (n=2) |
-| imboard-ai/imboard-monorepo | scheduler batches | 13 | 2 (17%) | 10 / 1 / 2 | 28 | 24 | 3 | 10 | **2.40** | 14 min | 187 min | 19.8M (n=4) | N/A | $11.352 (n=3) |
-| imboard-ai/imboard-monorepo | manual batch-cycle PRs | 4 | 0 (0%) | 4 / 0 / 0 | 20 | 20 | 0 | 4 | **5.00** | 33 min | 35 min | N/A | N/A | N/A |
-| imboard-ai/imboard-monorepo | full-cycle (1 PR per issue) | — | — | — | 211 | 172 | — | 186 | **0.92** | N/A | 300 min | 74.9M (n=10) | N/A | $39.779 (n=10) |
+| imboard-ai/ai-dossier | full-cycle (1 PR per issue) | — | — | — | 58 | 55 | — | 60 | **0.92** | N/A | 109 min | N/A | N/A | N/A |
+| imboard-ai/imboard-monorepo | scheduler batches | 2 | 0 (0%) | 2 / 0 / 0 | 6 | 6 | 0 | 2 | **3.00** | 53 min | 18 min | 104.7M (n=2) | 3.0M (n=2) | $37.538 (n=2) |
+| imboard-ai/imboard-monorepo | full-cycle (1 PR per issue) | — | — | — | 187 | 146 | — | 175 | **0.83** | N/A | 206 min | 140.9M (n=13) | N/A | $74.332 (n=11) |
 
 ### Per batch
 
 | Batch | Repo | Kind | Anchor | Outcome | Enqueued | Shipped | Evictions | Gate runs | PR | Gate wall-clock | Tokens by model | Prep tokens (separate) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `b-20260906-01` | imboard-ai/ai-dossier | sched | #600 | dissolved (eviction-threshold) | 2 | 0 | 2 | 0 | — | N/A | `claude-sonnet-5` 967k | N/A |
-| `b-20260906-02` | imboard-ai/ai-dossier | sched | #604 | open | 2 | 0 | 1 | 0 | — | N/A | `claude-sonnet-5,claude-opus-5[1m]` 10.5M, `claude-sonnet-5` 5.1M | N/A |
-| `b-20260906-03` | imboard-ai/ai-dossier | sched | #608 | shipped | 2 | 2 | 0 | 1 | #612 | 4 min | `claude-sonnet-5,claude-opus-5[1m]` 28.2M, `claude-opus-5` 26.5M, `claude-haiku-4-5-20251001` 520k | N/A |
-| `b-20260906-04` | imboard-ai/ai-dossier | sched | #614 | shipped | 4 | 2 | 2 | 1 | #619 | 3 min | `claude-sonnet-5,claude-opus-5[1m]` 39.6M, `claude-opus-5` 30.1M, `claude-sonnet-5` 1.2M, `claude-haiku-4-5-20251001` 558k | N/A |
-| `b-20260906-05` | imboard-ai/ai-dossier | sched | #621 | shipped | 3 | 3 | 1 | 1 | #624 | 5 min | `claude-sonnet-5,claude-opus-5[1m]` 52.0M, `claude-opus-5` 37.5M, `claude-haiku-4-5-20251001` 784k | N/A |
-| `b-20260906-07` | imboard-ai/ai-dossier | sched | #631 | dissolved (eviction-threshold) | 2 | 0 | 2 | 0 | — | N/A | `claude-sonnet-5,claude-opus-5[1m]` 17.1M, `claude-sonnet-5` 7.2M | N/A |
-| `b-20260906-08` | imboard-ai/ai-dossier | sched | #633 | shipped | 2 | 2 | 0 | 1 | #639 | 129 min | `claude-sonnet-5,claude-opus-5[1m]` 40.5M, `claude-opus-5` 24.9M, `claude-haiku-4-5-20251001` 318k | N/A |
-| `b-20260929-01` | imboard-ai/ai-dossier | sched | #876 | shipped | 3 | 3 | 0 | 1 | #892 | 3 min | N/A (not on this host) | N/A |
-| `b-20260906-06` | imboard-ai/imboard-monorepo | sched | #4063 | shipped | 2 | 2 | 0 | 1 | #4069 | 9 min | `claude-opus-5` 34.9M, `claude-sonnet-5,claude-opus-5[1m]` 26.2M, `claude-sonnet-5,claude-haiku-4-5-20251001,claude-opus-5[1m]` 25.5M, `claude-haiku-4-5-20251001` 590k | N/A |
-| `b-20260909-01` | imboard-ai/imboard-monorepo | sched | #4170 | shipped | 2 | 1 | 1 | 1 | #4173 | 15 min | `claude-sonnet-5,claude-opus-5[1m]` 48.0M, `claude-haiku-4-5-20251001` 220k | N/A |
-| `b-20260912-01` | imboard-ai/imboard-monorepo | sched | #4221 | shipped | 2 | 2 | 0 | 1 | #4228 | 12 min | `openai/gpt-5.6-luna` 15.4M | N/A |
-| `b-20260912-02` | imboard-ai/imboard-monorepo | sched | #4244 | blocked (suite-unreadable) | 2 | 0 | 1 | 0 | — | N/A | `zai-coding-plan/glm-5.3-flash` 23.7M | N/A |
-| `b-20260913-01` | imboard-ai/imboard-monorepo | sched | #4253 | shipped | 1 | 1 | 0 | 1 | #4255 | 7 min | N/A (not on this host) | N/A |
-| `b-20260915-01` | imboard-ai/imboard-monorepo | sched | #4281 | shipped | 3 | 3 | 0 | 1 | #4321 | 12 min | `claude-haiku-4-5-20251001,claude-opus-5` 7.8M | N/A |
-| `b-20260920-01` | imboard-ai/imboard-monorepo | sched | #4362 | shipped | 3 | 3 | 0 | 1 | #4364 | 12 min | N/A (not on this host) | N/A |
-| `b-20260924-01` | imboard-ai/imboard-monorepo | sched | #4399 | shipped | 2 | 2 | 0 | 1 | #4406 | 30 min | N/A (not on this host) | N/A |
-| `b-20260924-02` | imboard-ai/imboard-monorepo | sched | #4410 | dissolved (eviction-threshold) | 1 | 0 | 1 | 0 | — | N/A | N/A (not on this host) | N/A |
-| `b-20260924-03` | imboard-ai/imboard-monorepo | sched | #4411 | shipped | 4 | 4 | 0 | 1 | #4415 | 19 min | N/A (not on this host) | N/A |
-| `b-20260924-04` | imboard-ai/imboard-monorepo | sched | #4418 | blocked (members-mismatch) | — | 0 | 0 | 0 | — | N/A | N/A (not on this host) | N/A |
-| `b-20260929-01` | imboard-ai/imboard-monorepo | sched | #4494 | shipped | 3 | 3 | 0 | 1 | #4496 | 18 min | N/A (not on this host) | N/A |
-| `b-20260929-02` | imboard-ai/imboard-monorepo | sched | #4519 | shipped | 3 | 3 | 0 | 1 | #4537 | 18 min | N/A (not on this host) | N/A |
-| `m2` | imboard-ai/imboard-monorepo | manual | — | shipped | 5 | 5 | 0 | 1 | #4125 | 13 min | N/A (not on this host) | N/A |
-| `m3` | imboard-ai/imboard-monorepo | manual | — | shipped | 6 | 6 | 0 | 1 | #4140 | 622 min | N/A (not on this host) | N/A |
-| `proof` | imboard-ai/imboard-monorepo | manual | — | shipped | 3 | 3 | 0 | 1 | #4113 | 53 min | N/A (not on this host) | N/A |
-| `qa-round-10` | imboard-ai/imboard-monorepo | manual | — | shipped | 6 | 6 | 0 | 1 | #4275 | 7 min | N/A (not on this host) | N/A |
+| `b-20261217-01` | imboard-ai/imboard-monorepo | sched | #5631 | shipped | 3 | 3 | 0 | 1 | #5648 | 93 min | `claude-opus-5-5` 279.5M, `claude-sonnet-5-5,claude-opus-5-5` 3.9M, `claude-haiku-5-5` 452k | 6.6M |
+| `b-20261217-02` | imboard-ai/imboard-monorepo | sched | #5632 | shipped | 3 | 3 | 0 | 1 | #5649 | 13 min | `claude-opus-5-5` 267.2M, `claude-opus-5-5,claude-haiku-5-5` 72.4M, `claude-sonnet-5-5,claude-opus-5-5` 3.9M, `claude-haiku-5-5` 767k | 11.4M |
 
 - **Tokens per shipped issue EXCLUDES prep; prep is disclosed in its own column** (#796).
   `batch-issues-preparation` (the classifier agents that pick members) runs in the operator
@@ -170,18 +168,19 @@ attributed to a phase (see Limitations).
 
 | Phase | n | Median |
 |---|---|---|
-| batch-validate | 21 | 79.9m |
-| batch-review | 8 | 50.2m |
-| implement | 294 | 26.0m |
-| review | 303 | 16.7m |
-| merge-wait | 234 | 16.4m |
-| batch-report | 6 | 10.1m |
-| gate | 28 | 8.5m |
-| plan | 294 | 4.9m |
-| ship | 272 | 3.4m |
-| batch-ship | 5 | 3.0m |
-| setup | 293 | 1.6m |
-| report | 258 | 24s |
+| pr | 1 | 119.3m |
+| batch-report | 2 | 73.1m |
+| batch-review | 1 | 61.9m |
+| implement | 232 | 31.5m |
+| merge-wait | 172 | 30.6m |
+| batch-merge-wait | 1 | 11.6m |
+| review | 233 | 7.2m |
+| plan | 228 | 3.2m |
+| gate | 4 | 3.0m |
+| ship | 226 | 2.4m |
+| batch-ship | 1 | 1.2m |
+| setup | 228 | 47s |
+| report | 171 | 7s |
 
 ## Reconciliation
 
@@ -207,12 +206,13 @@ reconciliation against `batch-pilot-2-execution.md` §13.3 and
   written (`gate` records the bare model id), but 1M-context is billed differently, so
   folding it would blend two cost profiles to fix a formatting slip. Read the two rows
   together when judging quality, separately when judging cost.
-- **Cost comes from two sources, and the column says which.** `~/.dossier/runs.jsonl`
-  is authoritative; where a dispatch predates the telemetry fix (#564) and left it null,
-  the figure is recovered from that dispatch's own agent log under
-  `~/.dossier/sched/<slug>/runs/`. Both are on-host only — a dispatch run from another
-  machine has neither, and its row reads `N/A` because the data is elsewhere, not
-  because it was free.
+- **Telemetry coverage is limited to evidence on this host.** Global `runs.jsonl`
+  scheduler issue records are scoped by the recorded working directory’s local GitHub
+  origin. Entries without an issue unit, including ordinary CLI runs, and entries with
+  an unknown origin do not contribute. Repository-local agent logs can supply an absent
+  measurement, but their totals are never added to overlapping global entries.
+  The count of evidenced dispatches is a lower bound. Older or off-host attempts
+  may have left no dispatch evidence at all.
 - **`Δ vs prev` is snapshot-over-snapshot, not a strict 7-day delta.** It compares this
   run against whatever sidecar is on the base branch — two overlapping 30-day windows
   when the weekly cron produced both, and a longer gap whenever a weekly PR went
@@ -223,11 +223,11 @@ reconciliation against `batch-pilot-2-execution.md` §13.3 and
   whole dispatch history — so an old run on an issue merely touched inside the window
   counts in full. Read the window as "every run on an issue active in the last N days",
   not "every run started in the last N days".
-- **A `<unknown>` tier is usually an artifact of that mismatch, not an untiered
-  dispatch.** Tier and agent CLI come from `events.jsonl` events *inside* the window,
-  while the trail data behind the same row is not time-filtered — so a run whose
-  dispatch event predates the window keeps its outcome columns and loses its tier. The
-  per-model totals fold tiers away and are unaffected; only the per-tier rows split.
+- **Coverage uses recorded launches through the snapshot, including launches before
+  the window.** The scorecard still counts stalls and escalations inside the window.
+  The bucket’s tier and executor display can be unknown when the local history has
+  no row for the selected window. Conflicting gate, requested, or actual model labels
+  are flagged as mixed since their costs cannot safely be ranked under one model.
 - **Cost and API-minutes per phase are not separable.** A dispatch is usually one
   continuous agent session covering several phases, so both are recorded per issue, not
   per phase — the per-phase section above reports wall-clock only, which the milestone
@@ -244,9 +244,18 @@ reconciliation against `batch-pilot-2-execution.md` §13.3 and
 
 ## Data warnings
 
-- imboard-ai/ai-dossier: 31 run(s) recorded no model= — their row is bucketed as <unknown>, and its outcome columns are not attributable to any model
-- imboard-ai/ai-dossier: 20 of 150 run(s) are classifier dispatches (classify milestones only) — excluded from the by-model and by-class tables, since they record no model= and never ship
-- imboard-ai/ai-dossier: 112 of 130 run(s) (86%) carry no classifier risk= verdict — they are bucketed as <unclassified>, so the class rows describe only the classified remainder
-- imboard-ai/imboard-monorepo: 54 run(s) recorded no model= — their row is bucketed as <unknown>, and its outcome columns are not attributable to any model
-- imboard-ai/imboard-monorepo: 80 of 336 run(s) are classifier dispatches (classify milestones only) — excluded from the by-model and by-class tables, since they record no model= and never ship
-- imboard-ai/imboard-monorepo: 198 of 256 run(s) (77%) carry no classifier risk= verdict — they are bucketed as <unclassified>, so the class rows describe only the classified remainder
+- 1023 scheduler record(s) lack a verifiable GitHub repository and were omitted.
+- imboard-ai/ai-dossier: 6 run(s) recorded no model= — their row is bucketed as <unknown>, and its outcome columns are not attributable to any model
+- imboard-ai/ai-dossier: no per-dispatch agent logs at /home/yuvaldim/.dossier/sched/imboard-ai-ai-dossier/runs — cost recovered from them is unavailable for this repo on this host.
+- imboard-ai/ai-dossier: no local events.jsonl at /home/yuvaldim/.dossier/sched/imboard-ai-ai-dossier/events.jsonl — stall/escalation/agent-CLI columns are 0/unknown for this repo on this host.
+- imboard-ai/imboard-monorepo: gh issue list hit the 500-issue cap for this window — results may be truncated.
+- imboard-ai/imboard-monorepo: issue imboard-ai/imboard-monorepo#5798 run r-5798-20b5: review milestone has escalated='none' — expected a non-negative integer of at most 10000, so this run is left out of the escalation figures
+- imboard-ai/imboard-monorepo: issue imboard-ai/imboard-monorepo#5795 run r-5795-562d: review milestone has escalated='not-counted' — expected a non-negative integer of at most 10000, so this run is left out of the escalation figures
+- imboard-ai/imboard-monorepo: issue imboard-ai/imboard-monorepo#5543 run r-5543-2d5d: review ended before it started (2026-12-11T10:58:06Z → 2026-12-11T10:57:34Z) — reported as a negative duration; the milestones were stamped by clocks that disagree
+- imboard-ai/imboard-monorepo: aggregate for phase 'review' includes 1 negative sample(s) from clock skew — its median and min are not meaningful
+- imboard-ai/imboard-monorepo: 16 run(s) recorded no model= — their row is bucketed as <unknown>, and its outcome columns are not attributable to any model
+- imboard-ai/imboard-monorepo: 12 of 207 run(s) are classifier dispatches (classify milestones only) — excluded from the by-model and by-class tables, since they record no model= and never ship
+- imboard-ai/imboard-monorepo: 186 of 195 run(s) (95%) carry no classifier risk= verdict — they are bucketed as <unclassified>, so the class rows describe only the classified remainder
+- week-over-week baseline is the 2026-10-05 snapshot (86 days old, window is 30) — the previous scorecard PR may not have merged; read the Δ column and the drop line accordingly.
+- imboard-ai/ai-dossier: attribution is incomplete; see covered and total issues before comparing models.
+- imboard-ai/imboard-monorepo: attribution is incomplete; see covered and total issues before comparing models.
