@@ -1,6 +1,24 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 
-export type { VercelRequest, VercelResponse };
+/**
+ * Request and response as Vercel's Node.js runtime passes them to a handler: the plain Node
+ * objects plus its helpers. Declared here because these types were all we used from
+ * `@vercel/node`, which pins vulnerable versions of tar, undici and others (#1439). Vercel
+ * supplies the runtime itself at deploy time.
+ */
+export type VercelRequest = IncomingMessage & {
+  query: { [key: string]: string | string[] };
+  cookies: { [key: string]: string };
+  // biome-ignore lint/suspicious/noExplicitAny: parsed, unvalidated client input, as in @vercel/node
+  body: any;
+};
+
+export type VercelResponse = ServerResponse & {
+  send: (body: unknown) => VercelResponse;
+  json: (jsonBody: unknown) => VercelResponse;
+  status: (statusCode: number) => VercelResponse;
+  redirect: (statusOrUrl: string | number, url?: string) => VercelResponse;
+};
 
 export interface JwtPayload {
   sub: string;
