@@ -38,10 +38,15 @@ export function policyRegions(file: PolicyFile): readonly PolicyRegion[] {
   const excluded = new Set<number>();
   const ambiguous = new Set<number>();
   const headings = new Map<number, RegExpExecArray>();
-  for (const token of tokens) {
+  for (const [position, token] of tokens.entries()) {
     // Validate the container-stripped opener too: raw lines can retain list/quote
     // prefixes that hide an unsupported separator from the source-line guard.
     if (token.type === 'html_block') assertHtmlSeparator(token.content.replace(/^[ \t]*/u, ''));
+    // Since 14.4 markdown-it reads a tag with unsupported whitespace as paragraph
+    // (or setext) text, not an html_block. Keep refusing it inside containers,
+    // where the raw line guard cannot see it. ATX text was never an HTML opener.
+    if (token.type === 'inline' && !tokens[position - 1]?.markup.startsWith('#'))
+      assertHtmlSeparator(token.content);
     if (!token.map) continue;
     const [start, end] = token.map;
     if (token.type === 'fence') {

@@ -234,6 +234,13 @@ describe('CommonMark subset policy regions', () => {
       'banned'
     );
   });
+  it('refuses unsupported HTML start syntax in setext text inside a container, not in ATX text', () => {
+    const opener = '<span a\u00a0="b">';
+    expect(() => classifyPolicy([file(`- ${opener}\n  ===\n\n## Contributing\nNo AI.`)])).toThrow(
+      PolicyInputError
+    );
+    expect(classifyPolicy([file(`- # ${opener}\n\n## Contributing\nNo AI.`)]).ai).toBe('banned');
+  });
   it.each(['> \t', '>\t', '>  \t'])('validates retained token indentation behind %s', (prefix) => {
     for (const opener of ['<span a\u00a0="b">', '<script\u000b', '<!doctype html>']) {
       expect(() =>
