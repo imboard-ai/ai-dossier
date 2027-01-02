@@ -21,7 +21,7 @@
     "@astrojs/sitemap": "^3.7.8",
     "@shikijs/themes": "^3.23.0",
     "astro": "^7.5.7",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.4.1",
     "mermaid": "^12.4.1",
     "unist-util-visit": "^5.0.0"
   },
